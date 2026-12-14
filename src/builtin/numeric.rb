@@ -634,6 +634,12 @@ class Numeric
   end
 
   # @frozen
+  #: () -> bool
+  def zero?
+    Primitive.send(self, :==, 0) ? true : false
+  end
+
+  # @frozen
   #: () -> self?
   def nonzero?
     Primitive.send(self, :zero?) ? nil : self
