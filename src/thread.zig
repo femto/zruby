@@ -675,6 +675,55 @@ pub const RProcess = struct {
         }
     }
 
+    extern "c" fn getpgid(pid: std.c.pid_t) std.c.pid_t;
+    extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
+
+    fn pidArg(rt: *Runtime, v: Value) Error!std.c.pid_t {
+        return std.math.cast(std.c.pid_t, v.toInt()) orelse
+            rt.raisef(rt.eRangeError, "integer {d} too big to convert to 'int'", .{v.toInt()});
+    }
+
+    fn pidResult(rt: *Runtime, rc: std.c.pid_t) Error!Value {
+        if (rc < 0) return errno.raise(rt, std.c.errno(rc), null, null);
+        return Value.fromInt(rc);
+    }
+
+    /// `Primitive.rb_process_getpgid(pid)`
+    pub fn primGetpgid(rt: *Runtime, pid: Value) Error!Value {
+        return pidResult(rt, getpgid(try pidArg(rt, pid)));
+    }
+
+    /// `Primitive.rb_process_setpgid(pid, pgid)` -> 0
+    pub fn primSetpgid(rt: *Runtime, pid: Value, pgid: Value) Error!Value {
+        return pidResult(rt, std.c.setpgid(try pidArg(rt, pid), try pidArg(rt, pgid)));
+    }
+
+    /// `Primitive.rb_process_getsid(pid)`
+    pub fn primGetsid(rt: *Runtime, pid: Value) Error!Value {
+        return pidResult(rt, getsid(try pidArg(rt, pid)));
+    }
+
+    /// `Primitive.rb_process_setsid`
+    pub fn primSetsid(rt: *Runtime) Error!Value {
+        return pidResult(rt, std.c.setsid());
+    }
+
+    /// `Primitive.rb_process_times` -> `[utime, stime, cutime, cstime]` in seconds, the
+    /// last two for children that have been waited for.
+    pub fn primTimes(rt: *Runtime) Error!Value {
+        const self_usage = std.posix.getrusage(std.c.rusage.SELF);
+        const children = std.posix.getrusage(std.c.rusage.CHILDREN);
+        const scope = rt.newScope();
+        defer scope.release();
+        const ary = scope.holdRef(try RArray.init(rt, 4, rt.cArray));
+        for ([_]std.c.timeval{ self_usage.utime, self_usage.stime, children.utime, children.stime }) |tv| {
+            const seconds = @as(f64, @floatFromInt(tv.sec)) + @as(f64, @floatFromInt(tv.usec)) / std.time.us_per_s;
+            const v = try RNumeric.newFloat(rt, seconds);
+            ary.get().cast(RArray).pushPresized(rt.heap, v);
+        }
+        return ary.get();
+    }
+
     const clock_names = [_][]const u8{
         "REALTIME",
         "MONOTONIC",
@@ -697,6 +746,7 @@ pub const RProcess = struct {
         millisecond,
         microsecond,
         nanosecond,
+        hertz,
     };
 
     /// `Process.clock_gettime(clock_id, unit = :float_second)`. Variadic rather than
@@ -705,7 +755,7 @@ pub const RProcess = struct {
         if (args.len < 1 or args.len > 2) {
             return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
         }
-        const id = try clockId(rt, args[0]);
+        const id = try clockId(rt, args[0], "clock_gettime");
         const unit = if (args.len == 2) try clockUnit(rt, args[1]) else Unit.float_second;
 
         var ts: std.c.timespec = undefined;
@@ -714,6 +764,12 @@ pub const RProcess = struct {
             return errno.raisef(rt, std.c.errno(rc), null, "clock_gettime({d})", .{@backingInt(id)});
         }
 
+        if (unit == .hertz) return rt.raiseWith(rt.eArgumentError, "unexpected unit: hertz");
+        return clockResult(rt, ts, unit);
+    }
+
+    /// `ts` in `unit`. `hertz` is the inverse, for `clock_getres`.
+    fn clockResult(rt: *Runtime, ts: std.c.timespec, unit: Unit) Error!Value {
         const sec: i128 = ts.sec;
         const ns: i128 = sec * std.time.ns_per_s + ts.nsec;
         return switch (unit) {
@@ -725,10 +781,41 @@ pub const RProcess = struct {
                 @as(f64, @floatFromInt(ts.nsec)) / std.time.ns_per_s),
             .float_millisecond => RNumeric.newFloat(rt, @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms),
             .float_microsecond => RNumeric.newFloat(rt, @as(f64, @floatFromInt(ns)) / std.time.ns_per_us),
+            .hertz => RNumeric.newFloat(rt, std.time.ns_per_s / @as(f64, @floatFromInt(ns))),
         };
     }
 
-    fn clockId(rt: *Runtime, v: Value) Error!std.c.clockid_t {
+    /// The clocks CRuby emulates and names with a Symbol, and their fixed resolutions.
+    const emulated_clocks = std.StaticStringMap(std.c.timespec).initComptime(.{
+        .{ "GETTIMEOFDAY_BASED_CLOCK_REALTIME", std.c.timespec{ .sec = 0, .nsec = 1000 } },
+        .{ "TIME_BASED_CLOCK_REALTIME", std.c.timespec{ .sec = 1, .nsec = 0 } },
+        .{ "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID", std.c.timespec{ .sec = 0, .nsec = 1000 } },
+        .{ "CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID", std.c.timespec{ .sec = 0, .nsec = 1000 } },
+    });
+
+    /// `Process.clock_getres(clock_id, unit = :float_second)`.
+    fn clockGetres(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+        if (args.len < 1 or args.len > 2) {
+            return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
+        }
+        const unit = if (args.len == 2) try clockUnit(rt, args[1]) else Unit.float_second;
+        if (args[0].isSymbol()) {
+            const name = rt.id2name(args[0].toSymbolId());
+            if (emulated_clocks.get(name)) |ts| return clockResult(rt, ts, unit);
+            return errno.raisef(rt, .INVAL, null, "clock_getres(:{s})", .{name});
+        }
+
+        const id = try clockId(rt, args[0], "clock_getres");
+        var ts: std.c.timespec = undefined;
+        const rc = std.c.clock_getres(id, &ts);
+        if (rc != 0) {
+            return errno.raisef(rt, std.c.errno(rc), null, "clock_getres({d})", .{@backingInt(id)});
+        }
+        return clockResult(rt, ts, unit);
+    }
+
+    /// `func` is the method to name in the error.
+    fn clockId(rt: *Runtime, v: Value, comptime func: []const u8) Error!std.c.clockid_t {
         if (!v.isFixnum()) {
             return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(v)});
         }
@@ -741,10 +828,11 @@ pub const RProcess = struct {
         }
         // Checked against the table rather than left to the call, so the enum cast only
         // ever sees a value this target declares.
-        return errno.raisef(rt, .INVAL, null, "clock_gettime({d})", .{want});
+        return errno.raisef(rt, .INVAL, null, func ++ "({d})", .{want});
     }
 
     fn clockUnit(rt: *Runtime, v: Value) Error!Unit {
+        if (v.isNil()) return .float_second;
         if (v.isSymbol()) {
             const name = rt.id2name(v.toSymbolId());
             if (std.meta.stringToEnum(Unit, name)) |u| return u;
@@ -763,6 +851,7 @@ pub const RProcess = struct {
         try rt.defineSingletonFrozenMethod(mod.get(), "pid", processPid);
         try rt.defineSingletonFrozenMethod(mod.get(), "ppid", processPpid);
         try rt.defineSingletonFrozenMethod(mod.get(), "clock_gettime", clockGettime);
+        try rt.defineSingletonFrozenMethod(mod.get(), "clock_getres", clockGetres);
 
         try rt.constSet(mod.get(), try rt.intern("WNOHANG"), Value.fromInt(1));
         try rt.constSet(mod.get(), try rt.intern("WUNTRACED"), Value.fromInt(2));

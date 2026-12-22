@@ -1,2 +1,0 @@
-fails:Process::Tms#stime returns stime attribute
-fails:Process::Tms#stime= assigns a value to the stime attribute
