@@ -291,7 +291,7 @@ class StringIO
         end
       end
     elsif len > cur
-      str << ("\x00".b * (len - cur))
+      str << ("\x00" * (len - cur)).force_encoding(str.encoding)
     end
     0
   end
@@ -393,7 +393,7 @@ class StringIO
       pos = @append ? cur_size : @state.pos
       orig_enc = str.encoding
 
-      if pos == cur_size && (orig_enc == s.encoding || s.ascii_only?)
+      if pos == cur_size && orig_enc == s.encoding
         str << s
       elsif orig_enc == Encoding::ASCII_8BIT
         str << ("\x00".b * (pos - cur_size)) if pos > cur_size
@@ -948,7 +948,7 @@ class StringIO
   #: (untyped, Hash[Integer, bool]?) -> Hash[Integer, bool]?
   def write_puts_item(item, seen)
     if item.is_a?(String)
-      item.end_with?("\n") ? write(item) : write(item, "\n")
+      item.getbyte(-1) == 0x0A ? write(item) : write(item, "\n")
     elsif item.is_a?(Array) || (ary = Array.try_convert(item))
       arr = ary || item
       seen ||= {}
@@ -966,7 +966,7 @@ class StringIO
     else
       s = item.to_s
       s = KERNEL_TO_S.bind_call(item) unless s.is_a?(String)
-      s.end_with?("\n") ? write(s) : write(s, "\n")
+      s.getbyte(-1) == 0x0A ? write(s) : write(s, "\n")
     end
     seen
   end
@@ -1045,7 +1045,7 @@ class StringIO
       end
       @state.pos = start
       return nil if start >= total
-      idx = str.byteindex("\n\n", start)
+      idx = str.byteindex(str.encoding == Encoding::BINARY ? "\n\n".b : "\n\n", start)
       if idx
         raw_end = idx + 2
         if limit && (raw_end - start) > limit
@@ -1072,6 +1072,8 @@ class StringIO
         return raw
       end
     else
+      # A separator is bytes, so the default UTF-8 `$/` still splits a binary String.
+      sep = sep.dup.force_encoding(str.encoding) unless sep.encoding == str.encoding
       idx = str.byteindex(sep, start)
       if idx
         sep_len = sep.bytesize

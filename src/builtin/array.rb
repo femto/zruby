@@ -844,9 +844,11 @@ class Array
       idx = idxs[top]
       if idx < ary.length
         idxs[top] = idx.saturating_succ
-        out << sep if idx > 0
+        out << sep if idx > 0 && !sep.empty?
         item = ary[idx]
+        # The result takes the first String's encoding.
         if item.is_a?(String)
+          out.force_encoding(item.encoding) if out.empty?
           out << item
         elsif item.is_a?(Array)
           raise ArgumentError, "recursive array join" if seen.include?(item)
@@ -854,6 +856,7 @@ class Array
           arys << item
           idxs << 0
         elsif (str = String.try_convert(item))
+          out.force_encoding(str.encoding) if out.empty?
           out << str
         elsif (sub = Array.try_convert(item))
           raise ArgumentError, "recursive array join" if seen.include?(sub)

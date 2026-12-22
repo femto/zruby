@@ -815,7 +815,7 @@ class Time
       warn "strftime called with empty format string" if $VERBOSE
       return String.new.force_encoding(enc)
     end
-    out = String.new
+    out = +""
     raise ArgumentError, "invalid format: #{format}" unless strftime_into(out, format, fields, format)
     out.force_encoding(enc)
   end
@@ -1735,7 +1735,7 @@ class Time
     while i < len
       start = i
       i += 1 while i < len && fmt.getbyte(i) != 37 # %
-      out << fmt.byteslice(start, i - start) if i > start
+      Primitive.rb_str_append_raw(out, fmt.byteslice(start, i - start)) if i > start
       break if i == len
 
       sp = i
@@ -1951,7 +1951,8 @@ class Time
       elsif lower && !upper
         text = text.tr("A-Z", "a-z")
       end
-      out << text
+      # Copied from `fmt` for an unknown directive, so in `fmt`'s encoding.
+      Primitive.rb_str_append_raw(out, text)
     end
     true
   end
@@ -1975,7 +1976,7 @@ class Time
   # @frozen
   #: (String, Array[untyped], String, bool, bool, Integer, String?, String) -> nil
   def strftime_sub fmt, f, top, upper, lower, precision, padding, out
-    sub = String.new
+    sub = +""
     strftime_into sub, fmt, f, top
     if upper && !lower
       sub = sub.tr("a-z", "A-Z")
