@@ -22,6 +22,38 @@ class Exception
       exc.set_backtrace(args[2]) if args.size == 3
       exc
     end
+
+    # `exc`'s backtrace as an Array of String, empty if it has none.
+    # @frozen
+    #: (Exception) -> Array
+    def backtrace_strings exc
+      bt = exc.backtrace
+      return [] if bt.nil?
+      return [bt] if Primitive.rb_builtin_is_string(bt)
+      unless bt.is_a?(Array) && bt.all? { |el| el.is_a?(String) || el.is_a?(Thread::Backtrace::Location) }
+        ::Kernel.raise TypeError, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location"
+      end
+      bt.map(&:to_s)
+    end
+
+    # `exc`'s `detailed_message`, or its class name without a usable one.
+    # @frozen
+    #: (Exception, Hash) -> String
+    def message_for exc, opts
+      if Primitive.rb_respond_to(exc, :detailed_message)
+        msg = Primitive.send(exc, :detailed_message, **opts)
+        msg = Primitive.rb_respond_to(msg, :to_str) ? Primitive.coerce_to(msg, :str) : "" unless Primitive.rb_builtin_is_string(msg)
+        return msg unless msg.empty?
+      end
+      opts[:highlight] ? "\e[1;4m#{exc.class}\e[m" : exc.class.to_s
+    end
+  end
+
+  # Whether `full_message` highlights by default.
+  # @frozen
+  #: () -> bool
+  def self.to_tty?
+    $stderr.equal?(STDERR) && STDERR.tty?
   end
 
   # @frozen
@@ -73,6 +105,51 @@ class Exception
       rest.scan(/\n+|[^\n]+/) { |part| str << (part.start_with?("\n") ? part : "\e[1m#{part}\e[m") }
     else
       str << rest
+    end
+    str
+  end
+
+  # The message and backtrace of this exception and its causes, laid out as an
+  # uncaught exception is. `order: :bottom` puts the message last.
+  #: (?highlight: bool?, ?order: untyped, **untyped) -> String
+  def full_message highlight: nil, order: (no_order = true; nil), **opts
+    unless nil.equal?(highlight) || true.equal?(highlight) || false.equal?(highlight)
+      ::Kernel.raise ArgumentError, "expected true or false as highlight: #{highlight.inspect}"
+    end
+    highlight = Exception.to_tty? if nil.equal?(highlight)
+    opts[:highlight] = highlight
+    opts[:order] = order unless no_order
+
+    case order
+    when nil, :top, "top" then bottom = false
+    when :bottom, "bottom" then bottom = true
+    else ::Kernel.raise ArgumentError, "expected :top or :bottom as order: #{order.inspect}"
+    end
+
+    cause_of = Exception.instance_method(:cause)
+    chain = [self]
+    while (cause = cause_of.bind_call(chain.last)) && chain.none? { |exc| exc.equal?(cause) }
+      chain << cause
+    end
+
+    str = +""
+    if bottom
+      str << (highlight ? "\e[1mTraceback\e[m (most recent call last):\n" : "Traceback (most recent call last):\n")
+      chain.reverse!
+    end
+    chain.each do |exc|
+      message = Primitive.send(Exception, :message_for, exc, opts)
+      position, *callers = Primitive.send(Exception, :backtrace_strings, exc)
+      if position.nil?
+        loc = caller_locations(1, 1)[0]
+        position = "#{loc.path}:#{loc.lineno}:in 'full_message'"
+      end
+      if bottom
+        width = callers.size.to_s.size
+        callers.each_with_index.reverse_each { |line, i| str << "\t#{(i + 1).to_s.rjust(width)}: from #{line}\n" }
+      end
+      str << position << ": " << message << "\n"
+      callers.each { |line| str << "\tfrom #{line}\n" } unless bottom
     end
     str
   end
