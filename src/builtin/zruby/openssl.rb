@@ -665,7 +665,7 @@ module ZRuby
       # holds back the last whole block, since `final` strips the padding from it.
       #: (String) -> String
       def __blocks data
-        pending = @pending + data.b
+        pending = @pending + data
         n = pending.bytesize - pending.bytesize % 16
         n -= 16 if !@encrypt && @padding && n > 0 && n == pending.bytesize
         @pending = pending.byteslice(n, pending.bytesize - n)
