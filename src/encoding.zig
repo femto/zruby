@@ -101,13 +101,17 @@ pub fn compatible(a: Value, b: Value) ?Enc {
     return null;
 }
 
-/// `compatible`, raising `Encoding::CompatibilityError` instead of returning null.
-pub fn check(rt: *Runtime, a: Value, b: Value) Error!Enc {
-    return compatible(a, b) orelse rt.raisef(
+pub fn raiseIncompatible(rt: *Runtime, a: Value, b: Value) Error {
+    return rt.raisef(
         rt.eCompatibilityError,
         "incompatible character encodings: {s} and {s}",
         .{ a.encodingIndex().inspectName(), b.encodingIndex().inspectName() },
     );
+}
+
+/// `compatible`, raising `Encoding::CompatibilityError` instead of returning null.
+pub fn check(rt: *Runtime, a: Value, b: Value) Error!Enc {
+    return compatible(a, b) orelse raiseIncompatible(rt, a, b);
 }
 
 /// One cell per encoding, so an `Encoding` object can carry its index in

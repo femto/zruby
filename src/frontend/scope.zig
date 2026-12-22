@@ -1102,6 +1102,15 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .concatstring = .{ .lhs = lhs, .rhs = rhs } });
     }
 
+    pub fn pushCheckEnc(self: *Scope, in: *Insn, other: *Insn) !*Insn {
+        return try self.pushInsn(.{ .checkenc = .{ .in = in, .other = other } });
+    }
+
+    /// `concatstring` behind the `checkenc` it needs.
+    pub fn pushCheckedConcatString(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {
+        return try self.pushConcatString(try self.pushCheckEnc(lhs, rhs), rhs);
+    }
+
     pub fn pushEql(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {
         return try self.pushInsn(.{ .eql = .{ .lhs = lhs, .rhs = rhs } });
     }

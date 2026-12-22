@@ -393,7 +393,7 @@ class StringIO
       pos = @append ? cur_size : @state.pos
       orig_enc = str.encoding
 
-      if pos == cur_size && orig_enc == s.encoding
+      if pos == cur_size && (orig_enc == s.encoding || s.ascii_only?)
         str << s
       elsif orig_enc == Encoding::ASCII_8BIT
         str << ("\x00".b * (pos - cur_size)) if pos > cur_size

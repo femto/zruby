@@ -144,6 +144,7 @@ pub const InstructionName = enum {
     demote,
     checktype,
     checkcmp,
+    checkenc,
     checkdecl,
     gte,
     gt,
@@ -685,6 +686,13 @@ pub const Instruction = union(InstructionName) {
         rhs: *Insn,
     },
 
+    /// `in`, once it's known `concatstring` can join it with `other`; raises
+    /// `Encoding::CompatibilityError` otherwise. Keeps the raise out of `concatstring`.
+    checkenc: struct {
+        in: *Insn,
+        other: *Insn,
+    },
+
     /// A declared type, checked: `in` when it has one of `types`' atoms or is a kind
     /// of `class`, and a fatal `TypeError` naming both types otherwise.
     checkdecl: struct {
@@ -926,6 +934,8 @@ pub const Instruction = union(InstructionName) {
             // Raises on a miss, which is what keeps a check whose result goes unused
             // from being dropped. Building the message calls no Ruby.
             .checktype, .checkcmp => Effect.writeOnly(.Raise),
+            // The same, and a String's encoding and coderange can change under it.
+            .checkenc => .{ .read = .{ .b = effect.bits.Heap }, .write = .{ .b = effect.bits.Raise } },
             // The same, and `kind_of?` reads the class's ancestry.
             .checkdecl => .{ .read = .{ .b = effect.bits.Heap }, .write = .{ .b = effect.bits.Raise } },
             .istype => |x| if (x.class == null) .Empty else Effect.readOnly(.Heap),
