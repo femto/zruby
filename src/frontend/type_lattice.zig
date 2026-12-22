@@ -575,7 +575,7 @@ pub const StrFact = struct {
     ascii: Ascii = .none,
 
     pub const Enc = union(enum) { none, known: encoding.Enc, any };
-    pub const Ascii = enum { none, yes, unknown };
+    pub const Ascii = enum { none, yes, no, unknown };
 
     pub const top: StrFact = .{ .enc = .any, .ascii = .unknown };
 
@@ -589,7 +589,7 @@ pub const StrFact = struct {
         if (b.isBottom()) return a;
         return .{
             .enc = if (std.meta.eql(a.enc, b.enc)) a.enc else .any,
-            .ascii = if (a.ascii == .yes and b.ascii == .yes) .yes else .unknown,
+            .ascii = if (a.ascii == b.ascii) a.ascii else .unknown,
         };
     }
 
@@ -599,7 +599,7 @@ pub const StrFact = struct {
         if (a.isBottom() or b.isBottom()) return .{};
         return .{
             .enc = if (b.ascii == .yes) a.enc else if (a.ascii == .yes) b.enc else if (std.meta.eql(a.enc, b.enc)) a.enc else .any,
-            .ascii = if (a.ascii == .yes and b.ascii == .yes) .yes else .unknown,
+            .ascii = if (a.ascii == .no or b.ascii == .no) .no else if (a.ascii == .yes and b.ascii == .yes) .yes else .unknown,
         };
     }
 
@@ -684,7 +684,7 @@ pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_cou
 
 fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, sealed: bool) StrFact {
     switch (insn.data) {
-        .loadstr => |x| return .{ .enc = .{ .known = x.enc }, .ascii = if (encoding.coderange.searchNonAscii(x.val) == null) .yes else .unknown },
+        .loadstr => |x| return .{ .enc = .{ .known = x.enc }, .ascii = if (encoding.coderange.searchNonAscii(x.val) == null) .yes else .no },
         .dup => |x| return if (x.layout == .string) facts[x.in.resolve().id] else .top,
         .checkenc => |x| return facts[x.in.resolve().id],
         .guardtype => |x| return facts[x.in.resolve().id],
@@ -705,7 +705,7 @@ fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, seal
         .call => |x| if (sealed and isStringB(x)) {
             const recv = facts[x.recv.resolve().id];
             if (recv.isBottom()) return .{};
-            return .{ .enc = .{ .known = .ascii_8bit }, .ascii = if (recv.ascii == .yes) .yes else .unknown };
+            return .{ .enc = .{ .known = .ascii_8bit }, .ascii = recv.ascii };
         } else return .top,
         else => return .top,
     }
