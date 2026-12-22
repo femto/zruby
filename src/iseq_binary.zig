@@ -714,10 +714,12 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                     6 => .{ .class = try resolveSymName(sym_strings, sc.str_or_offset) },
                     7 => .{ .method = try resolveSymName(sym_strings, sc.str_or_offset) },
                     8 => blk_arr: {
-                        const elems_len: usize = @intCast(sc.val_or_len);
+                        const elems_len = std.math.cast(usize, sc.val_or_len) orelse return error.CorruptBytecode;
                         if (elems_len == 0) break :blk_arr .{ .array = &.{} };
-                        if (@as(usize, sc.str_or_offset) + elems_len * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
-                        const se_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + sc.str_or_offset));
+                        const off: usize = sc.str_or_offset;
+                        if (off > payload.len or off % @alignOf(SerializedConst) != 0) return error.CorruptBytecode;
+                        if (elems_len > (payload.len - off) / @sizeOf(SerializedConst)) return error.CorruptBytecode;
+                        const se_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + off));
                         const elems = try alloc.alloc(ir.ConstElem, elems_len);
                         for (0..elems_len) |e_idx| {
                             const se = se_ptr[e_idx];
@@ -725,7 +727,8 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                                 0 => .{ .imm = Value.fromRaw(se.val_or_len) },
                                 1 => blk_estr: {
                                     if (se.str_or_offset >= strings.len) return error.CorruptBytecode;
-                                    break :blk_estr .{ .str = .{ .bytes = strings[se.str_or_offset], .enc = @fromBackingInt(@intCast(se.extra1)) } };
+                                    const enc = std.enums.fromInt(encoding.Enc, se.extra1) orelse return error.CorruptBytecode;
+                                    break :blk_estr .{ .str = .{ .bytes = strings[se.str_or_offset], .enc = enc } };
                                 },
                                 6 => .{ .sym = try resolveSymName(sym_strings, se.str_or_offset) },
                                 else => return error.CorruptBytecode,
@@ -916,11 +919,15 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                     },
                     6, 7 => Value.fromSymbolId(try resolveSymId(sym_lut, sc.str_or_offset)),
                     8 => blk_arr: {
-                        const elems_len: usize = @intCast(sc.val_or_len);
+                        const elems_len = std.math.cast(usize, sc.val_or_len) orelse return error.CorruptBytecode;
+                        const off: usize = sc.str_or_offset;
+                        if (elems_len > 0) {
+                            if (off > payload.len or off % @alignOf(SerializedConst) != 0) return error.CorruptBytecode;
+                            if (elems_len > (payload.len - off) / @sizeOf(SerializedConst)) return error.CorruptBytecode;
+                        }
                         const arr = item_scope.holdRef(try rt.newArray(elems_len));
                         if (elems_len > 0) {
-                            if (@as(usize, sc.str_or_offset) + elems_len * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
-                            const se_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + sc.str_or_offset));
+                            const se_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + off));
                             for (0..elems_len) |e_idx| {
                                 const se = se_ptr[e_idx];
                                 const ev: Value = switch (se.tag) {
@@ -928,8 +935,9 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                                     1 => blk_estr: {
                                         const idx = se.str_or_offset;
                                         if (idx >= strings.len) return error.CorruptBytecode;
+                                        const enc = std.enums.fromInt(encoding.Enc, se.extra1) orelse return error.CorruptBytecode;
                                         if (fstring_enc[idx] == se.extra1) break :blk_estr fstring_cache.ptr().get(idx);
-                                        const s = try fstring.internBytes(rt, strings[idx], @fromBackingInt(@intCast(se.extra1)));
+                                        const s = try fstring.internBytes(rt, strings[idx], enc);
                                         if (fstring_enc[idx] == 0xff) {
                                             fstring_enc[idx] = se.extra1;
                                             rt.heap.writeRef(fstring_cache.get(), &fstring_cache.ptr().slice()[idx], s);
@@ -942,7 +950,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                                 arr.get().cast(RArray).pushPresized(rt.heap, ev);
                             }
                         }
-                        arr.get().freeze();
+                        try object.freeze(rt, arr.get());
                         break :blk_arr arr.get();
                     },
                     else => return error.CorruptBytecode,

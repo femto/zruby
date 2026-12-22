@@ -6275,7 +6275,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
                     };
                     arr.get().cast(RArray).pushPresized(rt.heap, v);
                 }
-                arr.get().freeze();
+                try object.freeze(rt, arr.get());
                 break :blk arr.get();
             },
             .class => |name| Value.fromSymbolId(try rt.intern(name)),
