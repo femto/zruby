@@ -1149,6 +1149,19 @@ pub const Scope = struct {
         } });
     }
 
+    pub fn pushLoadArray(self: *Scope, elems: []const ir.ConstElem) !*Insn {
+        const a = self.arena.allocator();
+        const duped = try a.alloc(ir.ConstElem, elems.len);
+        for (elems, duped) |el, *slot| {
+            slot.* = switch (el) {
+                .imm => el,
+                .sym => |n| .{ .sym = try a.dupe(u8, n) },
+                .str => |s| .{ .str = .{ .bytes = try a.dupe(u8, s.bytes), .enc = s.enc } },
+            };
+        }
+        return try self.pushInsn(.{ .loadarray = .{ .elems = duped } });
+    }
+
     /// `$~` is a hidden local of the frame that reads it (a method, a class body,
     /// or the top level), which its blocks reach through their envs.
     pub const backref_local = "$~";

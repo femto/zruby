@@ -21,6 +21,8 @@ const symbol = @import("symbol.zig");
 const SymbolId = symbol.SymbolId;
 const RISeq = iseq_mod.RISeq;
 const ArrayBuffer = @import("array.zig").ArrayBuffer;
+const RArray = @import("array.zig").RArray;
+const ir = @import("frontend/ir.zig");
 const fstring = @import("fstring.zig");
 const RBignum = @import("bignum.zig").RBignum;
 const RFloat = @import("numeric.zig").RFloat;
@@ -35,7 +37,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 8;
+pub const CurrentVersion = 9;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -357,6 +359,18 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                     },
                     .class => |name| sc.* = .{ .tag = 6, .str_or_offset = try encodeSym(&sym_pool, alloc, name) },
                     .method => |name| sc.* = .{ .tag = 7, .str_or_offset = try encodeSym(&sym_pool, alloc, name) },
+                    .array => |elems| {
+                        const serialized_elems = try alloc.alloc(SerializedConst, elems.len);
+                        for (elems, serialized_elems) |el, *se| {
+                            switch (el) {
+                                .imm => |v| se.* = .{ .tag = 0, .val_or_len = v.raw() },
+                                .str => |x| se.* = .{ .tag = 1, .extra1 = @intCast(@backingInt(x.enc)), .str_or_offset = try lit_pool.put(alloc, x.bytes) },
+                                .sym => |name| se.* = .{ .tag = 6, .str_or_offset = try encodeSym(&sym_pool, alloc, name) },
+                            }
+                        }
+                        const elems_off = if (elems.len == 0) 0 else try payload.writeSlice(SerializedConst, serialized_elems);
+                        sc.* = .{ .tag = 8, .str_or_offset = elems_off, .val_or_len = elems.len };
+                    },
                 }
             }
             break :blk try payload.writeSlice(SerializedConst, serialized_c);
@@ -699,6 +713,26 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                     } },
                     6 => .{ .class = try resolveSymName(sym_strings, sc.str_or_offset) },
                     7 => .{ .method = try resolveSymName(sym_strings, sc.str_or_offset) },
+                    8 => blk_arr: {
+                        const elems_len: usize = @intCast(sc.val_or_len);
+                        if (elems_len == 0) break :blk_arr .{ .array = &.{} };
+                        if (@as(usize, sc.str_or_offset) + elems_len * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
+                        const se_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + sc.str_or_offset));
+                        const elems = try alloc.alloc(ir.ConstElem, elems_len);
+                        for (0..elems_len) |e_idx| {
+                            const se = se_ptr[e_idx];
+                            elems[e_idx] = switch (se.tag) {
+                                0 => .{ .imm = Value.fromRaw(se.val_or_len) },
+                                1 => blk_estr: {
+                                    if (se.str_or_offset >= strings.len) return error.CorruptBytecode;
+                                    break :blk_estr .{ .str = .{ .bytes = strings[se.str_or_offset], .enc = @fromBackingInt(@intCast(se.extra1)) } };
+                                },
+                                6 => .{ .sym = try resolveSymName(sym_strings, se.str_or_offset) },
+                                else => return error.CorruptBytecode,
+                            };
+                        }
+                        break :blk_arr .{ .array = elems };
+                    },
                     else => return error.CorruptBytecode,
                 };
             }
@@ -881,6 +915,36 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                         break :blk_re try RRegexp.init(rt, pat, @bitCast(@as(u8, @truncate(sc.extra2))));
                     },
                     6, 7 => Value.fromSymbolId(try resolveSymId(sym_lut, sc.str_or_offset)),
+                    8 => blk_arr: {
+                        const elems_len: usize = @intCast(sc.val_or_len);
+                        const arr = item_scope.holdRef(try rt.newArray(elems_len));
+                        if (elems_len > 0) {
+                            if (@as(usize, sc.str_or_offset) + elems_len * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
+                            const se_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + sc.str_or_offset));
+                            for (0..elems_len) |e_idx| {
+                                const se = se_ptr[e_idx];
+                                const ev: Value = switch (se.tag) {
+                                    0 => Value.fromRaw(se.val_or_len),
+                                    1 => blk_estr: {
+                                        const idx = se.str_or_offset;
+                                        if (idx >= strings.len) return error.CorruptBytecode;
+                                        if (fstring_enc[idx] == se.extra1) break :blk_estr fstring_cache.ptr().get(idx);
+                                        const s = try fstring.internBytes(rt, strings[idx], @fromBackingInt(@intCast(se.extra1)));
+                                        if (fstring_enc[idx] == 0xff) {
+                                            fstring_enc[idx] = se.extra1;
+                                            rt.heap.writeRef(fstring_cache.get(), &fstring_cache.ptr().slice()[idx], s);
+                                        }
+                                        break :blk_estr s;
+                                    },
+                                    6 => Value.fromSymbolId(try resolveSymId(sym_lut, se.str_or_offset)),
+                                    else => return error.CorruptBytecode,
+                                };
+                                arr.get().cast(RArray).pushPresized(rt.heap, ev);
+                            }
+                        }
+                        arr.get().freeze();
+                        break :blk_arr arr.get();
+                    },
                     else => return error.CorruptBytecode,
                 };
                 consts_ref.get().cast(ArrayBuffer).push(rt.heap, val);

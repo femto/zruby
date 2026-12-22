@@ -6096,6 +6096,17 @@ fn dupeImmediate(alloc: std.mem.Allocator, imm: lir.Immediate) !lir.Immediate {
         .str => |x| .{ .str = .{ .bytes = try alloc.dupe(u8, x.bytes), .enc = x.enc } },
         .big => |x| .{ .big = .{ .digits = try alloc.dupe(u64, x.digits), .negative = x.negative } },
         .regexp => |x| .{ .regexp = .{ .bytes = try alloc.dupe(u8, x.bytes), .enc = x.enc, .options = x.options } },
+        .array => |elems| blk: {
+            const out = try alloc.alloc(ir.ConstElem, elems.len);
+            for (elems, out) |el, *slot| {
+                slot.* = switch (el) {
+                    .imm => el,
+                    .sym => |n| .{ .sym = try alloc.dupe(u8, n) },
+                    .str => |s| .{ .str = .{ .bytes = try alloc.dupe(u8, s.bytes), .enc = s.enc } },
+                };
+            }
+            break :blk .{ .array = out };
+        },
         .class => |s| .{ .class = try alloc.dupe(u8, s) },
         .method => |s| .{ .method = try alloc.dupe(u8, s) },
     };
@@ -6254,6 +6265,19 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
             // Compiled here, once: a literal is the same `Regexp` object on
             // every evaluation, and a pattern Onigmo rejects raises now.
             .regexp => |x| try RRegexp.init(rt, try rt.newFrozenStringIn(x.bytes, x.enc), x.options),
+            .array => |elems| blk: {
+                const arr = scope.holdRef(try rt.newArray(elems.len));
+                for (elems) |el| {
+                    const v = switch (el) {
+                        .imm => |iv| iv,
+                        .sym => |name| Value.fromSymbolId(try rt.intern(name)),
+                        .str => |s| try fstring.internBytes(rt, s.bytes, s.enc),
+                    };
+                    arr.get().cast(RArray).pushPresized(rt.heap, v);
+                }
+                arr.get().freeze();
+                break :blk arr.get();
+            },
             .class => |name| Value.fromSymbolId(try rt.intern(name)),
             .method => |name| Value.fromSymbolId(try rt.intern(name)),
         };
@@ -6587,7 +6611,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .ldrfrozencore => |x| .{ .ldrfrozencore = .{ .dst = x.dst } },
         .ldrrootcbase => |x| .{ .ldrrootcbase = .{ .dst = x.dst } },
         .ldrblock => |x| .{ .ldrblock = .{ .dst = x.dst, .maybe_bmethod = x.maybe_bmethod == 1 } },
-        .ldrimm => |x| .{ .ldrimm = .{ .dst = x.dst, .val = try immediateAt(iseq, x.k) } },
+        .ldrimm => |x| .{ .ldrimm = .{ .dst = x.dst, .val = try immediateAt(mem, rt, iseq, x.k) } },
         .ldri => |x| .{ .ldrimm = .{ .dst = x.dst, .val = .{ .imm = x.value() } } },
         .dup => |x| .{ .dup = .{ .dst = x.dst, .src = x.src, .layout = x.layout } },
         .toregexp => |x| .{ .toregexp = .{ .dst = x.dst, .src = x.src, .options = x.options, .enc = if (x.enc == 0) null else @fromBackingInt(@intCast(x.enc - 1)) } },
@@ -6804,7 +6828,7 @@ fn constAt(iseq: *RISeq, k: u16) !Value {
     return pool[k];
 }
 
-fn immediateAt(iseq: *RISeq, k: u16) !lir.Immediate {
+fn immediateAt(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, k: u16) !lir.Immediate {
     const val = try constAt(iseq, k);
     if (!val.isHeapObject()) return .{ .imm = val };
     return switch (val.header().bits.layout) {
@@ -6814,6 +6838,22 @@ fn immediateAt(iseq: *RISeq, k: u16) !lir.Immediate {
         .regexp => blk: {
             const re = val.cast(RRegexp);
             break :blk .{ .regexp = .{ .bytes = re.src.cast(RString).slice(), .enc = re.src.encodingIndex(), .options = re.options() } };
+        },
+        .array => blk: {
+            const slice = val.cast(RArray).slice();
+            const elems = try mem.alloc(ir.ConstElem, slice.len);
+            for (slice, elems) |el, *slot| {
+                if (el.isSymbol()) {
+                    slot.* = .{ .sym = rt.id2name(el.toSymbolId()) };
+                } else if (!el.isHeapObject()) {
+                    slot.* = .{ .imm = el };
+                } else if (el.isString()) {
+                    slot.* = .{ .str = .{ .bytes = el.cast(RString).slice(), .enc = el.encodingIndex() } };
+                } else {
+                    std.debug.panic("immediateAt: unsupported pooled array element {s}", .{@tagName(el.header().bits.layout)});
+                }
+            }
+            break :blk .{ .array = elems };
         },
         // Encodings are the only `RData` a pool ever holds.
         .data => .{ .encoding = encoding.REncoding.indexOf(val).? },
@@ -7244,6 +7284,12 @@ test "every instruction survives a trip through the ISeq" {
             .bytes = "a+b",
             .enc = encoding.Enc.utf_8,
             .options = .{ .ignorecase = true },
+        } } } },
+        .{ .ldrimm = .{ .dst = 4, .val = .{ .array = &.{
+            .{ .sym = "String" },
+            .{ .imm = Value.fromInt(256) },
+            .{ .imm = Value.qnil },
+            .{ .str = .{ .bytes = "M::Bar", .enc = .utf_8 } },
         } } } },
         .{ .dup = .{ .dst = 1, .src = 2, .layout = .array } },
         .{ .toregexp = .{ .dst = 1, .src = 2, .options = .{ .extended = true } } },

@@ -459,6 +459,7 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
         .dup,
         .loadencoding,
         .loadregexp,
+        .loadarray,
         .toregexp,
         .anytostring,
         .concatstring,
