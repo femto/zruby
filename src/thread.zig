@@ -14,6 +14,7 @@ const Value = @import("value.zig").Value;
 const Heap = @import("heap.zig").Heap;
 const RString = @import("string.zig").RString;
 const RNumeric = @import("numeric.zig").RNumeric;
+const RBignum = @import("bignum.zig").RBignum;
 const handle = @import("handle.zig");
 const Wants = @import("reactor.zig").Wants;
 const Job = @import("blocking.zig").Job;
@@ -927,6 +928,88 @@ pub const RProcess = struct {
         return rt.raisef(rt.eArgumentError, "unexpected unit: a {s}", .{rt.nameOfClassOf(v)});
     }
 
+    const has_rlimit = std.c.rlimit_resource != void;
+
+    /// The `RLIMIT_*` names CRuby knows. A target defines the ones it has.
+    const rlimit_names = [_][]const u8{
+        "AS",    "CORE", "CPU", "DATA",   "FSIZE",  "MEMLOCK", "MSGQUEUE",   "NICE",  "NOFILE",
+        "NPROC", "NPTS", "RSS", "RTPRIO", "RTTIME", "SBSIZE",  "SIGPENDING", "STACK",
+    };
+
+    fn rlimitNumber(comptime name: []const u8) ?c_int {
+        const Resource = std.c.rlimit_resource;
+        if (@hasField(Resource, name)) return @backingInt(@field(Resource, name));
+        // `AS` shares another resource's number on some targets.
+        if (@hasDecl(Resource, name)) return @backingInt(@as(Resource, @field(Resource, name)));
+        return null;
+    }
+
+    /// `Primitive.rb_process_rlimit_resource(name)`: `RLIMIT_<name>`, or nil without one.
+    pub fn primRlimitResource(_: *Runtime, name: Value) Error!Value {
+        if (comptime has_rlimit) {
+            const want = name.cast(RString).slice();
+            inline for (rlimit_names) |n| {
+                if (comptime rlimitNumber(n)) |number| {
+                    if (std.mem.eql(u8, want, n)) return Value.fromInt(number);
+                }
+            }
+        }
+        return Value.qnil;
+    }
+
+    fn rlimitResource(rt: *Runtime, v: Value) Error!std.c.rlimit_resource {
+        const n = std.math.cast(c_int, v.toInt()) orelse
+            return rt.raisef(rt.eRangeError, "integer {d} too big to convert to 'int'", .{v.toInt()});
+        return @fromBackingInt(n);
+    }
+
+    /// `Primitive.rb_process_getrlimit(resource)` -> `[soft, hard]`.
+    pub fn primGetrlimit(rt: *Runtime, resource: Value) Error!Value {
+        if (comptime !has_rlimit) return rt.raiseWith(rt.eNotImplementedError, "getrlimit() function is unimplemented on this machine");
+        var lim: std.c.rlimit = undefined;
+        const rc = std.c.getrlimit(try rlimitResource(rt, resource), &lim);
+        if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "getrlimit");
+        const scope = rt.newScope();
+        defer scope.release();
+        const ary = scope.holdRef(try RArray.init(rt, 2, rt.cArray));
+        for ([_]std.c.rlim_t{ lim.cur, lim.max }) |n| {
+            const v = try RNumeric.boxInt(rt, n);
+            ary.get().cast(RArray).pushPresized(rt.heap, v);
+        }
+        return ary.get();
+    }
+
+    /// `Primitive.rb_process_setrlimit(resource, soft, hard)`. The limits are
+    /// Integers from 0 to 2**64-1.
+    pub fn primSetrlimit(rt: *Runtime, resource: Value, soft: Value, hard: Value) Error!Value {
+        if (comptime !has_rlimit) return rt.raiseWith(rt.eNotImplementedError, "setrlimit() function is unimplemented on this machine");
+        const lim: std.c.rlimit = .{ .cur = rlimitValue(soft), .max = rlimitValue(hard) };
+        const rc = std.c.setrlimit(try rlimitResource(rt, resource), &lim);
+        if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "setrlimit");
+        return Value.qnil;
+    }
+
+    fn rlimitValue(v: Value) std.c.rlim_t {
+        const n: u64 = if (v.isFixnum()) @intCast(v.toInt()) else v.cast(RBignum).digits()[0];
+        return @truncate(n);
+    }
+
+    fn defineLimits(rt: *Runtime, mod: handle.Ref) !void {
+        inline for (.{ "PROCESS", "PGRP", "USER" }, 0..) |name, i| {
+            try rt.constSet(mod.get(), try rt.intern("PRIO_" ++ name), Value.fromInt(i));
+        }
+        if (comptime !has_rlimit) return;
+        inline for (rlimit_names) |name| {
+            if (comptime rlimitNumber(name)) |number| {
+                try rt.constSet(mod.get(), try rt.intern("RLIMIT_" ++ name), Value.fromInt(number));
+            }
+        }
+        inline for (.{ "INFINITY", "SAVED_MAX", "SAVED_CUR" }) |name| {
+            const v = try RNumeric.boxInt(rt, @field(std.c.RLIM, name));
+            try rt.constSet(mod.get(), try rt.intern("RLIM_" ++ name), v);
+        }
+    }
+
     pub fn initialize(rt: *Runtime) !void {
         const mProcess = try rt.defineModule("Process");
         const scope = rt.newScope();
@@ -948,6 +1031,8 @@ pub const RProcess = struct {
                 try rt.constSet(mod.get(), id, Value.fromInt(@backingInt(@field(std.c.clockid_t, name))));
             }
         }
+
+        try defineLimits(rt, mod);
     }
 };
 

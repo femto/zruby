@@ -102,6 +102,58 @@ module Process
   end
 
   # @frozen
+  #: (untyped) -> [Integer, Integer]
+  def self.getrlimit resource
+    Primitive.rb_process_getrlimit(rlimit_resource(resource))
+  end
+
+  # @frozen
+  #: (untyped, untyped, ?untyped) -> nil
+  def self.setrlimit resource, soft, hard = nil
+    resource = rlimit_resource(resource)
+    soft = rlimit_value(soft)
+    hard = nil.equal?(hard) ? soft : rlimit_value(hard)
+    Primitive.rb_process_setrlimit(resource, soft, hard)
+  end
+
+  class << self
+    private
+
+    # The name in `obj`, a Symbol or what converts to a String, or nil.
+    # @frozen
+    #: (untyped) -> String?
+    def rlimit_name obj
+      ::Symbol === obj ? obj.name : String.try_convert(obj)
+    end
+
+    # @frozen
+    #: (untyped) -> Integer
+    def rlimit_resource obj
+      name = rlimit_name(obj)
+      return Primitive.coerce_to(obj, :long) if name.nil?
+      Primitive.rb_process_rlimit_resource(name) || raise(ArgumentError, "invalid resource name: #{name}")
+    end
+
+    # A negative limit wraps around, as it does in C.
+    # @frozen
+    #: (untyped) -> Integer
+    def rlimit_value obj
+      case name = rlimit_name(obj)
+      when nil
+        # Not `coerce_to`, whose Integers are too small for RLIM_INFINITY.
+        value = Primitive.rb_respond_to(obj, :to_int) ? obj.to_int : Primitive.coerce_to(obj, :long)
+        raise TypeError, "can't convert #{obj.class} into Integer (#{obj.class}#to_int gives #{value.class})" unless ::Integer === value
+        raise RangeError, "bignum too big to convert into 'unsigned long long'" unless value.between?(-(2**63), 2**64 - 1)
+        value & (2**64 - 1)
+      when "INFINITY" then RLIM_INFINITY
+      when "SAVED_MAX" then RLIM_SAVED_MAX
+      when "SAVED_CUR" then RLIM_SAVED_CUR
+      else raise ArgumentError, "invalid resource value: #{name}"
+      end
+    end
+  end
+
+  # @frozen
   #: (*untyped, **untyped) -> bot
   def self.exec *args, **opts
     Kernel.exec(*args, **opts)
