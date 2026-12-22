@@ -815,9 +815,9 @@ class Time
       warn "strftime called with empty format string" if $VERBOSE
       return String.new.force_encoding(enc)
     end
-    out = +""
+    out = String.new(encoding: enc)
     raise ArgumentError, "invalid format: #{format}" unless strftime_into(out, format, fields, format)
-    out.force_encoding(enc)
+    out
   end
 
   # @frozen
@@ -1776,7 +1776,7 @@ class Time
             upper = chcase = false
             lower = true
           end
-          text = strftime_zone_name(f)
+          text = strftime_zone_text(out, strftime_zone_name(f))
         when 99 # c
           text = strftime_sub("%a %b %e %H:%M:%S %Y", f, top, upper, lower, precision, padding, out)
         when 120, 68 # x D
@@ -1951,10 +1951,24 @@ class Time
       elsif lower && !upper
         text = text.tr("A-Z", "a-z")
       end
-      # Copied from `fmt` for an unknown directive, so in `fmt`'s encoding.
+      # ASCII, a copy of `fmt`, or a zone `strftime_zone_text` reconciled with `out`.
       Primitive.rb_str_append_raw(out, text)
     end
     true
+  end
+
+  # `%Z`: `out` takes an encoding compatible with the zone's, or the zone is converted
+  # to `out`'s with replacement, so a zone name never raises.
+  # @frozen
+  #: (String, String) -> String
+  def strftime_zone_text out, zone
+    enc = Encoding.compatible?(out, zone)
+    if enc&.ascii_compatible?
+      out.force_encoding(enc)
+      zone
+    else
+      zone.encode(out.encoding, invalid: :replace, undef: :replace)
+    end
   end
 
   # @frozen
