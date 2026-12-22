@@ -68,6 +68,27 @@ class Hash
     res
   end
 
+  # ruby2_keywords is a no-op, so no Hash is ever marked as a keywords Hash.
+  # @frozen
+  #: (untyped) -> bool
+  def self.ruby2_keywords_hash? hash
+    unless hash.is_a?(Hash)
+      name = hash.nil? || hash.equal?(true) || hash.equal?(false) ? hash.inspect : hash.class
+      raise TypeError, "wrong argument type #{name} (expected Hash)"
+    end
+    false
+  end
+
+  # @frozen
+  #: (untyped) -> Hash
+  def self.ruby2_keywords_hash hash
+    unless hash.is_a?(Hash)
+      name = hash.nil? || hash.equal?(true) || hash.equal?(false) ? hash.inspect : hash.class
+      raise TypeError, "wrong argument type #{name} (expected Hash)"
+    end
+    hash.dup
+  end
+
   # @frozen
   #: (*untyped, ?capacity: Integer?) ?{ (Hash, untyped) -> untyped } -> self
   def initialize *args, capacity: nil, &block
