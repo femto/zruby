@@ -5,15 +5,15 @@ require "digest"
 module Digest
   def self.bubblebabble(str)
     s = ZRuby::OpenSSL.__coerce_str(str).b
-    vowels = "aeiouy"
-    consonants = "bcdfghklmnprstvzx"
+    vowels = "aeiouy".b
+    consonants = "bcdfghklmnprstvzx".b
     seed = 1
     out = +"x".b
     i = 0
     len = s.bytesize
     loop do
       if i >= len
-        out << vowels[seed % 6] << "x" << vowels[seed / 6]
+        out << vowels[seed % 6] << "x".b << vowels[seed / 6]
         break
       end
       b1 = s.getbyte(i)
@@ -27,11 +27,11 @@ module Digest
       b2 = s.getbyte(i)
       i += 1
       out << consonants[(b2 >> 4) & 15]
-      out << "-"
+      out << "-".b
       out << consonants[b2 & 15]
       seed = (seed * 5 + b1 * 7 + b2) % 36
     end
-    out << "x"
+    out << "x".b
   end
 
   module Instance

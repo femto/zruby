@@ -6119,7 +6119,7 @@ pub const Compiler = struct {
                 try cc.compileObjToString(scope, try cc.compileNode(scope, part));
             // `concatstring` allocates rather than appending, so folding never
             // mutates the literal `acc` started as.
-            acc = if (acc) |a| try scope.pushConcatString(a, str) else str;
+            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str) else str;
         }
 
         // `""` parses as a plain string node, so an empty parts list only turns up
@@ -6141,7 +6141,7 @@ pub const Compiler = struct {
             else
                 try self.compileObjToString(scope, try self.compileNode(scope, part));
 
-            acc = try scope.pushConcatString(acc, str);
+            acc = try scope.pushCheckedConcatString(acc, str);
         }
 
         return try scope.pushIntern(acc);
@@ -6303,7 +6303,7 @@ pub const Compiler = struct {
                 try cc.compileNode(scope, part)
             else
                 try cc.compileObjToString(scope, try cc.compileNode(scope, part));
-            acc = if (acc) |a| try scope.pushConcatString(a, str) else str;
+            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str) else str;
         }
         const joined = acc orelse try scope.pushLoadString("", prism.encOf(cc.parser));
         return scope.pushToRegexp(joined, options, forced_enc);

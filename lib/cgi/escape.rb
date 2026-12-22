@@ -88,7 +88,7 @@ module CGI::Escape
     target_encoding = str.encoding
     str.force_encoding(::Encoding::BINARY)
     str.tr!("+", " ")
-    str.gsub!(/%[0-9a-fA-F]{2}/n, UNESCAPE_URI_TABLE) if str.include?("%")
+    str.gsub!(/%[0-9a-fA-F]{2}/n, UNESCAPE_URI_TABLE) if str.include?("%".b)
     str.force_encoding(target_encoding)
     str.force_encoding(orig_encoding) if target_encoding != orig_encoding && !str.valid_encoding?
     str
@@ -116,7 +116,7 @@ module CGI::Escape
     str.force_encoding(encoding)
     target_encoding = str.encoding
     str.force_encoding(::Encoding::BINARY)
-    str.gsub!(/%[0-9a-fA-F]{2}/n, UNESCAPE_URI_TABLE) if str.include?("%")
+    str.gsub!(/%[0-9a-fA-F]{2}/n, UNESCAPE_URI_TABLE) if str.include?("%".b)
     str.force_encoding(target_encoding)
     str.force_encoding(orig_encoding) if target_encoding != orig_encoding && !str.valid_encoding?
     str
@@ -141,19 +141,19 @@ module CGI::Escape
   #      # => "Usage: foo \"bar\" <baz>"
   def unescapeHTML(string)
     string = ::String.new(string)
-    return string unless string.include?("&")
-
     enc = string.encoding
-    charlimit = enc == ::Encoding::UTF_8 ? 0x10ffff : 128
     string.force_encoding(::Encoding::BINARY)
+    return string.force_encoding(enc) unless string.include?("&".b)
+
+    charlimit = enc == ::Encoding::UTF_8 ? 0x10ffff : 128
     string.gsub!(/&(apos|amp|quot|gt|lt|\#[0-9]+|\#[xX][0-9A-Fa-f]+);/n) do
       match = $1
       if (named = UNESCAPE_HTML_TABLE[match])
         named
       else
-        n = match.start_with?("#x", "#X") ? match[2..].hex : match[1..].to_i
+        n = match.start_with?("#x".b, "#X".b) ? match[2..].hex : match[1..].to_i
         if n >= charlimit
-          "&#{match};"
+          "&".b + match + ";".b
         elsif n < 128
           n.chr(::Encoding::BINARY)
         else

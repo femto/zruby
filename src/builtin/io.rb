@@ -108,7 +108,7 @@ class IO
     argv = cmd.b.split(/[ \t]+/n)
     argv.shift if argv[0] == ""
     return nil if argv.empty?
-    if argv[0].include?("=") || SHELL_KEYWORDS.include?(argv[0])
+    if argv[0].include?("=".b) || SHELL_KEYWORDS.include?(argv[0])
       return ["/bin/sh", ["sh", "-c", cmd]]
     end
     [nil, argv]

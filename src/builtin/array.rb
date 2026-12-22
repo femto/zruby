@@ -838,30 +838,47 @@ class Array
     arys = [self]
     idxs = [0]
     out = +""
+    first = true
     until arys.length.equal? 0
       top = arys.length.pred
       ary = arys[top]
       idx = idxs[top]
       if idx < ary.length
         idxs[top] = idx.saturating_succ
-        out << sep if idx > 0
+        out << sep if idx > 0 && !sep.empty?
         item = ary[idx]
+        # The result takes the first element's encoding when it's not an Array.
         if item.is_a?(String)
+          if first
+            out.force_encoding(item.encoding)
+            first = false
+          end
           out << item
         elsif item.is_a?(Array)
           raise ArgumentError, "recursive array join" if seen.include?(item)
+          first = false
           seen.add(item)
           arys << item
           idxs << 0
         elsif (str = String.try_convert(item))
+          if first
+            out.force_encoding(str.encoding)
+            first = false
+          end
           out << str
         elsif (sub = Array.try_convert(item))
           raise ArgumentError, "recursive array join" if seen.include?(sub)
+          first = false
           seen.add(sub)
           arys << sub
           idxs << 0
         else
-          out << item.to_s
+          str = item.to_s
+          if first
+            out.force_encoding(str.encoding) if str.is_a?(String)
+            first = false
+          end
+          out << str
         end
       else
         seen.delete(ary)

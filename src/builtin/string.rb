@@ -65,7 +65,7 @@ class String
   #: () -> String
   def b
     out = Primitive.rb_str_new_capa(bytesize)
-    Primitive.rb_str_buf_append(out, self)
+    Primitive.rb_str_append_raw(out, self)
     out.force_encoding(Encoding::BINARY)
   end
 
@@ -588,7 +588,7 @@ class String
     raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
     res = slice(*args)
     return nil if res.nil?
-    self[*args] = ""
+    self[*args] = byteslice(0, 0)
     res
   end
 

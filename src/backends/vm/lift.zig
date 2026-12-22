@@ -618,6 +618,7 @@ const Lifter = struct {
             .istype => |x| try scope.pushIsTypeSet(args[0], x.types, if (x.class != null) args[1] else null),
             .checktype => |x| try scope.pushCheckType(args[0], x.types),
             .checkcmp => try scope.pushCheckCmp(args[0], args[1], args[2]),
+            .checkenc => try scope.pushCheckEnc(args[0], args[1]),
             .checkdecl => |x| try scope.pushCheckDecl(
                 args[0],
                 x.types,

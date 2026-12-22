@@ -485,6 +485,7 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
         .demote,
         .checktype,
         .checkcmp,
+        .checkenc,
         .checkdecl,
         .getboundtype,
         .getselfboundtype,

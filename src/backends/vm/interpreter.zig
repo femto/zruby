@@ -2684,6 +2684,18 @@ pub const VM = struct {
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
+            .checkenc => {
+                const x: CheckEnc = @bitCast(v.words[pc]);
+                const src = regs[x.src];
+                if (encoding.compatible(src, regs[x.other]) == null) {
+                    self.ec.sp = sp;
+                    try self.intoHandler(encoding.raiseIncompatible(self.rt, src, regs[x.other]), cursor, entry_sp);
+                    continue :vm v.step(publish, pc);
+                }
+                regs[x.dst] = src;
+                pc += 1;
+                continue :vm v.step(publish, pc);
+            },
             .checkdecl => {
                 const x: CheckDecl = @bitCast(v.words[pc]);
                 const src = regs[x.src];
@@ -4962,6 +4974,7 @@ const op_count = @typeInfo(Op).@"enum".field_names.len;
 pub const Mov = bitpack struct(u64) { op: Op, dst: u8, src: u8, _pad: u40 = 0 };
 pub const CheckType = bitpack struct(u64) { op: Op, dst: u8, src: u8, types: object.TypeSet.Bits, _pad: @Int(.unsigned, 40 - @bitSizeOf(object.TypeSet.Bits)) = 0 };
 pub const CheckCmp = bitpack struct(u64) { op: Op, dst: u8, src: u8, lhs: u8, rhs: u8, _pad: u24 = 0 };
+pub const CheckEnc = bitpack struct(u64) { op: Op, dst: u8, src: u8, other: u8, _pad: u32 = 0 };
 /// `class` is `no_class` when only atoms are accepted.
 pub const CheckDecl = bitpack struct(u64) {
     op: Op,
@@ -5142,6 +5155,7 @@ pub const Encoded = union(Op) {
     bindtype: BindType,
     checktype: CheckType,
     checkcmp: CheckCmp,
+    checkenc: CheckEnc,
     checkdecl: CheckDecl,
     add: Eql,
     sub: Eql,
@@ -5261,6 +5275,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .bindtype => .{ .bindtype = @bitCast(word) },
         .checktype => .{ .checktype = @bitCast(word) },
         .checkcmp => .{ .checkcmp = @bitCast(word) },
+        .checkenc => .{ .checkenc = @bitCast(word) },
         .checkdecl => .{ .checkdecl = @bitCast(word) },
         .ldrboundtype => .{ .ldrboundtype = @bitCast(word) },
         .ldrselfboundtype => .{ .ldrselfboundtype = @bitCast(word) },
@@ -5551,6 +5566,7 @@ const Pools = struct {
                 .lhs = try p.reg(x.lhs),
                 .rhs = try p.reg(x.rhs),
             }),
+            .checkenc => |x| @bitCast(CheckEnc{ .op = .checkenc, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .other = try p.reg(x.other) }),
             .checkdecl => |x| @bitCast(CheckDecl{
                 .op = .checkdecl,
                 .dst = try p.reg(x.dst),
@@ -6625,6 +6641,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         } },
         .checktype => |x| .{ .checktype = .{ .dst = x.dst, .src = x.src, .types = .fromBits(x.types) } },
         .checkcmp => |x| .{ .checkcmp = .{ .dst = x.dst, .src = x.src, .lhs = x.lhs, .rhs = x.rhs } },
+        .checkenc => |x| .{ .checkenc = .{ .dst = x.dst, .src = x.src, .other = x.other } },
         .checkdecl => |x| .{ .checkdecl = .{
             .dst = x.dst,
             .src = x.src,
@@ -7253,6 +7270,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .bindtype = .{ .obj = 1, .class = 3, .atoms = types, .index = 1, .count = 2 } },
         .{ .checktype = .{ .dst = 1, .src = 2, .types = types } },
         .{ .checkcmp = .{ .dst = 1, .src = 2, .lhs = 3, .rhs = 4 } },
+        .{ .checkenc = .{ .dst = 1, .src = 2, .other = 3 } },
         .{ .checkdecl = .{ .dst = 1, .src = 2, .class = 3, .types = types } },
         .{ .checkdecl = .{ .dst = 1, .src = 2, .class = null, .types = types } },
         .{ .checkdecl = .{ .dst = 1, .src = 2, .class = 3, .bound_type = 4, .types = types } },

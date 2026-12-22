@@ -385,6 +385,7 @@ class StringScanner
 
   # byteindex raises if the offset splits a multibyte character
   def char_head?
+    return true if @str.encoding == Encoding::BINARY
     @str.byteindex("", @curr)
     true
   rescue IndexError

@@ -161,6 +161,7 @@ pub const LirInsn = union(enum) {
     bindtype: struct { obj: Reg, class: ?Reg = null, atoms: object.TypeSet, index: u8, count: u8 },
     checktype: struct { dst: Reg, src: Reg, types: object.TypeSet },
     checkcmp: struct { dst: Reg, src: Reg, lhs: Reg, rhs: Reg },
+    checkenc: struct { dst: Reg, src: Reg, other: Reg },
     checkdecl: struct { dst: Reg, src: Reg, class: ?Reg, bound_type: ?Reg = null, types: object.TypeSet },
     add: struct { dst: Reg, lhs: Reg, rhs: Reg },
     sub: struct { dst: Reg, lhs: Reg, rhs: Reg },
@@ -377,6 +378,11 @@ pub const LirInsn = union(enum) {
                 op.read(x.src);
                 op.read(x.lhs);
                 op.read(x.rhs);
+                op.writes(x.dst);
+            },
+            .checkenc => |x| {
+                op.read(x.src);
+                op.read(x.other);
                 op.writes(x.dst);
             },
             .checkdecl => |x| {
@@ -1177,6 +1183,11 @@ const LirAssembler = struct {
                 .src = try site.read(x.in),
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
+            } }),
+            .checkenc => |x| try self.append(mem, insn, .{ .checkenc = .{
+                .dst = site.write(insn),
+                .src = try site.read(x.in),
+                .other = try site.read(x.other),
             } }),
             .checkdecl => |x| {
                 const dst = site.write(insn);
@@ -2827,6 +2838,13 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.lhs, w);
             try w.print(", ", .{});
             try writeReg(x.rhs, w);
+        },
+        .checkenc => |x| {
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.src, w);
+            try w.print(", ", .{});
+            try writeReg(x.other, w);
         },
         .checkdecl => |x| {
             try writeReg(x.dst, w);

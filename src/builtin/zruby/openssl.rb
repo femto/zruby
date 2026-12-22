@@ -646,7 +646,7 @@ module ZRuby
           return "".b if pending.empty? && !@padding
           raise CipherError, "cipher final failed: wrong final block length" unless @padding
           pad = 16 - pending.bytesize
-          return __run(pending + pad.chr * pad)
+          return __run(pending + (pad.chr * pad).b)
         end
 
         return "".b if pending.empty? && !@padding

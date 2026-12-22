@@ -3,6 +3,7 @@ const ir = @import("ir.zig");
 const Insn = ir.InstructionListNode;
 const BasicBlock = @import("basic_block.zig").BasicBlock;
 const object = @import("../object.zig");
+const encoding = @import("../encoding.zig");
 const Layout = object.Layout;
 const Value = @import("../value.zig").Value;
 const rbs = @import("rbs_signatures");
@@ -350,6 +351,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
         },
         .checktype => |x| return types[x.in.resolve().id].intersect(x.types),
         .checkcmp => |x| return types[x.in.resolve().id].without(.initOne(.nil)),
+        .checkenc => |x| return types[x.in.resolve().id],
         // A kind of a class can have any layout, so only a check without one narrows.
         .checkdecl => |x| {
             const in = types[x.in.resolve().id];
@@ -560,7 +562,161 @@ fn isReal(set: TypeSet) bool {
     return !set.isBottom() and set.atoms.subsetOf(reals);
 }
 
-const CallFold = enum { length, equal, index, succ, add, sub, mul, div, gte, gt, lte, lt, is_a, eqq, block_given };
+/// What's known at compile time about a String's encoding, for `checkenc`. A fact
+/// only describes a String no code can mutate: a pooled literal, or a fresh one that
+/// never escapes (`escapes`).
+///
+/// `enc = .known(E)` means the string has encoding `E`, *or* is pure ASCII (and
+/// therefore compatible with `E` anyway). `concat` relies on that weaker invariant
+/// when an ASCII `a` joins an unknown-ASCII `b`, so `enc` is sound for `checkenc`
+/// but must not be used to fold `String#encoding`.
+pub const StrFact = struct {
+    enc: Enc = .none,
+    ascii: Ascii = .none,
+
+    pub const Enc = union(enum) { none, known: encoding.Enc, any };
+    pub const Ascii = enum { none, yes, no, unknown };
+
+    pub const top: StrFact = .{ .enc = .any, .ascii = .unknown };
+
+    fn isBottom(f: StrFact) bool {
+        return f.enc == .none;
+    }
+
+    /// Where paths meet.
+    fn merge(a: StrFact, b: StrFact) StrFact {
+        if (a.isBottom()) return b;
+        if (b.isBottom()) return a;
+        return .{
+            .enc = if (std.meta.eql(a.enc, b.enc)) a.enc else .any,
+            .ascii = if (a.ascii == b.ascii) a.ascii else .unknown,
+        };
+    }
+
+    /// `concatstring`'s result, once `checkenc` has passed: an ASCII side takes the
+    /// other's encoding (up to the pure-ASCII slack on `enc` above).
+    fn concat(a: StrFact, b: StrFact) StrFact {
+        if (a.isBottom() or b.isBottom()) return .{};
+        return .{
+            .enc = if (b.ascii == .yes) a.enc else if (a.ascii == .yes) b.enc else if (std.meta.eql(a.enc, b.enc)) a.enc else .any,
+            .ascii = if (a.ascii == .no or b.ascii == .no) .no else if (a.ascii == .yes and b.ascii == .yes) .yes else .unknown,
+        };
+    }
+
+    /// A pure-ASCII side yields to the other, and equal encodings always join.
+    fn compatible(a: StrFact, b: StrFact) bool {
+        if (a.ascii == .yes or b.ascii == .yes) return true;
+        return a.enc == .known and std.meta.eql(a.enc, b.enc);
+    }
+};
+
+/// Whether each value may reach code that could mutate it. `concatstring`,
+/// `checkenc`'s `other`, and sealed `String#b` only read a String; `phi`, `guardtype`
+/// and `checkenc`'s `in` hand it on, so it escapes when their result does. Anything
+/// else is an escape.
+fn escapes(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: u64, sealed: bool) ![]bool {
+    const out = try mem.alloc(bool, insn_count);
+    @memset(out, false);
+    const Visit = struct {
+        user: *Insn,
+        out: []bool,
+        sealed: bool,
+        changed: bool = false,
+
+        fn operand(self: *@This(), op: *Insn) *Insn {
+            const v = op.resolve();
+            if (!self.out[v.id] and self.escapesThrough(v)) {
+                self.out[v.id] = true;
+                self.changed = true;
+            }
+            return op;
+        }
+
+        fn escapesThrough(self: *@This(), v: *Insn) bool {
+            return switch (self.user.data) {
+                .concatstring => false,
+                .checkenc => |x| x.in.resolve() == v and self.out[self.user.id],
+                .phi, .guardtype => self.out[self.user.id],
+                .call => |x| !(self.sealed and isStringB(x)),
+                else => true,
+            };
+        }
+    };
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (rpo) |block| {
+            var it = block.instructionIter(.{});
+            while (it.next()) |insn| {
+                var visit: Visit = .{ .user = insn, .out = out, .sealed = sealed };
+                insn.data.mapOperands(&visit, Visit.operand);
+                changed = changed or visit.changed;
+            }
+        }
+    }
+    return out;
+}
+
+/// `StrFact`s by instruction id, from types `analyze` has settled.
+pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: u64, types: []const TypeSet, bind: Binding) ![]StrFact {
+    const escaped = try escapes(mem, rpo, insn_count, bind.sealed);
+    defer mem.free(escaped);
+    const facts = try mem.alloc(StrFact, insn_count);
+    @memset(facts, .{});
+
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (rpo) |block| {
+            var it = block.instructionIter(.{});
+            while (it.next()) |insn| {
+                // A pooled literal is frozen or never handed out, so it can't change.
+                const next: StrFact = if (escaped[insn.id] and insn.data != .loadstr) .top else strTransfer(insn, facts, types, bind.sealed);
+                if (!std.meta.eql(next, facts[insn.id])) {
+                    facts[insn.id] = next;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return facts;
+}
+
+fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, sealed: bool) StrFact {
+    switch (insn.data) {
+        .loadstr => |x| return .{ .enc = .{ .known = x.enc }, .ascii = if (encoding.coderange.searchNonAscii(x.val) == null) .yes else .no },
+        .dup => |x| return if (x.layout == .string) facts[x.in.resolve().id] else .top,
+        .checkenc => |x| return facts[x.in.resolve().id],
+        .guardtype => |x| return facts[x.in.resolve().id],
+        .concatstring => |x| return .concat(facts[x.lhs.resolve().id], facts[x.rhs.resolve().id]),
+        .phi => |x| {
+            var out: StrFact = .{};
+            for (x.params.items) |p| out = .merge(out, facts[p.resolve().id]);
+            return out;
+        },
+        // Sealed, these `to_s` are the builtins, which return ASCII UTF-8.
+        .anytostring => |x| {
+            const plain: object.Atoms = .initMany(&.{ .fixnum, .bignum, .flonum, .heap_float, .nil, .true_, .false_ });
+            const recv = types[x.recv.resolve().id];
+            if (sealed and !recv.isBottom() and recv.atoms.subsetOf(plain)) return .{ .enc = .{ .known = .utf_8 }, .ascii = .yes };
+            return .top;
+        },
+        // `String#b` keeps the bytes and makes them binary.
+        .call => |x| if (sealed and isStringB(x)) {
+            const recv = facts[x.recv.resolve().id];
+            if (recv.isBottom()) return .{};
+            return .{ .enc = .{ .known = .ascii_8bit }, .ascii = recv.ascii };
+        } else return .top,
+        else => return .top,
+    }
+}
+
+fn isStringB(call: anytype) bool {
+    const class = call.flags.static orelse return false;
+    return std.mem.eql(u8, class, "String") and std.mem.eql(u8, call.name, "b") and call.params.len == 0 and call.block == null;
+}
+
+const CallFold = enum { length, equal, index, succ, add, sub, mul, div, gte, gt, lte, lt, is_a, eqq, block_given, b };
 
 const call_folds = std.StaticStringMap(CallFold).initComptime(.{
     .{ "length", .length },
@@ -579,6 +735,7 @@ const call_folds = std.StaticStringMap(CallFold).initComptime(.{
     .{ "kind_of?", .is_a },
     .{ "===", .eqq },
     .{ "block_given?", .block_given },
+    .{ "b", .b },
 });
 
 /// Aliases a `guardtype` to an identical one that dominates it, so a test of one
@@ -723,7 +880,7 @@ fn foldArith(comptime op: ir.InstructionName, a: i64, b: i64) ?i64 {
 }
 
 /// `arena` is the function's instruction arena, for the constants a fold adds.
-pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const TypeSet, bind: Binding) !usize {
+pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const TypeSet, strs: []const StrFact, bind: Binding) !usize {
     const trusted = bind.trusted;
     const sealed = bind.sealed;
     var folded: usize = 0;
@@ -762,6 +919,12 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                     insn.alias = x.in.resolve();
                     folded += 1;
                 },
+                .checkenc => |x| if (!types[x.in.resolve().id].isBottom() and
+                    StrFact.compatible(strs[x.in.resolve().id], strs[x.other.resolve().id]))
+                {
+                    insn.data = .{ .guardtype = .{ .in = x.in, .types = types[x.in.resolve().id] } };
+                    folded += 1;
+                },
                 // A block that can't be nil can't raise, and the pure guard leaves it dead with its `makeblock`.
                 .checkblock => |x| if (types[x.block.resolve().id].isOnly(.block)) {
                     insn.data = .{ .guardtype = .{ .in = x.block, .types = .initOne(.block) } };
@@ -794,6 +957,7 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                         folded += 1;
                     };
                     if (call.block != null) continue;
+                    if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) continue;
                     const kind = call_folds.get(call.name) orelse continue;
                     if (!trusted and !(sealed and class != null) and !(sealed and foldsFinal(kind, call, recv_type))) continue;
 
@@ -829,10 +993,24 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                             const lhs = recv_type;
                             const rhs = types[call.params[0].resolve().id];
                             if (lhs.isOnly(.string) and rhs.isOnly(.string)) {
-                                insn.data = .{ .concatstring = .{ .lhs = try recvValue(arena, block, insn, call, bind.self), .rhs = call.params[0] } };
+                                const check = try arena.create(Insn);
+                                check.* = .{ .node = .{}, .id = 0, .data = .{ .checkenc = .{ .in = try recvValue(arena, block, insn, call, bind.self), .other = call.params[0] } }, .origin = insn.origin };
+                                block.insns.insertBefore(&insn.node, &check.node);
+                                insn.data = .{ .concatstring = .{ .lhs = check, .rhs = call.params[0] } };
                                 folded += 1;
                             } else if (isInteger(lhs) and isInteger(rhs)) {
                                 insn.data = .{ .add = .{ .lhs = try recvValue(arena, block, insn, call, bind.self), .rhs = call.params[0] } };
+                                folded += 1;
+                            }
+                        },
+                        // A fresh copy of the literal's bytes as binary, without the call.
+                        .b => if (comptime tag == .call) {
+                            const lit = call.recv.resolve();
+                            if (call.params.len == 0 and lit.data == .loadstr and std.mem.eql(u8, class orelse "", "String")) {
+                                const bin = try arena.create(Insn);
+                                bin.* = .{ .node = .{}, .id = 0, .data = .{ .loadstr = .{ .val = lit.data.loadstr.val, .enc = .ascii_8bit } }, .origin = insn.origin };
+                                block.insns.insertBefore(&insn.node, &bin.node);
+                                insn.data = .{ .dup = .{ .in = bin, .layout = .string } };
                                 folded += 1;
                             }
                         },
