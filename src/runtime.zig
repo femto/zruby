@@ -749,7 +749,7 @@ pub const Runtime = struct {
         self.mRubyVM = try self.defineModule("RubyVM");
         self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cObject);
         self.frozen_core = try RObject.init(self, self.cFrozenCore);
-        self.frozen_core.freeze();
+        self.frozen_core.freeze(self);
         try self.undefAllocFunc(self.cFrozenCore);
         try self.defineFrozenMethod(self.cFrozenCore, "raise", RException.kernelRaise);
         try self.defineFrozenMethod(self.cFrozenCore, "ary_concat", RArray.fcoreAryConcat);
@@ -917,7 +917,7 @@ pub const Runtime = struct {
         };
         inline for (strings) |c| {
             const str = try self.newString(c[1]);
-            str.freeze();
+            str.freeze(self);
             try self.defineVersionConst(mRuby, c[0], str);
         }
     }
@@ -1079,7 +1079,7 @@ pub const Runtime = struct {
         // Already has one? Its class is a singleton whose `attached` is itself.
         const cur = self.classOf(obj.get());
         if (cur.isHeapObject() and cur.cast(RClass).attached == obj.get()) {
-            if (obj.get().isFrozen()) cur.freeze();
+            if (obj.get().isFrozen()) cur.freeze(self);
             return cur;
         }
 
@@ -1088,7 +1088,7 @@ pub const Runtime = struct {
 
         const rechecked = self.classOf(obj.get());
         if (rechecked.isHeapObject() and rechecked.cast(RClass).attached == obj.get()) {
-            if (obj.get().isFrozen()) rechecked.freeze();
+            if (obj.get().isFrozen()) rechecked.freeze(self);
             return rechecked;
         }
 
@@ -1100,7 +1100,7 @@ pub const Runtime = struct {
 
         const sm = scope.holdRef(super_meta);
         const meta = scope.holdRef(try RClass.initSingleton(self, sm.get(), self.cClass, obj.get()));
-        if (obj.get().isFrozen()) meta.get().freeze();
+        if (obj.get().isFrozen()) meta.get().freeze(self);
         // The allocation above may have moved `obj`; re-read before writing it.
         obj.get().cast(ObjectHeader).setClass(self.heap, meta.get());
         if (sm.get().isClass()) {
@@ -1686,7 +1686,7 @@ pub const Runtime = struct {
             },
             .program_name => {
                 const copy = try RString.initFrom(self, try encoding.REncoding.coerceToStr(self, v), self.cString);
-                copy.freeze();
+                copy.freeze(self);
                 return copy;
             },
             .inplace => if (!v.isNil()) return encoding.REncoding.coerceToStr(self, v),

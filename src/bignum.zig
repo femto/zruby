@@ -47,7 +47,7 @@ pub const RBignum = extern struct {
         };
         @memset(obj.digits(), 0);
         const v = Value.fromHeapPtr(obj);
-        v.freeze();
+        v.freeze(rt);
         return v;
     }
 

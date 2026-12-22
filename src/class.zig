@@ -458,9 +458,9 @@ pub const RClass = extern struct {
                 return rt.raisef(rt.eTypeError, "a type parameter of {s} is bounded by a {s}, not a class or module", .{ cls.class2name(&name_buf), rt.nameOfClassOf(v) });
             }
         }
-        names.freeze();
-        if (constraints.isHeapObject()) constraints.freeze();
-        params.freeze();
+        names.freeze(rt);
+        if (constraints.isHeapObject()) constraints.freeze(rt);
+        params.freeze(rt);
         rt.heap.writeRef(self_val, &cls.type_params, params);
         if (constraints.isHeapObject()) try rememberFixedClasses(rt, self_val);
     }

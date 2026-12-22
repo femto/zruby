@@ -35,7 +35,7 @@ pub const RRange = struct {
         const rv = Value.fromHeapPtr(r);
         rt.heap.writeRef(rv, &r.begin, b.get());
         rt.heap.writeRef(rv, &r.end, e.get());
-        rv.freeze();
+        rv.freeze(rt);
         return rv;
     }
 
@@ -105,7 +105,13 @@ pub const RRange = struct {
         rt.heap.writeRef(recv, &r.begin, begin);
         rt.heap.writeRef(recv, &r.end, end);
         r.exclude_end = exclude_end.isTruthy();
-        if (freeze.isTruthy() and recv.classOf() == rt.cRange) recv.freeze();
+        if (freeze.isTruthy() and recv.classOf() == rt.cRange) {
+            const scope = rt.newScope();
+            defer scope.release();
+            const held = scope.holdRef(recv);
+            try object.freeze(rt, held.get());
+            return held.get();
+        }
         return recv;
     }
 

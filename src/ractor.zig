@@ -130,7 +130,7 @@ pub const RPort = struct {
             .id = id,
         };
         const v = Value.fromHeapPtr(p);
-        v.freeze();
+        v.freeze(rt);
         object.markShareable(v);
         return v;
     }
@@ -903,7 +903,7 @@ fn walk(rt: *Runtime, root: Value, mode: Mode) !Outcome {
             .check => return .{ .unshareable = v },
             .make => {
                 if (!hasPlainFreeze(rt, v) or !object.hasObjectIdRoom(rt, v)) return .{ .needs_freeze = v };
-                v.freeze();
+                v.freeze(rt);
             },
         };
         try pushChildren(rt, v, &stack, .share);

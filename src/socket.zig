@@ -161,7 +161,7 @@ fn pushAddrinfoEntry(
     const sa_h = scope.holdRef(try rt.newStringIn(sa_bytes, .ascii_8bit));
     const canon_h = scope.holdRef(if (canonname) |cn| blk: {
         const sv = try rt.newString(cn);
-        sv.freeze();
+        sv.freeze(rt);
         break :blk sv;
     } else Value.qnil);
     const entry_h = scope.hold(RArray, try RArray.init(rt, 5, rt.cArray));

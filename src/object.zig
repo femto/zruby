@@ -701,7 +701,7 @@ pub fn freeze(rt: *Runtime, v: Value) Error!void {
     defer scope.release();
     const obj = scope.hold(ObjectHeader, v);
     try reserveObjectIdField(rt, obj);
-    obj.get().freeze();
+    obj.get().freeze(rt);
 }
 
 fn reserveObjectIdField(rt: *Runtime, obj: handle.Local(ObjectHeader)) Error!void {
@@ -726,8 +726,12 @@ fn reserveObjectIdField(rt: *Runtime, obj: handle.Local(ObjectHeader)) Error!voi
 }
 
 /// Whether `object_id` could add its field to `v` without growing it.
-pub fn hasObjectIdRoom(rt: *Runtime, v: Value) bool {
+pub fn hasObjectIdRoom(rt: *const Runtime, v: Value) bool {
     const h = v.header();
+    switch (h.bits.layout) {
+        .bignum, .float, .class, .module, .iclass, .ractor, .port => return true,
+        else => {},
+    }
     const word = h.shape();
     if (word.has_object_id or word.complex) return true;
     return switch (word.layout) {
