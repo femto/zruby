@@ -1374,17 +1374,20 @@ test "a module reachable only through an iclass survives a collection, splice an
     // the module or the iclass but the chain itself, so both can only be found by
     // tracing — the module through the iclass's `header.class`, the iclass through
     // `C.super`.
-    const superklass = try RClass.init(rt, Value.qnil, Value.qnil, Value.absent);
-    const mod = try RClass.initModule(rt, Value.qnil, Value.absent);
+    const superklass = scope.holdRef(try RClass.init(rt, Value.qnil, Value.qnil, Value.absent));
+    const cls = scope.holdRef(try RClass.init(rt, Value.qnil, superklass.get(), Value.absent));
     const name: @import("../symbol.zig").SymbolId = @fromBackingInt(@intCast(1));
-    try mod.cast(RClass).constSet(rt, name, Value.fromInt(7));
 
-    const cls = scope.holdRef(try RClass.init(rt, Value.qnil, superklass, Value.absent));
-    const ic = try RClass.initIClass(rt, mod, cls.get().cast(RClass).super);
+    // Building the chain allocates, so the module is held until it's spliced in.
+    const build = proc.newScope();
+    const mod = build.holdRef(try RClass.initModule(rt, Value.qnil, Value.absent));
+    try mod.get().cast(RClass).constSet(rt, name, Value.fromInt(7));
+    const ic = try RClass.initIClass(rt, mod.get(), cls.get().cast(RClass).super);
     cls.get().cast(RClass).setSuper(rt.heap, ic);
 
     const old_ic = ic.raw();
-    const old_mod = mod.raw();
+    const old_mod = mod.get().raw();
+    build.release();
 
     _ = gc.collect(heap, proc.getVm());
 
