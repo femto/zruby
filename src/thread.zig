@@ -755,13 +755,19 @@ pub const RProcess = struct {
         if (args.len < 1 or args.len > 2) {
             return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
         }
-        const id = try clockId(rt, args[0], "clock_gettime");
+        const clk = try clockArg(rt, args[0], "clock_gettime");
         const unit = if (args.len == 2) try clockUnit(rt, args[1]) else Unit.float_second;
 
         var ts: std.c.timespec = undefined;
-        const rc = std.c.clock_gettime(id, &ts);
-        if (rc != 0) {
-            return errno.raisef(rt, std.c.errno(rc), null, "clock_gettime({d})", .{@backingInt(id)});
+        switch (clk) {
+            .emulated => |c| ts = c.now() orelse
+                return errno.raisef(rt, std.c.errno(@as(c_int, -1)), null, "clock_gettime(:{s})", .{@tagName(c)}),
+            .id => |id| {
+                const rc = std.c.clock_gettime(id, &ts);
+                if (rc != 0) {
+                    return errno.raisef(rt, std.c.errno(rc), null, "clock_gettime({d})", .{@backingInt(id)});
+                }
+            },
         }
 
         if (unit == .hertz) return rt.raiseWith(rt.eArgumentError, "unexpected unit: hertz");
@@ -785,13 +791,95 @@ pub const RProcess = struct {
         };
     }
 
-    /// The clocks CRuby emulates and names with a Symbol, and their fixed resolutions.
-    const emulated_clocks = std.StaticStringMap(std.c.timespec).initComptime(.{
-        .{ "GETTIMEOFDAY_BASED_CLOCK_REALTIME", std.c.timespec{ .sec = 0, .nsec = 1000 } },
-        .{ "TIME_BASED_CLOCK_REALTIME", std.c.timespec{ .sec = 1, .nsec = 0 } },
-        .{ "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID", std.c.timespec{ .sec = 0, .nsec = 1000 } },
-        .{ "CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID", std.c.timespec{ .sec = 0, .nsec = 1000 } },
-    });
+    const Tms = extern struct { utime: std.c.clock_t, stime: std.c.clock_t, cutime: std.c.clock_t, cstime: std.c.clock_t };
+    extern "c" fn times(buf: *Tms) std.c.clock_t;
+    extern "c" fn clock() std.c.clock_t;
+
+    /// POSIX fixes this at a million whatever the real resolution is.
+    const clocks_per_sec = 1_000_000;
+
+    /// The clocks CRuby builds from other calls and names with a Symbol.
+    const EmulatedClock = enum {
+        GETTIMEOFDAY_BASED_CLOCK_REALTIME,
+        TIME_BASED_CLOCK_REALTIME,
+        TIMES_BASED_CLOCK_MONOTONIC,
+        GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID,
+        TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID,
+        CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID,
+
+        /// Null when the call behind it failed, with the reason in errno.
+        fn now(self: EmulatedClock) ?std.c.timespec {
+            switch (self) {
+                .GETTIMEOFDAY_BASED_CLOCK_REALTIME, .TIME_BASED_CLOCK_REALTIME => {
+                    var tv: std.c.timeval = undefined;
+                    if (std.c.gettimeofday(&tv, null) != 0) return null;
+                    const us: i128 = if (self == .TIME_BASED_CLOCK_REALTIME) 0 else tv.usec;
+                    return fromTicks(@as(i128, tv.sec) * std.time.us_per_s + us, std.time.us_per_s);
+                },
+                .GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID => {
+                    const usage = std.posix.getrusage(std.c.rusage.SELF);
+                    const sec: i128 = @as(i128, usage.utime.sec) + usage.stime.sec;
+                    const us: i128 = @as(i128, usage.utime.usec) + usage.stime.usec;
+                    return fromTicks(sec * std.time.us_per_s + us, std.time.us_per_s);
+                },
+                .TIMES_BASED_CLOCK_MONOTONIC => {
+                    var tms: Tms = undefined;
+                    const elapsed = times(&tms);
+                    if (failed(elapsed)) return null;
+                    return fromTicks(elapsed, ticksPerSecond());
+                },
+                .TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID => {
+                    var tms: Tms = undefined;
+                    if (failed(times(&tms))) return null;
+                    return fromTicks(@as(i128, tms.utime) + tms.stime, ticksPerSecond());
+                },
+                .CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID => {
+                    const used = clock();
+                    return if (failed(used)) null else fromTicks(used, clocks_per_sec);
+                },
+            }
+        }
+
+        fn resolution(self: EmulatedClock) std.c.timespec {
+            return fromTicks(1, switch (self) {
+                .TIME_BASED_CLOCK_REALTIME => 1,
+                .TIMES_BASED_CLOCK_MONOTONIC, .TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID => ticksPerSecond(),
+                .GETTIMEOFDAY_BASED_CLOCK_REALTIME, .GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID => std.time.us_per_s,
+                .CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID => clocks_per_sec,
+            });
+        }
+
+        /// `clock_t` is unsigned on macOS, so its -1 is the largest value there.
+        fn failed(ticks: std.c.clock_t) bool {
+            return @as(isize, @bitCast(ticks)) == -1;
+        }
+
+        fn ticksPerSecond() i128 {
+            // `_SC_CLK_TCK`, which std has no name for: 2 in glibc and musl, 3 on macOS and the BSDs.
+            return std.c.sysconf(if (@import("builtin").os.tag == .linux) 2 else 3);
+        }
+
+        fn fromTicks(ticks: i128, per_second: i128) std.c.timespec {
+            return .{
+                .sec = @intCast(@divFloor(ticks, per_second)),
+                .nsec = @intCast(@divFloor(@mod(ticks, per_second) * std.time.ns_per_s, per_second)),
+            };
+        }
+    };
+
+    const Clock = union(enum) { id: std.c.clockid_t, emulated: EmulatedClock };
+
+    /// A clock by number, or by Symbol. `func` is the method to name in the error.
+    fn clockArg(rt: *Runtime, v: Value, comptime func: []const u8) Error!Clock {
+        if (!v.isSymbol()) return .{ .id = try clockId(rt, v, func) };
+        const name = rt.id2name(v.toSymbolId());
+        // CRuby has no Symbol for the other clocks.
+        inline for (.{ "REALTIME", "MONOTONIC", "PROCESS_CPUTIME_ID", "THREAD_CPUTIME_ID" }) |known| {
+            if (std.mem.eql(u8, name, "CLOCK_" ++ known)) return .{ .id = @field(std.c.clockid_t, known) };
+        }
+        if (std.meta.stringToEnum(EmulatedClock, name)) |c| return .{ .emulated = c };
+        return errno.raisef(rt, .INVAL, null, func ++ "(:{s})", .{name});
+    }
 
     /// `Process.clock_getres(clock_id, unit = :float_second)`.
     fn clockGetres(rt: *Runtime, _: Value, args: []const Value) Error!Value {
@@ -799,17 +887,15 @@ pub const RProcess = struct {
             return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
         }
         const unit = if (args.len == 2) try clockUnit(rt, args[1]) else Unit.float_second;
-        if (args[0].isSymbol()) {
-            const name = rt.id2name(args[0].toSymbolId());
-            if (emulated_clocks.get(name)) |ts| return clockResult(rt, ts, unit);
-            return errno.raisef(rt, .INVAL, null, "clock_getres(:{s})", .{name});
-        }
-
-        const id = try clockId(rt, args[0], "clock_getres");
         var ts: std.c.timespec = undefined;
-        const rc = std.c.clock_getres(id, &ts);
-        if (rc != 0) {
-            return errno.raisef(rt, std.c.errno(rc), null, "clock_getres({d})", .{@backingInt(id)});
+        switch (try clockArg(rt, args[0], "clock_getres")) {
+            .emulated => |c| ts = c.resolution(),
+            .id => |id| {
+                const rc = std.c.clock_getres(id, &ts);
+                if (rc != 0) {
+                    return errno.raisef(rt, std.c.errno(rc), null, "clock_getres({d})", .{@backingInt(id)});
+                }
+            },
         }
         return clockResult(rt, ts, unit);
     }
@@ -1650,14 +1736,14 @@ test "Process.clock_gettime rejects an unknown clock, unit and argument count" {
         \\ [t { Process.clock_gettime(999) },
         \\  t { Process.clock_gettime(Process::CLOCK_MONOTONIC, :fortnight) },
         \\  t { Process.clock_gettime(Process::CLOCK_MONOTONIC, 1) },
-        \\  t { Process.clock_gettime(:CLOCK_MONOTONIC) },
+        \\  t { Process.clock_gettime(:CLOCK_NOPE) },
         \\  t { Process.clock_gettime }]
     )).cast(RArray);
 
     try testing.expectEqualStrings("Invalid argument - clock_gettime(999)", (try out.get(0)).cast(RString).slice());
     try testing.expectEqualStrings("unexpected unit: fortnight", (try out.get(1)).cast(RString).slice());
     try testing.expectEqualStrings("unexpected unit: a Integer", (try out.get(2)).cast(RString).slice());
-    try testing.expectEqualStrings("no implicit conversion of Symbol into Integer", (try out.get(3)).cast(RString).slice());
+    try testing.expectEqualStrings("Invalid argument - clock_gettime(:CLOCK_NOPE)", (try out.get(3)).cast(RString).slice());
     try testing.expectEqualStrings("wrong number of arguments (given 0, expected 1..2)", (try out.get(4)).cast(RString).slice());
 }
 

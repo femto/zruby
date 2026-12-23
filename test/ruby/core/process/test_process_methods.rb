@@ -61,6 +61,35 @@ class TestProcessMethods < ZRuby::TestCase
     assert_raise(ArgumentError) { Process.clock_gettime(Process::CLOCK_MONOTONIC, :hertz) }
   end
 
+  def assert_near(expected, actual) = assert((expected - actual).abs < 5)
+
+  def test_symbol_clocks
+    %i[REALTIME MONOTONIC PROCESS_CPUTIME_ID THREAD_CPUTIME_ID].each do |name|
+      id = Process.const_get(:"CLOCK_#{name}")
+      assert_equal Process.clock_getres(id), Process.clock_getres(:"CLOCK_#{name}")
+      assert_near Process.clock_gettime(id), Process.clock_gettime(:"CLOCK_#{name}")
+    end
+    now = Process.clock_gettime(:CLOCK_REALTIME)
+    assert_near now, Process.clock_gettime(:GETTIMEOFDAY_BASED_CLOCK_REALTIME)
+    assert_near now, Process.clock_gettime(:TIME_BASED_CLOCK_REALTIME)
+    assert_equal 0, Process.clock_gettime(:TIME_BASED_CLOCK_REALTIME, :nanosecond) % 1_000_000_000
+
+    cpu = Process.clock_gettime(:CLOCK_PROCESS_CPUTIME_ID)
+    %i[GETRUSAGE TIMES CLOCK].each do |source|
+      assert_near cpu, Process.clock_gettime(:"#{source}_BASED_CLOCK_PROCESS_CPUTIME_ID")
+    end
+
+    %i[TIMES_BASED_CLOCK_MONOTONIC TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID].each do |name|
+      ticks_per_second = Process.clock_getres(name, :hertz)
+      assert ticks_per_second > 0
+      assert_equal (1_000_000_000 / ticks_per_second).round, Process.clock_getres(name, :nanosecond)
+    end
+    first = Process.clock_gettime(:TIMES_BASED_CLOCK_MONOTONIC)
+    assert Process.clock_gettime(:TIMES_BASED_CLOCK_MONOTONIC) >= first
+    e = assert_raise(Errno::EINVAL) { Process.clock_gettime(:CLOCK_NOPE) }
+    assert_equal "Invalid argument - clock_gettime(:CLOCK_NOPE)", e.message
+  end
+
   def test_times
     t = Process.times
     assert_instance_of Process::Tms, t
