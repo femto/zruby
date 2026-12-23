@@ -419,6 +419,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_ractor_monitor", @import("ractor.zig").primitiveMonitor, .top).leaf(),
     Builtin.of("rb_ractor_unmonitor", @import("ractor.zig").primitiveUnmonitor, .top).leaf(),
     Builtin.of("rb_exc_rescuable_p", excRescuable, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_exc_restore_and_reraise", excRestoreAndReraise, .bottom),
     Builtin.of("rb_gvar_alias", @import("runtime.zig").Runtime.primitiveGvarAlias, .initOne(.nil)).leaf(),
     Builtin.of("rb_gvar_check", @import("runtime.zig").Runtime.primitiveGvarCheck, .top),
     Builtin.of("rb_argf_set_filename", Runtime.primitiveArgfSetFilename, .initOne(.nil)),
@@ -1033,6 +1034,17 @@ fn excRescuable(rt: *Runtime, exc: Value) Error!Value {
     if (!exc.isHeapObject()) return Value.qtrue;
     const class = exc.classOf();
     return Value.fromBool(class != rt.cThrowData and class != rt.cFatal and class != rt.cThreadKill and class != rt.cClassBreak and class != rt.cClassNext and class != rt.cClassReturn);
+}
+
+/// Unwinding out of a `rescue` arm via a `ThrowData` (`throw`, non-local `return`
+/// or `break`): update its saved `errinfo` to what was in flight before the
+/// `begin..rescue`, leaving real raised exceptions untouched.
+fn excRestoreAndReraise(rt: *Runtime, exc: Value, saved: Value) Error!Value {
+    if (exc.isHeapObject() and exc.classOf() == rt.cThrowData) {
+        rt.heap.writeRef(exc, &exc.cast(RException).backtrace, saved);
+    }
+    rt.ec().errinfo = exc;
+    return error.RubyException;
 }
 
 fn defineIvarType(rt: *Runtime, cls: Value, name: Value, atoms: Value, class_path: Value, param: Value) Error!Value {

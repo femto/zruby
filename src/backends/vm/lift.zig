@@ -118,6 +118,10 @@ const Lifter = struct {
     /// See `init`.
     inherit: []?BlockMap.Id,
 
+    /// Reverse index of `inherit`: intrusive list of pads anchored at each block.
+    first_pad: []BlockMap.Id,
+    next_pad: []BlockMap.Id,
+
     vars: []const Var,
     slots: lir.Slot,
     argc: u16,
@@ -196,6 +200,17 @@ const Lifter = struct {
             inherit[pad] = region;
         }
 
+        const first_pad = try arena.alloc(BlockMap.Id, blocks.count());
+        const next_pad = try arena.alloc(BlockMap.Id, blocks.count());
+        @memset(first_pad, BlockMap.none);
+        @memset(next_pad, BlockMap.none);
+        for (inherit, 0..) |from, pad| {
+            if (from) |region| {
+                next_pad[pad] = first_pad[region];
+                first_pad[region] = @intCast(pad);
+            }
+        }
+
         // What a re-lowering rebuilds the catch table from.
         for (hir_blocks, 0..) |hir, b| {
             const handler_pc = blocks.handlerOf(blocks.startOf(@intCast(b))) orelse continue;
@@ -216,6 +231,8 @@ const Lifter = struct {
             .preds_seen = preds_seen,
             .sealed = sealed,
             .inherit = inherit,
+            .first_pad = first_pad,
+            .next_pad = next_pad,
             .vars = try locationVars(arena, scope, slots, argc),
             .slots = slots,
             .argc = argc,
@@ -420,11 +437,21 @@ const Lifter = struct {
         in_set[pad] = true;
         var i: usize = 0;
         while (i < subtree.items.len) : (i += 1) {
-            const succs = try self.blocks.successorsOf(self.insns, subtree.items[i]);
+            const b = subtree.items[i];
+            const succs = try self.blocks.successorsOf(self.insns, b);
             for (succs.slice()) |succ| {
                 if (in_set[succ]) continue;
                 in_set[succ] = true;
                 try subtree.append(self.arena, succ);
+            }
+            // Inner landing pads anchored at `b` read their inherited values at
+            // `b`'s entry, so `pad` has to supply whatever those pads need too.
+            var h = self.first_pad[b];
+            while (h != BlockMap.none) : (h = self.next_pad[h]) {
+                if (!in_set[h]) {
+                    in_set[h] = true;
+                    try subtree.append(self.arena, h);
+                }
             }
         }
 
@@ -459,6 +486,14 @@ const Lifter = struct {
                     while (writes.next()) |loc| want[self.indexOf(loc)] = false;
                     var reads = locationsRead(insn);
                     while (reads.next()) |loc| want[self.indexOf(loc)] = true;
+                }
+
+                // Anything an inner pad anchored at `b` needs is live on entry to `b`.
+                var h = self.first_pad[b];
+                while (h != BlockMap.none) : (h = self.next_pad[h]) {
+                    for (live[h * width ..][0..width], 0..) |v, loc| {
+                        if (v) want[loc] = true;
+                    }
                 }
 
                 for (live[b * width ..][0..width], want) |*dst, src| {

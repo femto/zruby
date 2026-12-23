@@ -721,8 +721,6 @@ pub const RMethod = struct {
             for (0..group.count) |_| {
                 const name = localName(rt, seq.get(), local_idx);
                 local_idx += 1;
-                // The rest `|a,|` implies is not a parameter anyone declared.
-                if (name == null and group.tag == sym_rest) continue;
                 try pushParam(rt, out.get(), group.tag, name);
             }
         }
@@ -892,6 +890,32 @@ pub const RCRef = struct {
             .refinements = refs.get(),
             .visibility = s.visibility,
             .is_module_func = s.is_module_func,
+            .no_singleton = s.no_singleton,
+            .pushed_by_eval = s.pushed_by_eval,
+            .has_refinements = s.has_refinements,
+            .is_refined_proc = s.is_refined_proc,
+        };
+        return Value.fromHeapPtr(copy);
+    }
+
+    /// Shallow copy for a method body: resets visibility to public and clears
+    /// `is_module_func`, keeping `refinements` shared so later `refine` blocks
+    /// in the same module remain visible.
+    pub fn forMethod(rt: *Runtime, src_v: Value) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const src = scope.hold(RCRef, src_v);
+
+        const words = try rt.heap.allocCell(@sizeOf(RCRef));
+        const copy: *RCRef = @ptrCast(words.ptr);
+        const s = src.ptr();
+        copy.* = .{
+            .header = .{ .bits = .{ .layout = .cref }, .class = rt.cCRef },
+            .class_or_self = s.class_or_self,
+            .next = s.next,
+            .refinements = s.refinements,
+            .visibility = .public,
+            .is_module_func = false,
             .no_singleton = s.no_singleton,
             .pushed_by_eval = s.pushed_by_eval,
             .has_refinements = s.has_refinements,
@@ -1156,10 +1180,9 @@ pub const RBlock = struct {
         );
     }
 
-    pub fn procArity(rt: *Runtime, self: Value) Error!Value {
+    pub fn procArity(_: *Runtime, self: Value) Error!Value {
         const blk = self.cast(RBlock);
-        var ar = blk.arity();
-        if (ar.has_rest and RMethod.localName(rt, blk.iseq, ar.required + ar.optional) == null) ar.has_rest = false;
+        const ar = blk.arity();
         const n = ar.dispatchArity();
         // Only a rest makes a proc's count a range; optionals just go unfilled.
         if (blk.isLambda() or ar.has_rest or n >= 0) return Value.fromInt(n);

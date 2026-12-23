@@ -720,6 +720,22 @@ pub const Compiler = struct {
         try scope.pushSetException(scope.rescue_saved.items[floor]);
     }
 
+    /// Landing pad for a `rescue` arm: if control unwinds out of the arm via a
+    /// `ThrowData` (`throw`, non-local `return` or `break`), update its saved `$!`
+    /// to `saved` before re-raising to `outer_handler`.
+    fn rescueArmPad(_: *Compiler, scope: *Scope, outer_handler: ?*BasicBlock, saved: *Insn) !*BasicBlock {
+        const arm_pad = try scope.newBlock();
+        arm_pad.landing_pad = true;
+        arm_pad.is_ensure_pad = true;
+        arm_pad.handler = outer_handler;
+        try scope.sealBlock(arm_pad);
+        scope.setCurrentBlock(arm_pad);
+        const arm_exc = try scope.pushGetException();
+        const reraise = comptime primitive.indexOf(&primitive.table, "rb_exc_restore_and_reraise").?;
+        _ = try scope.pushLeave(try scope.pushInvokeBuiltin(reraise, "rb_exc_restore_and_reraise", &.{ arm_exc, saved }));
+        return arm_pad;
+    }
+
     const RescueArm = struct {
         block: *BasicBlock,
         clause: *const c.pm_rescue_node_t,
@@ -857,6 +873,8 @@ pub const Compiler = struct {
 
         try scope.retry_stack.append(cc.allocator, .{ .body = region.body_entry, .saved = saved });
 
+        const arm_pad = try cc.rescueArmPad(scope, region.outer, saved);
+
         // One value per path that reaches `exit`, in the order those paths jump to
         // it, which is the order `exit` recorded its predecessors in.
         var phi_params: std.ArrayList(*Insn) = .empty;
@@ -864,6 +882,8 @@ pub const Compiler = struct {
         if (!normal_terminated) try phi_params.append(cc.allocator, normal_val);
 
         for (arms.items) |arm| {
+            arm.block.handler = arm_pad;
+            scope.handler = arm_pad;
             try scope.sealBlock(arm.block);
             scope.setCurrentBlock(arm.block);
             if (arm.clause.*.reference) |ref| try cc.bindRescueRef(scope, ref, exc);
@@ -881,6 +901,7 @@ pub const Compiler = struct {
                 try phi_params.append(cc.allocator, val);
             }
         }
+        scope.handler = region.outer;
 
         // All `retry` back-edges have been emitted; `body_entry` can seal now.
         _ = scope.retry_stack.pop();
@@ -959,10 +980,14 @@ pub const Compiler = struct {
 
         try scope.retry_stack.append(cc.allocator, .{ .body = region.body_entry, .saved = saved });
 
+        const arm_pad = try cc.rescueArmPad(scope, region.outer, saved);
+
         var phi_params: std.ArrayList(*Insn) = .empty;
         errdefer phi_params.deinit(cc.allocator);
         if (!normal_terminated) try phi_params.append(cc.allocator, normal_val);
 
+        arm.handler = arm_pad;
+        scope.handler = arm_pad;
         try scope.sealBlock(arm);
         scope.setCurrentBlock(arm);
 
@@ -973,6 +998,7 @@ pub const Compiler = struct {
             try scope.pushJump(exit);
             try phi_params.append(cc.allocator, val);
         }
+        scope.handler = region.outer;
 
         _ = scope.retry_stack.pop();
         try scope.sealBlock(region.body_entry);
@@ -1016,6 +1042,7 @@ pub const Compiler = struct {
             .node = ensure,
             .outer_handler = region.outer,
             .loop_floor = scope.loop_stack.items.len,
+            .rescue_floor = scope.rescue_saved.items.len,
         });
 
         region.pad.is_ensure_pad = true;
@@ -1069,22 +1096,29 @@ pub const Compiler = struct {
         return body_val;
     }
 
-    fn runPendingEnsures(cc: *Compiler, scope: *Scope, floor: usize) !bool {
+    fn runPendingEnsures(cc: *Compiler, scope: *Scope, floor: usize, rescue_floor: usize) !bool {
         const saved_len = scope.ensure_stack.items.len;
-        if (saved_len <= floor) return false;
+        if (saved_len <= floor) {
+            try cc.restoreErrinfo(scope, rescue_floor);
+            return false;
+        }
 
         // Taken by value: a body of its own can push and pop the live stack (a nested
         // `ensure` inside it), so the frames still owed are read from this copy.
         const pending = try cc.allocator.dupe(Scope.EnsureFrame, scope.ensure_stack.items[floor..]);
         defer cc.allocator.free(pending);
+        const saved_rescues = try cc.allocator.dupe(*Insn, scope.rescue_saved.items);
+        defer cc.allocator.free(saved_rescues);
 
-        // The restore below never grows the array past where it already was, so the
-        // capacity for it is still there however the nested compiles left things.
+        // The restore below never grows either array past where it already was, so the
+        // capacity is still there however the nested compiles left things.
         const saved_handler = scope.handler;
         defer {
             scope.handler = saved_handler;
             scope.ensure_stack.shrinkRetainingCapacity(floor);
             scope.ensure_stack.appendSliceAssumeCapacity(pending);
+            scope.rescue_saved.shrinkRetainingCapacity(0);
+            scope.rescue_saved.appendSliceAssumeCapacity(saved_rescues);
         }
 
         // Truncated as we go, so an exit taken from inside body N owes only the
@@ -1103,12 +1137,21 @@ pub const Compiler = struct {
                 scope.setCurrentBlock(cont);
             }
 
+            // Restore `$!` to what was in flight outside the `begin..rescue` this
+            // `ensure` belongs to before running its body.
+            try cc.restoreErrinfo(scope, frame.rescue_floor);
+            if (scope.rescue_saved.items.len > frame.rescue_floor) {
+                scope.rescue_saved.shrinkRetainingCapacity(frame.rescue_floor);
+            }
+
             if (frame.node.*.statements) |stmt| _ = try cc.compileNode(scope, @ptrCast(stmt));
 
             // The body left by itself, so the jump that asked for this never runs and
             // the outer bodies are that new exit's business, not ours.
             if (scope.currentBlock().isTerminated()) return true;
         }
+
+        try cc.restoreErrinfo(scope, rescue_floor);
         return false;
     }
 
@@ -1439,13 +1482,9 @@ pub const Compiler = struct {
         for (positional) |group| {
             if (group.rest) {
                 const rest = params.*.rest orelse continue;
-                const local: Local = switch (c.PM_NODE_TYPE(rest)) {
-                    c.PM_REST_PARAMETER_NODE => blk: {
-                        const rp: *const c.pm_rest_parameter_node_t = @ptrCast(@alignCast(rest));
-                        break :blk if (rp.*.name != 0) .{ .name = cc.stringFromId(rp.*.name), .id = rp.*.name } else .{ .name = "*" };
-                    },
-                    else => .{ .name = implicit_rest },
-                };
+                if (c.PM_NODE_TYPE(rest) != c.PM_REST_PARAMETER_NODE) continue;
+                const rp: *const c.pm_rest_parameter_node_t = @ptrCast(@alignCast(rest));
+                const local: Local = if (rp.*.name != 0) .{ .name = cc.stringFromId(rp.*.name), .id = rp.*.name } else .{ .name = "*" };
                 try out.append(cc.allocator, local);
                 continue;
             }
@@ -1473,9 +1512,6 @@ pub const Compiler = struct {
         }
     }
 
-    /// The rest `|a,|` implies, which `parameters` and `arity` leave out.
-    pub const implicit_rest = "%*";
-
     /// A block's `it`, hidden so `parameters` and `local_variables` leave it out.
     pub const implicit_it: []const u8 = @tagName(@import("../symbol.zig").SymbolId.@"%it");
 
@@ -1483,14 +1519,6 @@ pub const Compiler = struct {
 
     pub fn isNumberedParam(name: []const u8) bool {
         return name.len == 2 and name[0] == '_' and name[1] >= '1' and name[1] <= '9';
-    }
-
-    /// Binds a positional parameter, unless an earlier one of the same name
-    /// (`|_, _|`) already did.
-    fn bindParam(cc: *Compiler, scope: *Scope, bound: *std.ArrayList(Var), v: Var, value: *Insn) !void {
-        for (bound.items) |b| if (std.meta.eql(b, v)) return;
-        try bound.append(cc.allocator, v);
-        try scope.writeVariable(v, scope.currentBlock(), value);
     }
 
     fn hiddenLocal(scope: *Scope, name: []const u8) !Var {
@@ -1644,7 +1672,7 @@ pub const Compiler = struct {
 
         fn read(self: ParamReader, v: Var, name: []const u8) !*Insn {
             if (self.depth == 0) return self.scope.readVariable(v, self.scope.currentBlock());
-            const slot = self.method.localSlotNamed(name) orelse return self.cc.noLocalSlot(name, self.depth);
+            const slot = self.method.slotOf(v) orelse self.method.localSlotNamed(name) orelse return self.cc.noLocalSlot(name, self.depth);
             return self.cc.readSlotAt(self.scope, slot, self.depth);
         }
     };
@@ -2189,7 +2217,7 @@ pub const Compiler = struct {
         try write_params.appendSlice(self.allocator, params);
         try write_params.append(self.allocator, value);
         _ = (try pushIndexOp(scope, recv, "[]=", write_params.items, flags)) orelse
-            try scope.pushCall(recv, "[]=", write_params.items);
+            try scope.pushCallWithBlock(recv, "[]=", write_params.items, null, flags);
     }
 
     /// `m(*args, &args.pop)`: a trailing splat passes its Array uncopied, so one a
@@ -3108,7 +3136,7 @@ pub const Compiler = struct {
         var opt_slots: []const *Insn = &.{};
         // `def foo(b: 1)`'s optional keywords, in source order with the slot each one
         // was sorted into: the defaults run left to right as written, the slots do not.
-        const KwOptional = struct { node: *const c.pm_optional_keyword_parameter_node_t, raw: *Insn };
+        const KwOptional = struct { node: *const c.pm_optional_keyword_parameter_node_t, v: Var, raw: *Insn };
         var opt_kws: []const KwOptional = &.{};
         var requireds_list: ?*const c.pm_node_list_t = null;
         var keywords_list: ?*const c.pm_node_list_t = null;
@@ -3317,8 +3345,6 @@ pub const Compiler = struct {
 
         var destructures: std.ArrayList(struct { node: *const c.pm_multi_target_node_t, value: *Insn }) = .empty;
         defer destructures.deinit(cc.allocator);
-        var bound: std.ArrayList(Var) = .empty;
-        defer bound.deinit(cc.allocator);
 
         if (implicit_names.len > 0) {
             scope.arity = .{
@@ -3331,7 +3357,7 @@ pub const Compiler = struct {
                 const value = try scope.pushGetParam(i + param_base);
                 req_names[i] = scope.locals[i];
                 req_vars[i] = scope.local_vars[i];
-                try cc.bindParam(scope, &bound, req_vars[i], value);
+                try scope.writeVariable(req_vars[i], scope.currentBlock(), value);
             }
             scope.required_names = req_names;
             scope.required_vars = req_vars;
@@ -3355,16 +3381,28 @@ pub const Compiler = struct {
                 c.PM_KEYWORD_REST_PARAMETER_NODE => @ptrCast(kr),
                 else => return cc.notImplemented(kr, "a `**` parameter of this kind"),
             } else null;
+            const is_implicit_rest = if (params.*.rest) |r| c.PM_NODE_TYPE(r) == c.PM_IMPLICIT_REST_NODE else false;
+            const has_real_rest = if (params.*.rest) |r| c.PM_NODE_TYPE(r) == c.PM_REST_PARAMETER_NODE else false;
+            // Parameter slots in `scope.local_vars`, matching `appendParamLocals` order,
+            // so repeated `_` parameters keep distinct storage for bare `super` while
+            // body references resolve to the first slot.
+            const opt_slot_base = params.*.requireds.size;
+            const rest_slot = opt_slot_base + params.*.optionals.size;
+            const post_slot_base = rest_slot + @intFromBool(has_real_rest);
+            const kw_slot_base = post_slot_base + params.*.posts.size;
+            const kwrest_slot = kw_slot_base + params.*.keywords.size;
+            const blk_slot = kwrest_slot + @intFromBool(kwrest != null);
             // Keywords the dispatch binds past a rest or posts, or sweeps into a `**`
             // Hash, which it does at the call boundary into fixed slots.
             const kw_tail = kwrest != null or
-                (params.*.keywords.size > 0 and (params.*.rest != null or params.*.posts.size > 0));
+                (params.*.keywords.size > 0 and (has_real_rest or params.*.posts.size > 0));
 
             scope.arity = .{
                 .required = @intCast(params.*.requireds.size),
                 .post = @intCast(params.*.posts.size),
                 .optional = @intCast(params.*.optionals.size),
-                .has_rest = params.*.rest != null or forwarding,
+                .has_rest = has_real_rest or forwarding,
+                .implicit_rest = is_implicit_rest,
                 .forwards = forwarding,
                 .lambda = scope.is_lambda,
                 .no_keywords = no_keywords,
@@ -3383,8 +3421,8 @@ pub const Compiler = struct {
                             c.PM_REQUIRED_PARAMETER_NODE => {
                                 const p: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(param));
                                 req_names[i] = cc.stringFromId(p.*.name);
-                                req_vars[i] = try cc.localVar(scope, p.*.name);
-                                try cc.bindParam(scope, &bound, req_vars[i], value);
+                                req_vars[i] = scope.local_vars[i];
+                                try scope.writeVariable(req_vars[i], scope.currentBlock(), value);
                             },
                             // `do |(a, b), i|`: the slot itself gets a hidden name, so a
                             // bare `super` forwards the argument as it was passed rather
@@ -3392,7 +3430,7 @@ pub const Compiler = struct {
                             // waits until the prologue is done reading argument slots.
                             c.PM_MULTI_TARGET_NODE => {
                                 req_names[i] = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured{d}", .{i});
-                                req_vars[i] = try scope.freshVar();
+                                req_vars[i] = scope.local_vars[i];
                                 try scope.writeVariable(req_vars[i], scope.currentBlock(), value);
                                 try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(param)), .value = value });
                             },
@@ -3415,13 +3453,13 @@ pub const Compiler = struct {
                 const opt_names = try scope.arena.allocator().alloc([]const u8, list.len);
                 const opt_vars = try scope.arena.allocator().alloc(Var, list.len);
                 const slots = try scope.arena.allocator().alloc(*Insn, list.len);
-                for (list, opt_names, opt_vars, slots, first_opt..) |onode, *name, *v, *slot, idx| {
+                for (list, opt_names, opt_vars, slots, first_opt.., 0..) |onode, *name, *v, *slot, idx, i| {
                     if (c.PM_NODE_TYPE(onode) != c.PM_OPTIONAL_PARAMETER_NODE) {
                         return cc.notImplemented(onode, null);
                     }
                     const op: *const c.pm_optional_parameter_node_t = @ptrCast(@alignCast(onode));
                     name.* = cc.stringFromId(op.*.name);
-                    v.* = try cc.localVar(scope, op.*.name);
+                    v.* = scope.local_vars[opt_slot_base + i];
                     slot.* = try scope.pushGetParam(idx);
                 }
                 scope.optional_names = opt_names;
@@ -3432,26 +3470,26 @@ pub const Compiler = struct {
             // `def foo(a, b = 1, c)`: without a rest, the posts get slots of their own
             // after the optionals, where dispatch moves them however many optionals
             // the call filled.
-            if (params.*.posts.size > 0 and params.*.rest == null) {
+            if (params.*.posts.size > 0 and !has_real_rest) {
                 const posts = params.*.posts.nodes[0..params.*.posts.size];
                 const first_post = param_base + params.*.requireds.size + params.*.optionals.size;
                 if (first_post + posts.len > lir.max_args) return cc.notImplemented(@ptrCast(params), "post parameters past the argument-register window");
 
                 const post_names = try scope.arena.allocator().alloc([]const u8, posts.len);
                 const post_vars = try scope.arena.allocator().alloc(Var, posts.len);
-                for (posts, post_names, post_vars, first_post..) |pnode, *name, *v, idx| {
+                for (posts, post_names, post_vars, first_post.., 0..) |pnode, *name, *v, idx, pi| {
                     const value = try scope.pushGetParam(idx);
                     switch (c.PM_NODE_TYPE(pnode)) {
                         c.PM_REQUIRED_PARAMETER_NODE => {
                             const pp: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(pnode));
                             name.* = cc.stringFromId(pp.*.name);
-                            v.* = try cc.localVar(scope, pp.*.name);
-                            try cc.bindParam(scope, &bound, v.*, value);
+                            v.* = scope.local_vars[post_slot_base + pi];
+                            try scope.writeVariable(v.*, scope.currentBlock(), value);
                         },
                         // `def foo(a = 1, (b, c))`: taken apart after the prologue.
                         c.PM_MULTI_TARGET_NODE => {
-                            name.* = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{idx - first_post});
-                            v.* = try scope.freshVar();
+                            name.* = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{pi});
+                            v.* = scope.local_vars[post_slot_base + pi];
                             try scope.writeVariable(v.*, scope.currentBlock(), value);
                             try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(pnode)), .value = value });
                         },
@@ -3463,7 +3501,7 @@ pub const Compiler = struct {
             }
 
             const kw_first = param_base + params.*.requireds.size + params.*.optionals.size +
-                (if (params.*.rest == null) params.*.posts.size else 0);
+                (if (!has_real_rest) params.*.posts.size else 0);
 
             // Keyword parameters (`def foo(a:, b: 1)`), required and optional alike:
             // both sides sort the whole set by name, so a keyword's slot is its index
@@ -3506,7 +3544,9 @@ pub const Compiler = struct {
                     // is also what lets `keywordParamLessThan` sort them together.
                     const kp: *const c.pm_required_keyword_parameter_node_t = @ptrCast(@alignCast(knode));
                     nm.* = cc.stringFromId(kp.*.name);
-                    v.* = try cc.localVar(scope, kp.*.name);
+                    var src_idx: usize = 0;
+                    while (kws[src_idx] != knode) src_idx += 1;
+                    v.* = scope.local_vars[kw_slot_base + src_idx];
                     raw.* = try scope.pushGetParam(first + i);
                     if (c.PM_NODE_TYPE(knode) == c.PM_REQUIRED_KEYWORD_PARAMETER_NODE) {
                         if (i < 64) mask |= @as(u64, 1) << @intCast(i);
@@ -3521,7 +3561,7 @@ pub const Compiler = struct {
                         if (c.PM_NODE_TYPE(knode) != c.PM_OPTIONAL_KEYWORD_PARAMETER_NODE) continue;
                         var j: usize = 0;
                         while (sorted[j] != knode) j += 1;
-                        buf[n] = .{ .node = @ptrCast(@alignCast(knode)), .raw = raws[j] };
+                        buf[n] = .{ .node = @ptrCast(@alignCast(knode)), .v = kw_vars[j], .raw = raws[j] };
                         n += 1;
                     }
                     opt_kws = buf;
@@ -3537,13 +3577,8 @@ pub const Compiler = struct {
             // `def foo(**kw)`: the Hash the dispatch swept the undeclared keywords into,
             // in the slot after the declared ones.
             if (kwrest) |kr| {
-                if (kr.*.name == 0) {
-                    scope.kwrest_name = "**";
-                    scope.kwrest_var = try hiddenLocal(scope, "**");
-                } else {
-                    scope.kwrest_name = cc.stringFromId(kr.*.name);
-                    scope.kwrest_var = try cc.localVar(scope, kr.*.name);
-                }
+                scope.kwrest_name = if (kr.*.name == 0) "**" else cc.stringFromId(kr.*.name);
+                scope.kwrest_var = scope.local_vars[kwrest_slot];
                 try scope.writeVariable(scope.kwrest_var.?, scope.currentBlock(), try scope.pushGetParam(kw_first + params.*.keywords.size));
                 scope.arity.kw_rest = true;
             }
@@ -3558,7 +3593,7 @@ pub const Compiler = struct {
             // The register-resident rest/forward arguments, emitted first: every
             // `getparam` has to sit in the entry prologue, ahead of `param_layout`,
             // so the allocator keeps those arg registers live.
-            if (params.*.rest != null or forwarding) {
+            if (has_real_rest or forwarding) {
                 if (first > lir.max_args) return cc.notImplemented(@ptrCast(params), "a `*rest` or `...` after more parameters than the argument registers hold");
                 // With keywords behind it the rest is always built at the call
                 // boundary, and the slots past `first` are the keywords'.
@@ -3577,18 +3612,17 @@ pub const Compiler = struct {
                 } else {
                     // `def foo(a, *rest, z)`: gather all args past the leading requireds
                     // into one Array, then peel the trailing posts off its end.
-                    // An anonymous `*`, or the implicit one in `|a,|`, binds a hidden local
-                    // named `*`, which `bar(*)` and a bare `super` read it back from.
+                    // An anonymous `*` binds a hidden local named `*`, which `bar(*)`
+                    // and a bare `super` read it back from.
                     const rest_node = params.*.rest.?;
-                    const rest_name: []const u8, const rest_var: Var = switch (c.PM_NODE_TYPE(rest_node)) {
+                    const rest_name: []const u8 = switch (c.PM_NODE_TYPE(rest_node)) {
                         c.PM_REST_PARAMETER_NODE => blk: {
                             const rp: *const c.pm_rest_parameter_node_t = @ptrCast(@alignCast(rest_node));
-                            if (rp.*.name != 0) break :blk .{ cc.stringFromId(rp.*.name), try cc.localVar(scope, rp.*.name) };
-                            break :blk .{ "*", try hiddenLocal(scope, "*") };
+                            break :blk if (rp.*.name != 0) cc.stringFromId(rp.*.name) else "*";
                         },
-                        c.PM_IMPLICIT_REST_NODE => .{ implicit_rest, try hiddenLocal(scope, implicit_rest) },
                         else => return cc.notImplemented(rest_node, "a rest parameter of this kind"),
                     };
+                    const rest_var = scope.local_vars[rest_slot];
 
                     const gathered = try scope.pushGatherRest(layout, @intCast(first), slots);
 
@@ -3596,31 +3630,26 @@ pub const Compiler = struct {
                         const posts = params.*.posts.nodes[0..params.*.posts.size];
                         const post_names = try scope.arena.allocator().alloc([]const u8, posts.len);
                         const post_vars = try scope.arena.allocator().alloc(Var, posts.len);
-                        const post_values = try scope.arena.allocator().alloc(?*Insn, posts.len);
-                        @memset(post_values, null);
                         var pi = posts.len;
                         while (pi > 0) {
                             pi -= 1;
                             const popped = try scope.pushCall(gathered, "pop", &.{});
+                            post_vars[pi] = scope.local_vars[post_slot_base + pi];
                             switch (c.PM_NODE_TYPE(posts[pi])) {
                                 c.PM_REQUIRED_PARAMETER_NODE => {
                                     const pp: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(posts[pi]));
                                     post_names[pi] = cc.stringFromId(pp.*.name);
-                                    post_vars[pi] = try cc.localVar(scope, pp.*.name);
                                 },
                                 // `|a, *, (b, c)|`: taken apart after the prologue, like a
                                 // destructuring required parameter.
                                 c.PM_MULTI_TARGET_NODE => {
                                     post_names[pi] = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{pi});
-                                    post_vars[pi] = try scope.freshVar();
                                     try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(posts[pi])), .value = popped });
                                 },
                                 else => return cc.notImplemented(posts[pi], null),
                             }
-                            if (c.PM_NODE_TYPE(posts[pi]) == c.PM_REQUIRED_PARAMETER_NODE) post_values[pi] = popped else try scope.writeVariable(post_vars[pi], scope.currentBlock(), popped);
+                            try scope.writeVariable(post_vars[pi], scope.currentBlock(), popped);
                         }
-                        // Bound in declaration order: the first of a repeated `_` keeps its value.
-                        for (post_vars, post_values) |v, value| if (value) |val| try cc.bindParam(scope, &bound, v, val);
                         scope.post_names = post_names;
                         scope.post_vars = post_vars;
                     }
@@ -3639,9 +3668,8 @@ pub const Compiler = struct {
                     _ = try scope.pushInvokeBuiltin(reject, "rb_reject_block", &.{try scope.pushLoadBlockAs(false)});
                     break :blk;
                 }
-                const blk_param: *const c.pm_block_parameter_node_t = @ptrCast(@alignCast(blk_node));
                 scope.arity.has_block = true;
-                const blk_var = if (blk_param.*.name == 0) try hiddenLocal(scope, "&") else try cc.localVar(scope, blk_param.*.name);
+                const blk_var = scope.local_vars[blk_slot];
                 const passed = try scope.pushLoadBlockAs(false);
                 try scope.writeVariable(blk_var, scope.currentBlock(), try scope.pushEscapeBlock(passed));
             }
@@ -3738,8 +3766,7 @@ pub const Compiler = struct {
         // Keyword defaults run in source order, which is not slot order: the slots
         // are sorted by name, but `def foo(b: 1, a: b + 1)` gives `a == 2`.
         for (opt_kws) |ok| {
-            const v = try cc.localVar(scope, ok.node.*.name);
-            try optionals.append(cc.allocator, .{ .v = v, .raw = ok.raw, .passed = try scope.pushParamGiven(ok.raw), .value = ok.node.*.value });
+            try optionals.append(cc.allocator, .{ .v = ok.v, .raw = ok.raw, .passed = try scope.pushParamGiven(ok.raw), .value = ok.node.*.value });
         }
 
         const declared: rbs.Annotations = if (c.PM_NODE_TYPE(ast_node) == c.PM_DEF_NODE) blk: {
@@ -5208,7 +5235,7 @@ pub const Compiler = struct {
             return self.notImplemented(@ptrCast(node), null);
 
         const recv = try self.compileNode(scope, node.*.receiver);
-        var flags: ir.CallFlags = .{ .self_call = false };
+        var flags: ir.CallFlags = .{ .self_call = c.PM_NODE_TYPE(node.*.receiver) == c.PM_SELF_NODE };
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
         else
@@ -5229,16 +5256,11 @@ pub const Compiler = struct {
     }
 
     fn compileIndexOrWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_index_or_write_node_t) !*Insn {
-        // `base.flags` here holds `pm_call_node_flags`. Of the four that can appear,
-        // only SAFE_NAVIGATION (`a&.[k] ||= v`, which must no-op when `a` is nil)
-        // changes the lowering, and we don't handle it yet. VARIABLE_CALL never
-        // applies to an index, and ATTRIBUTE_WRITE / IGNORE_VISIBILITY don't affect
-        // the `[]` / `[]=` dispatch we emit — so we mask for SAFE_NAVIGATION alone
-        // rather than bailing on any nonzero flag (the field also carries the common
-        // NEWLINE bit and prism internals).
+        // `base.flags` here holds `pm_call_node_flags`. Safe navigation
+        // (`a&.[k] ||= v`) isn't handled yet; `self[k] ||= v` ignores visibility.
         if ((node.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0) return self.notImplemented(@ptrCast(node), null);
 
-        var flags: ir.CallFlags = .{ .self_call = false };
+        var flags: ir.CallFlags = .{ .self_call = c.PM_NODE_TYPE(node.*.receiver) == c.PM_SELF_NODE };
         const recv = try self.compileNode(scope, node.*.receiver);
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
@@ -5284,7 +5306,7 @@ pub const Compiler = struct {
         if ((node.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0 or node.*.block != null)
             return self.notImplemented(@ptrCast(node), null);
 
-        var flags: ir.CallFlags = .{ .self_call = false };
+        var flags: ir.CallFlags = .{ .self_call = c.PM_NODE_TYPE(node.*.receiver) == c.PM_SELF_NODE };
         const recv = try self.compileNode(scope, node.*.receiver);
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
@@ -6552,13 +6574,10 @@ pub const Compiler = struct {
     }
 
     fn emitReturn(cc: *Compiler, scope: *Scope, target: ReturnTarget, val: *Insn) !*Insn {
-        // Before the bodies run, not after: on a return out of a `rescue` arm, the
-        // caught exception is no longer in flight by the time `ensure` sees `$!`.
-        try cc.restoreErrinfo(scope, 0);
-
         // `leave` walks straight out of the frame, so every `ensure` body between
-        // here and the top of this scope has to be emitted before it.
-        if (try cc.runPendingEnsures(scope, 0)) return val;
+        // here and the top of this scope has to be emitted before it, restoring `$!`
+        // step-by-step for each enclosing `begin..rescue..ensure`.
+        if (try cc.runPendingEnsures(scope, 0, 0)) return val;
 
         // `class << x` inside a method: the method returns, so the body hands the
         // value out for `handleClassJump` to return with.
@@ -6643,14 +6662,12 @@ pub const Compiler = struct {
             .loop => |l| {
                 if (l.scope == scope) {
                     l.frame.value_break = true;
-                    try cc.restoreErrinfo(scope, l.frame.rescue_floor);
-                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) {
+                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), l.frame.rescue_floor)) {
                         try scope.writeVariable(l.frame.break_var, scope.currentBlock(), jump_val);
                         try scope.pushJump(l.frame.break_target);
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6658,13 +6675,11 @@ pub const Compiler = struct {
             },
             .block => |b| {
                 if (b.scope == scope) {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = if (scope.is_lambda) try scope.pushLeave(jump_val) else try scope.pushThrow(jump_val, .@"break");
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6677,14 +6692,12 @@ pub const Compiler = struct {
         switch (enclosing) {
             .loop => |l| {
                 if (l.scope == scope) {
-                    try cc.restoreErrinfo(scope, l.frame.rescue_floor);
-                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) {
+                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), l.frame.rescue_floor)) {
                         try cc.reloadCapturedForBackEdge(scope);
                         try scope.pushJump(l.frame.next_target);
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6692,13 +6705,11 @@ pub const Compiler = struct {
             },
             .block => |b| {
                 if (b.scope == scope) {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(jump_val);
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6744,15 +6755,13 @@ pub const Compiler = struct {
                 if (l.scope == scope) {
                     const frame = l.frame;
                     if (node.*.arguments != null) frame.value_break = true;
-                    try cc.restoreErrinfo(scope, frame.rescue_floor);
-                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) return val;
+                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), frame.rescue_floor)) return val;
                     try scope.writeVariable(frame.break_var, scope.currentBlock(), val);
                     try scope.pushJump(frame.break_target);
                     return val;
                 } else {
                     l.frame.value_break = true;
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_break_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_break_new", &.{val});
                     scope.has_class_jump = true;
@@ -6761,12 +6770,10 @@ pub const Compiler = struct {
             },
             .block => |b| {
                 if (b.scope == scope) {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     return if (scope.is_lambda) try scope.pushLeave(val) else try scope.pushThrow(val, .@"break");
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_break_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_break_new", &.{val});
                     scope.has_class_jump = true;
@@ -7504,10 +7511,8 @@ pub const Compiler = struct {
         // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b], and that is the block's value here.
         const val = try cc.jumpValue(scope, node.*.arguments);
 
-        try cc.restoreErrinfo(scope, 0);
-
         // Same as `return`: `leave` skips every pending `ensure` body, so they run here.
-        if (try cc.runPendingEnsures(scope, 0)) return val;
+        if (try cc.runPendingEnsures(scope, 0, 0)) return val;
 
         return try scope.pushLeave(val);
     }
@@ -7539,15 +7544,13 @@ pub const Compiler = struct {
                         }
                     }
 
-                    try cc.restoreErrinfo(scope, frame.rescue_floor);
-
                     // pushJump fills the block, so any sentinel to hand back must be
                     // pushed BEFORE the jump.
                     const sentinel = try scope.pushLoadNil();
 
                     // Every `ensure` region opened inside this loop is left without passing its
                     // normal exit, so their bodies are emitted here, on the way out.
-                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) return sentinel;
+                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), frame.rescue_floor)) return sentinel;
 
                     try cc.reloadCapturedForBackEdge(scope);
                     try scope.pushJump(frame.next_target);
@@ -7555,8 +7558,7 @@ pub const Compiler = struct {
                 } else {
                     const val = try cc.jumpValue(scope, node.*.arguments);
 
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_next_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_next_new", &.{val});
                     scope.has_class_jump = true;
@@ -7569,8 +7571,7 @@ pub const Compiler = struct {
                 } else {
                     const val = try cc.jumpValue(scope, node.*.arguments);
 
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_next_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_next_new", &.{val});
                     scope.has_class_jump = true;
@@ -7582,10 +7583,8 @@ pub const Compiler = struct {
 
     fn compileRedoNode(cc: *Compiler, scope: *Scope, node: *const c.pm_redo_node_t) !*Insn {
         if (scope.currentLoopFrame()) |frame| {
-            try cc.restoreErrinfo(scope, frame.rescue_floor);
-
             const sentinel = try scope.pushLoadNil();
-            if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) return sentinel;
+            if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), frame.rescue_floor)) return sentinel;
 
             try cc.reloadCapturedForBackEdge(scope);
             try scope.pushJump(frame.redo_target);
@@ -7595,10 +7594,8 @@ pub const Compiler = struct {
         const redo_target = scope.block_redo_target orelse
             return cc.notImplemented(@ptrCast(node), "`redo` outside a loop or block");
 
-        try cc.restoreErrinfo(scope, 0);
-
         const sentinel = try scope.pushLoadNil();
-        if (try cc.runPendingEnsures(scope, 0)) return sentinel;
+        if (try cc.runPendingEnsures(scope, 0, 0)) return sentinel;
 
         try cc.reloadCapturedForBackEdge(scope);
         try scope.pushJump(redo_target);

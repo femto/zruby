@@ -687,7 +687,7 @@ pub const Runtime = struct {
         self.cClassReturn = try self.classBoot(Value.qnil, self.cObject);
         self.cFatal = try self.classBoot(Value.qnil, self.cObject);
         self.cThreadKill = try self.classBoot(Value.qnil, self.cObject);
-        self.eFatal = try self.classBoot(try self.newString("fatal"), self.cException);
+        self.eFatal = try self.classBoot(try self.newFrozenString("fatal"), self.cException);
         self.eSystemStackError = try self.defineClass("SystemStackError", self.cException);
         self.eSystemCallError = try self.defineClass("SystemCallError", self.eStandardError);
         self.eIOError = try self.defineClass("IOError", self.eStandardError);
@@ -943,7 +943,7 @@ pub const Runtime = struct {
     /// — Zig evaluates the receiver into a bare `*RClass` *before* `newString` runs,
     /// so a collection there relocates the class and the store lands in a freed cell.
     fn nameClass(self: *Runtime, slot: *Value, name: []const u8) !void {
-        const path = try self.newString(name);
+        const path = try self.newFrozenString(name);
         slot.*.cast(RClass).setClasspath(self.heap, path);
     }
 
@@ -1057,13 +1057,14 @@ pub const Runtime = struct {
         return obj.isBignum() or obj.isFloat() or (obj.isString() and object.isFstring(obj));
     }
 
-    /// Get or lazily create `obj`'s singleton class (metaclass). CRuby model: a
-    /// class's metaclass has as its super the metaclass of the class's real
-    /// superclass (skipping included module iclasses), created on the way up and
-    /// bottoming out at `Class` (so `Foo.new` still resolves and subclasses inherit
-    /// class methods); any other object's singleton (including modules and
-    /// refinements) has the object's own class as its super.
+    /// Get or lazily create `obj`'s singleton class (metaclass). When `obj` is a
+    /// Class, also ensures the returned singleton class has its own metaclass so
+    /// class methods on `obj`'s metaclass hierarchy resolve on the exposed class.
     pub fn singletonClassOf(self: *Runtime, obj_in: Value) !Value {
+        return self.singletonClassInternal(obj_in, true);
+    }
+
+    fn singletonClassInternal(self: *Runtime, obj_in: Value, ensure_eigenclass: bool) !Value {
         if (!obj_in.isHeapObject()) {
             return switch (obj_in) {
                 .qnil => self.cNilClass,
@@ -1081,8 +1082,12 @@ pub const Runtime = struct {
         // Already has one? Its class is a singleton whose `attached` is itself.
         const cur = self.classOf(obj.get());
         if (cur.isHeapObject() and cur.cast(RClass).attached == obj.get()) {
-            if (obj.get().isFrozen()) cur.freeze(self);
-            return cur;
+            const held = scope.holdRef(cur);
+            if (obj.get().isFrozen()) held.get().freeze(self);
+            if (ensure_eigenclass and obj.get().isClass()) {
+                _ = try self.singletonClassInternal(held.get(), false);
+            }
+            return held.get();
         }
 
         self.lockHierarchy();
@@ -1090,23 +1095,60 @@ pub const Runtime = struct {
 
         const rechecked = self.classOf(obj.get());
         if (rechecked.isHeapObject() and rechecked.cast(RClass).attached == obj.get()) {
-            if (obj.get().isFrozen()) rechecked.freeze(self);
-            return rechecked;
+            const held = scope.holdRef(rechecked);
+            if (obj.get().isFrozen()) held.get().freeze(self);
+            if (ensure_eigenclass and obj.get().isClass()) {
+                _ = try self.singletonClassInternal(held.get(), false);
+            }
+            return held.get();
         }
 
-        var super_meta: Value = rechecked;
         if (obj.get().isClass()) {
+            // Class metaclass: its class is the metaclass of `obj`'s current class
+            // (or itself for `Class` and its meta^n-classes), and its super is the
+            // metaclass of `obj`'s real superclass (bottoming out at `Class`).
+            const orig_class = scope.holdRef(rechecked);
+            const is_class_meta = orig_class.get() == obj.get();
+            const meta = scope.holdRef(try RClass.initSingleton(self, Value.qnil, self.cClass, obj.get()));
+            if (obj.get().isFrozen()) meta.get().freeze(self);
+            obj.get().cast(ObjectHeader).setClass(self.heap, meta.get());
+
+            if (is_class_meta) {
+                meta.get().cast(ObjectHeader).setClass(self.heap, meta.get());
+            } else {
+                const meta_class = try self.singletonClassInternal(orig_class.get(), false);
+                meta.get().cast(ObjectHeader).setClass(self.heap, meta_class);
+            }
+
             const s = RClass.realSuper(obj.get().cast(RClass).getSuper());
-            if (s.isClass()) super_meta = try self.singletonClassOf(s);
+            const super_meta = if (s.isClass())
+                try self.singletonClassInternal(s, false)
+            else
+                self.cClass;
+            const sm = scope.holdRef(super_meta);
+            meta.get().cast(RClass).setSuper(self.heap, sm.get());
+            if (sm.get().isClass()) {
+                meta.get().cast(RClass).start = sm.get().cast(RClass).start;
+                try self.appendWeak(sm.get(), "subclasses", meta.get());
+            }
+
+            if (ensure_eigenclass) {
+                _ = try self.singletonClassInternal(meta.get(), false);
+            }
+            return meta.get();
         }
 
-        const sm = scope.holdRef(super_meta);
-        const meta = scope.holdRef(try RClass.initSingleton(self, sm.get(), self.cClass, obj.get()));
+        // Non-Class object (including Modules): super is `obj`'s current class,
+        // and the singleton's class is the metaclass of `obj`'s real class so the
+        // singleton inherits class methods of `obj`'s class.
+        const orig_class = scope.holdRef(rechecked);
+        const real_orig = self.realClassOf(obj.get());
+        const meta_class = scope.holdRef(if (real_orig.isClass()) try self.singletonClassInternal(real_orig, false) else self.cClass);
+        const meta = scope.holdRef(try RClass.initSingleton(self, orig_class.get(), meta_class.get(), obj.get()));
         if (obj.get().isFrozen()) meta.get().freeze(self);
-        // The allocation above may have moved `obj`; re-read before writing it.
         obj.get().cast(ObjectHeader).setClass(self.heap, meta.get());
-        if (sm.get().isClass()) {
-            try self.appendWeak(sm.get(), "subclasses", meta.get());
+        if (orig_class.get().isClass()) {
+            try self.appendWeak(orig_class.get(), "subclasses", meta.get());
         }
         return meta.get();
     }
@@ -1117,7 +1159,7 @@ pub const Runtime = struct {
     /// classes come from `bootClass`, so `Class` exists for every caller.
     pub fn ensureMetaclass(self: *Runtime, class: Value) !void {
         std.debug.assert(self.cClass.isHeapObject());
-        _ = try self.singletonClassOf(class);
+        _ = try self.singletonClassInternal(class, false);
     }
 
     pub fn defineClassUnder(self: *Runtime, outer: Value, name: []const u8, super: Value) !Value {
@@ -1152,12 +1194,12 @@ pub const Runtime = struct {
     }
 
     pub fn classPathUnder(self: *Runtime, outer: Value, name: []const u8) !Value {
-        if (outer == self.cObject) return self.newString(name);
-        var buf: [256]u8 = undefined;
+        if (outer == self.cObject) return self.newFrozenString(name);
         var name_buf: [128]u8 = undefined;
         const outer_name = outer.cast(RClass).class2name(&name_buf);
-        const path = std.fmt.bufPrint(&buf, "{s}::{s}", .{ outer_name, name }) catch name;
-        return self.newString(path);
+        const path = try std.fmt.allocPrint(self.mem, "{s}::{s}", .{ outer_name, name });
+        defer self.mem.free(path);
+        return self.newFrozenString(path);
     }
 
     pub fn defineModuleUnder(self: *Runtime, outer: Value, name: []const u8) !Value {
@@ -1477,7 +1519,11 @@ pub const Runtime = struct {
     /// Filter an exception value the way Ruby's `$!` sees it (internal control-flow
     /// markers hidden, fatal errors unwrapped).
     pub fn visibleErrinfo(self: *Runtime, exc: Value) Value {
-        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext or exc.classOf() == self.cClassReturn)) return .qnil;
+        if (exc.isHeapObject()) {
+            const cls = exc.classOf();
+            if (cls == self.cThrowData) return self.visibleErrinfo(exc.cast(RException).backtrace);
+            if (cls == self.cThreadKill or cls == self.cClassBreak or cls == self.cClassNext or cls == self.cClassReturn) return .qnil;
+        }
         return self.unwrapFatal(exc);
     }
 
@@ -2471,34 +2517,32 @@ pub const Runtime = struct {
         if (target.isFrozen()) return self.raiseFrozen(target);
 
         const visibility = cref.cast(RCRef).visibility;
-
         const is_mod_func = cref.cast(RCRef).is_module_func;
-        if (is_mod_func) {
-            const scope = self.newScope();
-            defer scope.release();
-            const tgt = scope.holdRef(target);
-            const cr = scope.holdRef(cref);
-            const seq = scope.holdRef(is);
 
-            try self.defineEntry(
-                tgt.get(),
-                id,
-                .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
-                visibility,
-            );
+        const scope = self.newScope();
+        defer scope.release();
+        const tgt = scope.holdRef(target);
+        const cr = scope.holdRef(cref);
+        const seq = scope.holdRef(is);
+
+        // Nested `def` inside a method always resets visibility to public and clears
+        // `module_function`, independent of the enclosing scope's visibility.
+        const body_cref = scope.holdRef(try RCRef.forMethod(self, cr.get()));
+
+        try self.defineEntry(
+            tgt.get(),
+            id,
+            .{ .iseq = .{ .iseq = seq.get(), .cref = body_cref.get() } },
+            visibility,
+        );
+        if (is_mod_func) {
             const sclass = scope.holdRef(try self.singletonClassOf(tgt.get()));
+            if (sclass.get().isFrozen()) return self.raiseFrozen(sclass.get());
             try self.defineEntry(
                 sclass.get(),
                 id,
-                .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
+                .{ .iseq = .{ .iseq = seq.get(), .cref = body_cref.get() } },
                 .public,
-            );
-        } else {
-            return self.defineEntry(
-                target,
-                id,
-                .{ .iseq = .{ .iseq = is, .cref = cref } },
-                visibility,
             );
         }
     }
@@ -2512,11 +2556,13 @@ pub const Runtime = struct {
         const cr = scope.holdRef(cref);
         const seq = scope.holdRef(is);
         const meta = scope.holdRef(try self.singletonClassOf(rec.get()));
+        if (meta.get().isFrozen()) return self.raiseFrozen(meta.get());
+        const body_cref = scope.holdRef(try RCRef.forMethod(self, cr.get()));
         // `def obj.name` is public whatever the scope's default visibility.
         return self.defineEntry(
             meta.get(),
             id,
-            .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
+            .{ .iseq = .{ .iseq = seq.get(), .cref = body_cref.get() } },
             .public,
         );
     }
@@ -4234,20 +4280,43 @@ pub const Runtime = struct {
     /// `FrozenError`. CRuby appends `: <recv.inspect>`; supplied only where it costs
     /// no dispatch, since calling `inspect` from a raise path re-enters Ruby.
     pub fn raiseFrozen(self: *Runtime, recv_in: Value) Error {
-        const e = self.eFrozenError;
-        const recv = if (recv_in.isClass() and recv_in.cast(RClass).attached != Value.absent)
+        const scope = self.newScope();
+        defer scope.release();
+        const recv = scope.holdRef(if (recv_in.isClass() and recv_in.cast(RClass).attached != Value.absent)
             recv_in.cast(RClass).attached
         else
-            recv_in;
+            recv_in);
 
-        if (recv.isClass() or recv.isModule()) {
-            var buf: [128]u8 = undefined;
-            return self.raisef(e, "can't modify frozen {s}: {s}", .{ self.nameOfClassOf(recv), recv.cast(RClass).class2name(&buf) });
-        }
-        if (recv == Value.qnil) return self.raiseWith(e, "can't modify frozen NilClass: nil");
-        if (recv == Value.qtrue) return self.raiseWith(e, "can't modify frozen TrueClass: true");
-        if (recv == Value.qfalse) return self.raiseWith(e, "can't modify frozen FalseClass: false");
-        return self.raisef(e, "can't modify frozen {s}", .{self.nameOfClassOf(recv)});
+        const r = recv.get();
+        var msg_buf: [256]u8 = undefined;
+        const msg_slice: []const u8 = blk: {
+            if (r.isClass() or r.isModule()) {
+                var name_buf: [128]u8 = undefined;
+                break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}: {s}", .{
+                    self.nameOfClassOf(r),
+                    r.cast(RClass).class2name(&name_buf),
+                }) catch "can't modify frozen object";
+            }
+            if (r == Value.qnil) break :blk "can't modify frozen NilClass: nil";
+            if (r == Value.qtrue) break :blk "can't modify frozen TrueClass: true";
+            if (r == Value.qfalse) break :blk "can't modify frozen FalseClass: false";
+            if (r == self.top_self) break :blk "can't modify frozen Object: main";
+            if (r.isLayout(.object)) {
+                const cname = self.nameOfClassOf(r);
+                break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}: #<{s}:0x{x:0>16}>", .{
+                    cname,
+                    cname,
+                    r.raw(),
+                }) catch "can't modify frozen object";
+            }
+            break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}", .{self.nameOfClassOf(r)}) catch "can't modify frozen object";
+        };
+
+        const msg = scope.holdRef(try self.newString(msg_slice));
+        const exc = scope.holdRef(try @import("exception.zig").RException.init(self, self.eFrozenError, msg.get()));
+        const id_recv = try self.intern("@receiver");
+        try exc.get().writeIvar(self, id_recv, recv.get());
+        return self.raiseException(exc.get());
     }
 
     /// `ArgumentError` for a fixed arity. A method whose arity is a range words its own.
@@ -4752,7 +4821,8 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
         \\ m = []
         \\ begin; o.instance_variable_set(:@b, 2); rescue => e; c << e.class; m << e.message; end
         \\ begin; o.instance_variable_set(:@a, 3); rescue => e; c << e.class; m << e.message; end
-        \\ [c.length, c[0], m[0], c[1], m[1],
+        \\ re = /\Acan't modify frozen Object: #<Object:0x[0-9a-f]{16}>\z/
+        \\ [c.length, c[0], re.match?(m[0]), c[1], re.match?(m[1]),
         \\  o.instance_variable_get(:@a), o.instance_variable_get(:@b), o.frozen?]
     )).cast(RArray);
 
@@ -4760,9 +4830,9 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
     // ported test would otherwise pass for any exception carrying the right message.
     try testing.expectEqual(Value.fromInt(2), try out.get(0));
     try testing.expectEqual(vm.eFrozenError(), try out.get(1));
-    try testing.expectEqualStrings("can't modify frozen Object", (try out.get(2)).cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, try out.get(2));
     try testing.expectEqual(vm.eFrozenError(), try out.get(3));
-    try testing.expectEqualStrings("can't modify frozen Object", (try out.get(4)).cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, try out.get(4));
     try testing.expectEqual(Value.fromInt(1), try out.get(5));
     try testing.expectEqual(Value.qnil, try out.get(6));
     try testing.expectEqual(Value.qtrue, try out.get(7));

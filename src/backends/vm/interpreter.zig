@@ -1429,15 +1429,12 @@ pub const VM = struct {
             }
 
             var matched: u64 = 0;
+            var has_unknown = false;
             var slot_of: [64]u16 = undefined;
             for (caller_kw, 0..) |name, k| {
                 const j = declaredKeyword(callee_kw, name) orelse {
-                    var unknown: std.ArrayList(SymbolId) = .empty;
-                    defer unknown.deinit(vm.rt.mem);
-                    for (caller_kw) |n| {
-                        if (declaredKeyword(callee_kw, n) == null) try unknown.append(vm.rt.mem, n);
-                    }
-                    return vm.rt.raiseUnknownKeywords(unknown.items);
+                    has_unknown = true;
+                    continue;
                 };
                 if (j < slot_of.len) slot_of[j] = @intCast(k);
                 if (j < 64) matched |= bit(j);
@@ -1452,6 +1449,15 @@ pub const VM = struct {
                 }
             }
             if (missing.items.len > 0) return vm.rt.raiseMissingKeywords(missing.items);
+
+            if (has_unknown) {
+                var unknown: std.ArrayList(SymbolId) = .empty;
+                defer unknown.deinit(vm.rt.mem);
+                for (caller_kw) |n| {
+                    if (declaredKeyword(callee_kw, n) == null) try unknown.append(vm.rt.mem, n);
+                }
+                return vm.rt.raiseUnknownKeywords(unknown.items);
+            }
 
             var final_values: [64]Value = undefined;
             for (0..callee_kw.len) |j| {
@@ -1966,7 +1972,7 @@ pub const VM = struct {
     fn blockAutosplats(ar: Arity) bool {
         const wants_many = ar.minPositional() > 0 or ar.optional > 1;
         const ambiguous = ar.required == 1 and ar.optional == 0 and
-            ar.post == 0 and !ar.has_rest and ar.keywords() == 0;
+            ar.post == 0 and !ar.has_rest and !ar.implicit_rest and ar.keywords() == 0;
         if (!wants_many or ambiguous) return false;
         // One positional beside keywords keeps the Array whole.
         return !((ar.keywords() > 0 or ar.kw_rest) and ar.maxPositional() == 1);
@@ -5979,6 +5985,7 @@ fn bindFinal(rt: *Runtime, v: *Views, x: Call, given: usize, target: Value) void
 inline fn isSimpleBlockCall(ar: Arity, lambda: bool, given: usize) bool {
     if (ar.optional != 0 or ar.post != 0 or ar.has_rest or ar.kw_rest or
         ar.keywords() != 0 or ar.packs or ar.forwards) return false;
+    if (!lambda and ar.implicit_rest and given == 1) return false;
     return if (lambda) given == ar.required else given >= ar.required;
 }
 
@@ -12473,12 +12480,18 @@ test "keyword arguments raise on a missing or unknown keyword" {
 
     // An unknown keyword the callee never declared.
     const ex = try vm.expectRaises(mem, vm.eArgumentError(),
-        \\ def foo(a:, b:)
+        \\ def foo a:, b:
         \\   a + b
         \\ end
-        \\ foo(a: 1, c: 2)
+        \\ foo(a: 1, b: 2, c: 3)
     );
     try testing.expectEqualStrings("unknown keyword: :c", ex.getMessageSlice().?);
+
+    // Missing required keywords take precedence over unknown ones.
+    const ex_missing_first = try vm.expectRaises(mem, vm.eArgumentError(),
+        \\ foo(a: 1, c: 2)
+    );
+    try testing.expectEqualStrings("missing keyword: :b", ex_missing_first.getMessageSlice().?);
 
     // A required keyword left out entirely.
     const ex2 = try vm.expectRaises(mem, vm.eArgumentError(),
@@ -13205,10 +13218,10 @@ test "a frozen object raises FrozenError from a singleton def" {
         \\  def o.solo; 1; end
         \\  "reached the body"
         \\rescue FrozenError => e
-        \\  e.message
+        \\  /\Acan't modify frozen Object: #<Object:0x[0-9a-f]{16}>\z/.match?(e.message) && e.receiver.equal?(o)
         \\end
     );
-    try testing.expectEqualStrings("can't modify frozen Object", caught.cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, caught);
 }
 
 test "top-level self is main, a plain Object that prints as main" {

@@ -37,7 +37,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 9;
+pub const CurrentVersion = 10;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -71,7 +71,8 @@ pub const ArityRecord = extern struct {
     optional: u16,
     kw_required: u16,
     kw_optional: u16,
-    pad: u16 = 0,
+    implicit_rest: bool = false,
+    pad: u8 = 0,
     kw_req_mask: u64,
     has_rest: bool,
     forwards: bool,
@@ -418,6 +419,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                     .kw_optional = arity.kw_optional,
                     .kw_req_mask = arity.kw_req_mask,
                     .has_rest = arity.has_rest,
+                    .implicit_rest = arity.implicit_rest,
                     .forwards = arity.forwards,
                     .lambda = arity.lambda,
                     .kw_rest = arity.kw_rest,
@@ -773,6 +775,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                     .kw_optional = ar.kw_optional,
                     .kw_req_mask = ar.kw_req_mask,
                     .has_rest = ar.has_rest,
+                    .implicit_rest = ar.implicit_rest,
                     .forwards = ar.forwards,
                     .lambda = ar.lambda,
                     .kw_rest = ar.kw_rest,
@@ -1043,6 +1046,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 .kw_optional = ar.kw_optional,
                 .kw_req_mask = ar.kw_req_mask,
                 .has_rest = ar.has_rest,
+                .implicit_rest = ar.implicit_rest,
                 .forwards = ar.forwards,
                 .lambda = ar.lambda,
                 .kw_rest = ar.kw_rest,
