@@ -1,4 +1,8 @@
 class Class
+  # @rbs!
+  #   def self.allocate: () -> untyped
+  #   def allocate: () -> untyped
+
   # @frozen
   #: (?Class) ?{ (Class) -> untyped } -> Class
   def self.new superclass = Object, &blk

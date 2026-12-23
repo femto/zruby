@@ -5,6 +5,10 @@ class ClosedQueueError < StopIteration
 end
 
 class Thread
+  # @rbs!
+  #   def self.current: () -> Thread
+  #   def self.main: () -> Thread
+
   @@abort_on_exception = false
   @@report_on_exception = true
 

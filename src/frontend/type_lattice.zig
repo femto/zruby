@@ -223,6 +223,9 @@ const annotated_rules = rules: {
     var len: usize = 0;
 
     for (rbs.signatures) |sig| {
+        // Every class object shares one atom, so a singleton rule can't be keyed to
+        // its class.
+        if (sig.singleton) continue;
         var result: TypeSet = .bottom;
         var result_self = false;
         for (sig.returns) |leaf| {

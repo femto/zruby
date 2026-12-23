@@ -1,4 +1,60 @@
+class Encoding
+  # @rbs!
+  #   def self.find: (encoding) -> Encoding
+  #   def self._load: (encoding) -> Encoding
+  #   def self.list: () -> Array
+  #   def self.name_list: () -> Array
+  #   def self.aliases: () -> Hash
+  #   def self.locale_charmap: () -> String
+  #   def self.default_external: () -> Encoding
+  #   def self.default_external=: (encoding) -> untyped
+  #   def self.default_internal: () -> Encoding?
+  #   def self.default_internal=: (encoding?) -> untyped
+  #   def self.compatible?: (untyped, untyped) -> Encoding?
+  #   def name: () -> String
+  #   def names: () -> Array
+  #   def inspect: () -> String
+  #   def dummy?: () -> bool
+  #   def ascii_compatible?: () -> bool
+  #   def _dump: (?untyped) -> String
+end
+
+class Encoding::InvalidByteSequenceError
+  # @rbs!
+  #   def error_bytes: () -> String?
+  #   def readagain_bytes: () -> String?
+  #   def incomplete_input?: () -> bool?
+  #   def source_encoding_name: () -> String?
+  #   def destination_encoding_name: () -> String?
+  #   def source_encoding: () -> Encoding?
+  #   def destination_encoding: () -> Encoding?
+end
+
+class Encoding::UndefinedConversionError
+  # @rbs!
+  #   def error_char: () -> String?
+  #   def source_encoding_name: () -> String?
+  #   def destination_encoding_name: () -> String?
+  #   def source_encoding: () -> Encoding?
+  #   def destination_encoding: () -> Encoding?
+end
+
 class Encoding::Converter
+  # @rbs!
+  #   def self.asciicompat_encoding: (encoding) -> Encoding?
+  #   def self.search_convpath: (encoding, encoding, **untyped) -> Array
+  #   def initialize: (*untyped, **untyped) -> void
+  #   def inspect: () -> String
+  #   def convpath: () -> Array
+  #   def source_encoding: () -> Encoding?
+  #   def destination_encoding: () -> Encoding?
+  #   def primitive_errinfo: () -> Array
+  #   def insert_output: (string) -> nil
+  #   def last_error: () -> Exception?
+  #   def replacement: () -> String
+  #   def replacement=: (string) -> untyped
+  #   def ==: (untyped) -> bool?
+
   # @frozen
   #: (String?, String, ?Integer?, ?Integer?, ?Integer?, **untyped) -> Symbol
   def primitive_convert input, output, output_byteoffset = nil, output_bytesize = nil, flags = nil, **opt

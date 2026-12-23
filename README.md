@@ -462,7 +462,8 @@ end
 
 `tool/gentypes/main.zig` parses them at build time, with the C RBS parser from the `rbs` submodule, and emits the table the lattice uses.
 
-All methods in the builtin classes should have RBS comments.
+Every builtin method has to have an RBS signature, and ZRuby won't boot if one is missing.
+Methods written in Zig get theirs from an `# @rbs!` block in the class's Ruby file.
 
 If you add types to your code, they will be enforced at compile time if possible, otherwise they will be enforced at runtime.
 A failed check is a fatal error, not an exception, so it can't be rescued.
@@ -622,6 +623,20 @@ class Integer
   end
 end
 ```
+
+That includes methods a builtin class inherits.
+`String` gets `frozen?` from `Kernel`, so reopening `String` to define one is an error too, and so is including or prepending a module that defines one:
+
+```ruby
+class String
+  def frozen? # boom
+    false
+  end
+end
+```
+
+The same goes for `Object`, `Comparable`, or anything else `String` would find the new method through.
+Your own classes, including subclasses of `String`, can define `frozen?` as usual.
 
 If you really want to relax these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), pass `ZRUBY_RELAXED=1`.
 

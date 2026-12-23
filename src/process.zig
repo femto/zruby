@@ -94,6 +94,7 @@ pub const Process = struct {
         try builtins.load(vm, data);
         if (quiet_boot) gc.gc_stress = gc_stress;
         vm.rt.booting = false;
+        try vm.rt.checkBuiltinSignatures();
         try @import("capi/bridge.zig").initGlobals(rt);
         return self;
     }

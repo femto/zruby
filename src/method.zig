@@ -8,6 +8,7 @@ const RISeq = @import("iseq.zig").RISeq;
 const RClass = @import("class.zig").RClass;
 const signature = @import("signature");
 const Signature = signature.Signature;
+const builtin_rows = @import("rbs_signatures").signatures;
 const RArray = @import("array.zig").RArray;
 const Arity = @import("frontend/function.zig").Arity;
 const Lock = @import("frontend/function.zig").Lock;
@@ -54,28 +55,45 @@ pub const RMethodType = struct {
 
     /// Each overload, in the order written. One that doesn't parse is left out, which
     /// the compiler has already warned about.
-    pub fn signatures(self: *const RMethodType, gpa: std.mem.Allocator, class: []const u8, method: []const u8) ![]const Signature {
+    pub fn signatures(self: *const RMethodType, gpa: std.mem.Allocator, class: []const u8, method: []const u8) error{OutOfMemory}![]const Signature {
         var out: std.ArrayList(Signature) = .empty;
         for (self.texts.cast(RArray).slice()) |t| {
             const text = try gpa.dupeSentinel(u8, t.cast(RString).slice(), 0);
-            if (try signature.parse(gpa, class, method, text)) |sig| try out.append(gpa, sig);
+            const sig = signature.parse(gpa, class, method, text) catch |err| switch (err) {
+                error.BadFrozen => continue,
+                error.OutOfMemory => return error.OutOfMemory,
+            };
+            if (sig) |s| try out.append(gpa, s);
         }
         return out.items;
     }
 
-    /// RBS's `def`, after its colon: the overloads joined with `|`.
-    pub fn format(self: *const RMethodType, gpa: std.mem.Allocator, lock: Lock, w: *std.Io.Writer) !void {
-        switch (lock) {
-            .final => try w.writeAll("@final "),
-            .frozen => try w.writeAll("@frozen "),
-            .none => {},
-        }
-        for (try self.signatures(gpa, "", ""), 0..) |sig, i| {
-            if (i != 0) try w.writeAll(" | ");
-            try sig.format(w);
-        }
-    }
 };
+
+/// A builtin's overloads as `RMethodDef.method_type` holds them: its rows in
+/// `rbs_signatures`, packed into a Fixnum as `start << 16 | count`.
+pub fn builtinSignatures(key: signature.Key) ?Value {
+    const start, const end = std.sort.equalRange(Signature, &builtin_rows, key, orderKey);
+    if (start == end) return null;
+    return Value.fromInt(@intCast((start << 16) | (end - start)));
+}
+
+fn orderKey(key: signature.Key, row: Signature) std.math.Order {
+    return key.order(row.key());
+}
+
+/// RBS's `def`, after its colon: the overloads joined with `|`.
+pub fn formatSignatures(sigs: []const Signature, lock: Lock, w: *std.Io.Writer) !void {
+    switch (lock) {
+        .final => try w.writeAll("@final "),
+        .frozen => try w.writeAll("@frozen "),
+        .none => {},
+    }
+    for (sigs, 0..) |sig, i| {
+        if (i != 0) try w.writeAll(" | ");
+        try sig.format(w);
+    }
+}
 
 pub const RMethodDef = struct {
     /// Which member of `code` is the live one.
@@ -146,6 +164,7 @@ pub const RMethodDef = struct {
     cref: Value,
     ep: Value,
     block: Value,
+    /// An `RMethodType`, a builtin's rows from `builtinSignatures`, or absent.
     method_type: Value = Value.absent,
     /// Where the body was originally defined, so aliases keep its owner in backtraces.
     original_owner: Value = Value.qnil,
@@ -164,6 +183,17 @@ pub const RMethodDef = struct {
     }
 
     pub const any_ractor = std.math.maxInt(u32);
+
+    /// Each declared overload, in the order written.
+    pub fn signatures(self: *const RMethodDef, gpa: std.mem.Allocator) error{OutOfMemory}![]const Signature {
+        const mt = self.method_type;
+        if (mt.isFixnum()) {
+            const rows: usize = @intCast(mt.toInt());
+            return builtin_rows[rows >> 16 ..][0 .. rows & 0xffff];
+        }
+        if (mt.isHeapObject()) return mt.cast(RMethodType).signatures(gpa, "", "");
+        return &.{};
+    }
 
     pub fn iseq(self: *const RMethodDef) Value {
         std.debug.assert(self.kind == .iseq or self.kind == .bmethod);

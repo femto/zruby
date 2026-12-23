@@ -1,4 +1,12 @@
 class RubyVM::FrozenCore
+  # @rbs!
+  #   def raise: (*untyped, **untyped) -> bot
+  #   def ary_concat: (Array, untyped) -> Array
+  #   def ary_push: (Array, untyped) -> Array
+  #   def ary_rest: (Array, Integer, Integer) -> Array
+  #   def ary_post: (Array, Integer, Integer) -> Array
+  #   def undefine_method: (untyped, Symbol) -> nil
+
   # @frozen
   #: (untyped) -> Array
   def coerce_to_ary obj
@@ -325,4 +333,19 @@ class RubyVM::FrozenCore
   def raise_local_jump_error msg
     raise LocalJumpError, msg
   end
+end
+
+class RubyVM::InstructionSequence
+  # @rbs!
+  #   def self.of: (untyped) -> untyped
+  #   def path: () -> String
+  #   def absolute_path: () -> String?
+  #   def disasm: () -> String
+end
+
+class RubyVM::CRef
+  # @rbs!
+  #   def visibility: () -> Symbol
+  #   def outer: () -> untyped
+  #   def klass: () -> untyped
 end

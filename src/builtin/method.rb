@@ -1,4 +1,19 @@
 class Method
+  # @rbs!
+  #   def call: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def `()`: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def []: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def ===: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def arity: () -> Integer
+  #   def name: () -> Symbol
+  #   def owner: () -> Module
+  #   def receiver: () -> untyped
+  #   def parameters: () -> Array
+  #   def source_location: () -> Array?
+  #   def ==: (untyped) -> bool
+  #   def eql?: (untyped) -> bool
+  #   def unbind: () -> UnboundMethod
+
   # @frozen
   #: () -> Proc
   def to_proc
@@ -46,6 +61,17 @@ class Method
 end
 
 class Proc
+  # @rbs!
+  #   def call: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def `()`: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def []: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def yield: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def ===: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def lambda?: () -> bool
+  #   def ==: (untyped) -> bool
+  #   def eql?: (untyped) -> bool
+  #   def refined: (*Module) -> Proc
+
   # @frozen
   #: () -> self
   def to_proc
@@ -130,6 +156,17 @@ class Proc
 end
 
 class UnboundMethod
+  # @rbs!
+  #   def arity: () -> Integer
+  #   def name: () -> Symbol
+  #   def owner: () -> Module
+  #   def parameters: () -> Array
+  #   def source_location: () -> Array?
+  #   def bind: (untyped) -> Method
+  #   def bind_call: (untyped, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def ==: (untyped) -> bool
+  #   def eql?: (untyped) -> bool
+
   # @frozen
   #: () -> String
   def to_s

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 argf_class = Class.new do
+  set_temporary_name "ARGF.class"
   include Enumerable
 
   # @frozen
@@ -644,16 +645,6 @@ argf_class = Class.new do
   private :__init_state, :__stdin_io?, :__require_open_stream, :__parse_encoding_args,
     :__finish_inplace, :__advance_to_next, :__apply_stream_modes, :__open_stdin,
     :__open_file, :__next_argv
-end
-
-class << argf_class
-  # @frozen
-  #: () -> String
-  def to_s
-    "ARGF.class"
-  end
-  alias inspect to_s
-  alias name to_s
 end
 
 ARGF = argf_class.allocate

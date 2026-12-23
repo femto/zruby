@@ -12,7 +12,8 @@ const ArrayBuffer = @import("array.zig").ArrayBuffer;
 const RRange = @import("range.zig").RRange;
 const RMethod = @import("method.zig").RMethod;
 const RMethodDef = @import("method.zig").RMethodDef;
-const RMethodType = @import("method.zig").RMethodType;
+const method_mod = @import("method.zig");
+const signature = @import("signature");
 const RMethodObj = @import("method.zig").RMethodObj;
 const RCRef = @import("method.zig").RCRef;
 const RBlock = @import("method.zig").RBlock;
@@ -271,6 +272,11 @@ pub const Runtime = struct {
     mem: std.mem.Allocator,
     heap: *Heap,
     booting: bool = true,
+    /// Builtin methods defined while booting with no signature, as `Class#method`.
+    unsigned_builtins: std.ArrayList([]const u8) = .empty,
+    /// Builtins defined on a class with no name yet, as `[class, id, def]` triples
+    /// for `checkBuiltinSignatures`.
+    pending_signatures: Value = Value.absent,
     /// `ZRUBY_RELAXED`, read once at boot. Off, builtin locks, `@frozen`/`@final`,
     /// and RBS type checks are enforced.
     relaxed: bool = false,
@@ -2216,6 +2222,10 @@ pub const Runtime = struct {
         if (spec != .existing) {
             self.heap.writeRef(def.get(), &def.get().cast(RMethodDef).original_owner, cls.get());
         }
+        if (self.booting) switch (spec) {
+            .existing, .zsuper => {},
+            else => try self.attachBuiltinSignatures(cls.get(), id, def.get()),
+        };
         const entry = scope.holdRef(try RMethod.init(self, def.get(), cls.get(), id, visibility, self.booting));
         entry.get().cast(RMethod).lock = switch (spec) {
             .iseq => def.get().cast(RMethodDef).iseq().cast(RISeq).lock,
@@ -2241,6 +2251,80 @@ pub const Runtime = struct {
         return self.methodHook(cls.get(), .added, id);
     }
 
+    /// A builtin's overloads, from the table its annotations were compiled into. A
+    /// builtin with none is recorded for `checkBuiltinSignatures`. A class with no
+    /// name yet, like a `Struct.new` before its constant is set, is tried again then.
+    fn attachBuiltinSignatures(self: *Runtime, class: Value, id: SymbolId, def: Value) !void {
+        if (self.signatureKey(class, id)) |key| return self.attachSignatureRows(key, def);
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        const d = scope.holdRef(def);
+        if (!self.pending_signatures.isHeapObject()) self.pending_signatures = try self.newArray(0);
+        // Read back after each push, which can move them.
+        try self.pending_signatures.cast(RArray).push(self, cls.get());
+        try self.pending_signatures.cast(RArray).push(self, Value.fromSymbolId(id));
+        try self.pending_signatures.cast(RArray).push(self, d.get());
+    }
+
+    fn attachSignatureRows(self: *Runtime, key: signature.Key, def: Value) !void {
+        if (method_mod.builtinSignatures(key)) |rows| {
+            def.cast(RMethodDef).method_type = rows;
+            return;
+        }
+        try self.unsigned_builtins.append(self.mem, try std.fmt.allocPrint(self.mem, "{s}{s}{s}", .{ key.class, if (key.singleton) "." else "#", key.method }));
+    }
+
+    /// What `rbs_signatures` calls method `id` of `class`, or null while `class` has
+    /// no name. A plain object's singleton is named for the constant holding it, like
+    /// `ENV`, and the top-level object's is `main`.
+    fn signatureKey(self: *Runtime, class: Value, id: SymbolId) ?signature.Key {
+        const attached = class.cast(RClass).attached;
+        const singleton = attached != Value.absent;
+        const name = if (!singleton)
+            classpath(class)
+        else if (attached.isClass() or attached.isModule())
+            classpath(attached)
+        else if (attached == self.top_self)
+            "main"
+        else
+            self.objectConstantName(attached);
+        return .{ .class = name orelse return null, .method = self.shared.symbols.nameOf(id), .singleton = singleton };
+    }
+
+    /// A temporary name counts, since `ARGF.class` only ever has one.
+    fn classpath(class: Value) ?[]const u8 {
+        const path = class.cast(RClass).classpath;
+        return if (path.isString()) path.cast(RString).slice() else null;
+    }
+
+    fn objectConstantName(self: *Runtime, v: Value) ?[]const u8 {
+        const table = self.cObject.cast(RClass).constTable();
+        if (!table.isHeapObject()) return null;
+        var it = table.cast(IdTable).iterator();
+        while (it.next()) |slot| if (slot.value.* == v) return self.shared.symbols.nameOf(slot.key);
+        return null;
+    }
+
+    /// Every builtin method has a signature. Run when booting or loading a lazy
+    /// builtin ends, and fails listing the ones that don't.
+    pub fn checkBuiltinSignatures(self: *Runtime) !void {
+        if (self.pending_signatures.isHeapObject()) {
+            const pending = self.pending_signatures.cast(RArray).slice();
+            var i: usize = 0;
+            while (i < pending.len) : (i += 3) {
+                const id = pending[i + 1].toSymbolId();
+                const key = self.signatureKey(pending[i], id) orelse
+                    signature.Key{ .class = "(anonymous)", .method = self.shared.symbols.nameOf(id), .singleton = pending[i].cast(RClass).attached != Value.absent };
+                try self.attachSignatureRows(key, pending[i + 2]);
+            }
+            self.pending_signatures = Value.absent;
+        }
+        if (self.unsigned_builtins.items.len == 0) return;
+        for (self.unsigned_builtins.items) |m| std.debug.print("no RBS signature: {s}\n", .{m});
+        std.debug.panic("{d} builtin methods have no RBS signature", .{self.unsigned_builtins.items.len});
+    }
+
     const MethodHook = enum { added, removed, undefined };
 
     /// `method_added` and friends on `class`, or the `singleton_method_` one on
@@ -2264,7 +2348,7 @@ pub const Runtime = struct {
     }
 
     const RedefinitionError = struct {
-        kind: enum { frozen, final },
+        kind: enum { frozen, final, shadow },
         class: Value,
         method: Value,
         /// The module whose method would do the shadowing, when it isn't `class`'s own.
@@ -2279,9 +2363,30 @@ pub const Runtime = struct {
             .final
         else if (entry.lock == .frozen and entry.owner == class)
             .frozen
+        else if (entry.lock == .frozen and entry.builtin and self.shadowsExact(class, existing))
+            .shadow
         else
             return null;
         return .{ .kind = kind, .class = class, .method = m };
+    }
+
+    /// Whether a method `class` defines or includes hides `existing` from a class the
+    /// compiler can type a value as exactly. Calls on those are folded and typed by
+    /// what boot left them, inherited methods included.
+    fn shadowsExact(self: *Runtime, class: Value, existing: Value) bool {
+        const id = existing.cast(RMethod).name;
+        const exact = [_]Value{ self.cInteger, self.cFloat, self.cSymbol, self.cNilClass, self.cTrueClass, self.cFalseClass, self.cString, self.cArray, self.cHash, self.cRegexp, self.cRange, self.cFrozenCore };
+        for (exact) |e| {
+            if (self.findInstanceMethod(e, id) != existing) continue;
+            var k = e;
+            while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+                // Past what `class` would add to: its own method still wins.
+                const mt = RClass.chainMethodTable(k);
+                if (mt.isHeapObject() and mt.cast(IdTable).get(id) != null) break;
+                if (k == class) return true;
+            }
+        }
+        return false;
     }
 
     pub fn checkRedefinable(self: *Runtime, class: Value, id: SymbolId) Error!void {
@@ -2411,6 +2516,7 @@ pub const Runtime = struct {
         const sep = if (r.via != null) " through " else "";
         const msg = switch (r.kind) {
             .frozen => std.fmt.bufPrint(&mbuf, "can't redefine frozen method {s}#{s}{s}{s}", .{ owner, name, sep, through }),
+            .shadow => std.fmt.bufPrint(&mbuf, "can't shadow builtin method {s}#{s} in {s}{s}{s}", .{ owner, name, class, sep, through }),
             .final => if (entry.owner == r.class)
                 std.fmt.bufPrint(&mbuf, "can't redefine final method {s}#{s}", .{ owner, name })
             else
@@ -3054,8 +3160,10 @@ pub const Runtime = struct {
     fn methodTypeString(rt: *Runtime, entry_val: Value) Error!Value {
         if (!entry_val.isHeapObject()) return Value.qnil;
         const m = entry_val.cast(RMethod);
-        const mt_val = m.def.cast(RMethodDef).method_type;
-        if (!mt_val.isHeapObject()) {
+        var arena: std.heap.ArenaAllocator = .init(rt.mem);
+        defer arena.deinit();
+        const sigs = try m.def.cast(RMethodDef).signatures(arena.allocator());
+        if (sigs.len == 0) {
             if (m.lock == .none or m.builtin) return Value.qnil;
             return rt.newString(switch (m.lock) {
                 .final => "@final (?) -> untyped",
@@ -3063,10 +3171,8 @@ pub const Runtime = struct {
                 .none => unreachable,
             });
         }
-        var arena: std.heap.ArenaAllocator = .init(rt.mem);
-        defer arena.deinit();
         var w: std.Io.Writer.Allocating = .init(arena.allocator());
-        mt_val.cast(RMethodType).format(arena.allocator(), m.lock, &w.writer) catch return error.OutOfMemory;
+        method_mod.formatSignatures(sigs, m.lock, &w.writer) catch return error.OutOfMemory;
         return rt.newString(w.written());
     }
 

@@ -15,6 +15,8 @@ pub const Signature = struct {
     /// Fully qualified Ruby class or module the method is defined on.
     class: []const u8,
     method: []const u8,
+    /// `def self.method`, on the class's singleton.
+    singleton: bool = false,
     /// Positional parameters the overload requires.
     min_arity: u8,
     /// Most positionals it accepts, or null for `*rest` or `(?)`.
@@ -22,6 +24,10 @@ pub const Signature = struct {
     params: Params = .{},
     block: ?Block = null,
     returns: Leaves,
+
+    pub fn key(self: Signature) Key {
+        return .{ .class = self.class, .method = self.method, .singleton = self.singleton };
+    }
 
     /// As an RBS method type.
     pub fn format(self: Signature, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -35,6 +41,25 @@ pub const Signature = struct {
         }
         try w.writeAll(" -> ");
         try formatLeaves(self.returns, w);
+    }
+};
+
+/// Which method a row is for. The builtin table is sorted by key, so a method's
+/// overloads sit together in the order they were written.
+pub const Key = struct {
+    class: []const u8,
+    method: []const u8,
+    singleton: bool,
+
+    pub fn order(a: Key, b: Key) std.math.Order {
+        const by_class = std.mem.order(u8, a.class, b.class);
+        if (by_class != .eq) return by_class;
+        if (a.singleton != b.singleton) return if (b.singleton) .lt else .gt;
+        return std.mem.order(u8, a.method, b.method);
+    }
+
+    pub fn lessThan(_: void, a: Signature, b: Signature) bool {
+        return order(a.key(), b.key()) == .lt;
     }
 };
 
