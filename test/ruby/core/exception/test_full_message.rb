@@ -45,6 +45,32 @@ class TestExceptionFullMessage < ZRuby::TestCase
       e.full_message(highlight: false, order: :bottom)
   end
 
+  def test_ractor_error_has_its_cause
+    warned, Warning[:experimental] = Warning[:experimental], false
+    ractor = Ractor.new do
+      Thread.current.report_on_exception = false
+      raise ArgumentError, "inner"
+    end
+    e = assert_raise(Ractor::RemoteError) { ractor.value }
+    assert_match(/thrown by remote Ractor\. \(Ractor::RemoteError\)$.*: inner \(ArgumentError\)$/m, e.full_message(highlight: false))
+  ensure
+    Warning[:experimental] = warned
+  end
+
+  def test_ignores_an_overridden_cause
+    e = exc("msg", ["a:1"])
+    e.define_singleton_method(:cause) { ArgumentError.new("other") }
+    assert_equal "a:1: msg (RuntimeError)\n", e.full_message(highlight: false)
+  end
+
+  def test_does_not_highlight_when_stderr_is_replaced
+    stderr, $stderr = $stderr, STDERR.dup
+    refute Exception.to_tty?
+    assert_equal "a:1: msg (RuntimeError)\n", exc("msg", ["a:1"]).full_message
+  ensure
+    $stderr = stderr
+  end
+
   def test_without_a_backtrace
     message = RuntimeError.new("msg").full_message(highlight: false)
     assert_equal "#{__FILE__}:#{__LINE__ - 1}:in 'full_message': msg (RuntimeError)\n", message
