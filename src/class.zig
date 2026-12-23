@@ -683,13 +683,53 @@ pub const RClass = extern struct {
             },
         };
 
-        // An anonymous class or module takes its name from the first constant it is
-        // assigned to.
-        if ((val.get().isClass() or val.get().isModule()) and val.get().cast(RClass).classpath.isNil() and
-            val.get().cast(RClass).attached == Value.absent)
-        {
-            const path = try rt.classPathUnder(cls.get(), rt.shared.symbols.nameOf(name));
-            rt.heap.writeRef(val.get(), &val.get().cast(RClass).classpath, path);
+        // An anonymous or temporary-named class/module takes its name when assigned
+        // to a constant; a permanent name also propagates down to nested ones.
+        if ((val.get().isClass() or val.get().isModule()) and val.get().cast(RClass).attached == Value.absent) {
+            if (permanentName(cls.ptr()) != null) {
+                if (permanentName(val.get().cast(RClass)) == null) {
+                    try nameClassTree(rt, cls.get(), name, val.get());
+                }
+            } else if (val.get().cast(RClass).classpath.isNil()) {
+                const path = try rt.classPathUnder(cls.get(), rt.shared.symbols.nameOf(name));
+                rt.heap.writeRef(val.get(), &val.get().cast(RClass).classpath, path);
+            }
+        }
+    }
+
+    fn nameClassTree(rt: *Runtime, outer_in: Value, name: SymbolId, mod_in: Value) Error!void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const outer = scope.holdRef(outer_in);
+        const mod = scope.holdRef(mod_in);
+
+        const path = try rt.classPathUnder(outer.get(), rt.shared.symbols.nameOf(name));
+        rt.heap.writeRef(mod.get(), &mod.get().cast(RClass).classpath, path);
+
+        const tbl = mod.get().cast(RClass).constTable();
+        if (!tbl.isHeapObject()) return;
+
+        var keys: std.ArrayList(SymbolId) = .empty;
+        defer keys.deinit(rt.mem);
+        var it = tbl.cast(IdTable).iterator();
+        while (it.next()) |slot| {
+            const v = slot.value.*;
+            if ((v.isClass() or v.isModule()) and
+                v.cast(RClass).attached == Value.absent and
+                permanentName(v.cast(RClass)) == null)
+            {
+                try keys.append(rt.mem, slot.key);
+            }
+        }
+
+        for (keys.items) |child_name| {
+            const child = mod.get().cast(RClass).constGet(child_name) orelse continue;
+            if ((child.isClass() or child.isModule()) and
+                child.cast(RClass).attached == Value.absent and
+                permanentName(child.cast(RClass)) == null)
+            {
+                try nameClassTree(rt, mod.get(), child_name, child);
+            }
         }
     }
 
@@ -1115,7 +1155,7 @@ pub const RClass = extern struct {
 
     fn modToS(rt: *Runtime, self: Value) Error!Value {
         const cls = self.cast(RClass);
-        if (cls.classpath.isHeapObject()) return cls.classpath;
+        if (cls.classpath.isHeapObject()) return RString.initFrom(rt, cls.classpath, rt.cString);
         var buf: [128]u8 = undefined;
         return RString.init(rt, cls.class2name(&buf), rt.cString);
     }

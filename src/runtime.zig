@@ -687,7 +687,7 @@ pub const Runtime = struct {
         self.cClassReturn = try self.classBoot(Value.qnil, self.cObject);
         self.cFatal = try self.classBoot(Value.qnil, self.cObject);
         self.cThreadKill = try self.classBoot(Value.qnil, self.cObject);
-        self.eFatal = try self.classBoot(try self.newString("fatal"), self.cException);
+        self.eFatal = try self.classBoot(try self.newFrozenString("fatal"), self.cException);
         self.eSystemStackError = try self.defineClass("SystemStackError", self.cException);
         self.eSystemCallError = try self.defineClass("SystemCallError", self.eStandardError);
         self.eIOError = try self.defineClass("IOError", self.eStandardError);
@@ -941,7 +941,7 @@ pub const Runtime = struct {
     /// — Zig evaluates the receiver into a bare `*RClass` *before* `newString` runs,
     /// so a collection there relocates the class and the store lands in a freed cell.
     fn nameClass(self: *Runtime, slot: *Value, name: []const u8) !void {
-        const path = try self.newString(name);
+        const path = try self.newFrozenString(name);
         slot.*.cast(RClass).setClasspath(self.heap, path);
     }
 
@@ -1150,12 +1150,12 @@ pub const Runtime = struct {
     }
 
     pub fn classPathUnder(self: *Runtime, outer: Value, name: []const u8) !Value {
-        if (outer == self.cObject) return self.newString(name);
-        var buf: [256]u8 = undefined;
+        if (outer == self.cObject) return self.newFrozenString(name);
         var name_buf: [128]u8 = undefined;
         const outer_name = outer.cast(RClass).class2name(&name_buf);
-        const path = std.fmt.bufPrint(&buf, "{s}::{s}", .{ outer_name, name }) catch name;
-        return self.newString(path);
+        const path = try std.fmt.allocPrint(self.mem, "{s}::{s}", .{ outer_name, name });
+        defer self.mem.free(path);
+        return self.newFrozenString(path);
     }
 
     pub fn defineModuleUnder(self: *Runtime, outer: Value, name: []const u8) !Value {
