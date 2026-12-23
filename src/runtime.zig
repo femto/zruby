@@ -967,8 +967,8 @@ pub const Runtime = struct {
         return cls.get();
     }
 
-    fn moduleBoot(self: *Runtime, name: Value) !Value {
-        return try RClass.initModule(self, name, self.cModule);
+    fn moduleBoot(self: *Runtime) !Value {
+        return try RClass.initModule(self, Value.qnil, self.cModule);
     }
 
     pub fn intern(self: *Runtime, string: []const u8) !SymbolId {
@@ -1181,8 +1181,7 @@ pub const Runtime = struct {
             const sup = scope.holdRef(super);
             const under = scope.holdRef(outer);
 
-            const cp = scope.holdRef(try self.classPathUnder(under.get(), name));
-            const cls = scope.holdRef(try self.classBoot(cp.get(), sup.get()));
+            const cls = scope.holdRef(try self.classBoot(Value.qnil, sup.get()));
             try self.constSet(under.get(), n, cls.get());
             try self.ensureMetaclass(cls.get());
             return cls.get();
@@ -1215,8 +1214,7 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const under = scope.holdRef(outer);
-        const full_name = scope.holdRef(try self.classPathUnder(under.get(), name));
-        const mod = scope.holdRef(try self.moduleBoot(full_name.get()));
+        const mod = scope.holdRef(try self.moduleBoot());
         try self.constSet(under.get(), n, mod.get());
         return mod.get();
     }
@@ -2610,9 +2608,8 @@ pub const Runtime = struct {
             }
             break :reopen scope.holdRef(existing);
         } else create: {
-            const classpath = try self.classPathUnder(base.get(), self.shared.symbols.nameOf(id));
-            const created = scope.holdRef(try self.moduleBoot(classpath));
-            // Set the class constant before executing the class body.
+            const created = scope.holdRef(try self.moduleBoot());
+            // Set the class constant, which names it, before executing the class body.
             try self.constSet(base.get(), id, created.get());
             break :create created;
         };
@@ -2671,12 +2668,11 @@ pub const Runtime = struct {
             break :reopen scope.holdRef(existing);
         } else create: {
             if (sup.get() != Value.qnil) try RClass.checkSuperclass(self, sup.get());
-            const classpath = try self.classPathUnder(base.get(), self.shared.symbols.nameOf(id));
             const created = scope.holdRef(try self.classBoot(
-                classpath,
+                Value.qnil,
                 if (sup.get() == Value.qnil) self.cObject else sup.get(),
             ));
-            // Set the class constant before executing the class body.
+            // Set the class constant, which names it, before executing the class body.
             try self.constSet(base.get(), id, created.get());
             try self.ensureMetaclass(created.get());
             if (!self.booting) {
