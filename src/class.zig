@@ -2507,12 +2507,12 @@ test "a frozen receiver raises from the call site, with no setter frame" {
         \\ msg = begin
         \\   o.x = 2
         \\ rescue FrozenError => e
-        \\   e.message
+        \\   e.message == "can't modify frozen C: #{o}" && e.receiver.equal?(o)
         \\ end
         \\ [msg, o.x]
     )).cast(RArray);
 
-    try testing.expectEqualStrings("can't modify frozen C", (try out.get(0)).cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, try out.get(0));
     try testing.expectEqual(Value.fromInt(1), try out.get(1));
 }
 

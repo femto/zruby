@@ -2505,34 +2505,34 @@ pub const Runtime = struct {
         if (target.isFrozen()) return self.raiseFrozen(target);
 
         const visibility = cref.cast(RCRef).visibility;
-
         const is_mod_func = cref.cast(RCRef).is_module_func;
-        if (is_mod_func) {
-            const scope = self.newScope();
-            defer scope.release();
-            const tgt = scope.holdRef(target);
-            const cr = scope.holdRef(cref);
-            const seq = scope.holdRef(is);
 
-            try self.defineEntry(
-                tgt.get(),
-                id,
-                .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
-                visibility,
-            );
+        const scope = self.newScope();
+        defer scope.release();
+        const tgt = scope.holdRef(target);
+        const cr = scope.holdRef(cref);
+        const seq = scope.holdRef(is);
+
+        // Nested `def` inside a method always resets visibility to public and clears
+        // `module_function`, independent of the enclosing scope's visibility.
+        const body_cref = scope.holdRef(try RCRef.duplicate(self, cr.get()));
+        body_cref.get().cast(RCRef).visibility = .public;
+        body_cref.get().cast(RCRef).is_module_func = false;
+
+        try self.defineEntry(
+            tgt.get(),
+            id,
+            .{ .iseq = .{ .iseq = seq.get(), .cref = body_cref.get() } },
+            visibility,
+        );
+        if (is_mod_func) {
             const sclass = scope.holdRef(try self.singletonClassOf(tgt.get()));
+            if (sclass.get().isFrozen()) return self.raiseFrozen(sclass.get());
             try self.defineEntry(
                 sclass.get(),
                 id,
-                .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
+                .{ .iseq = .{ .iseq = seq.get(), .cref = body_cref.get() } },
                 .public,
-            );
-        } else {
-            return self.defineEntry(
-                target,
-                id,
-                .{ .iseq = .{ .iseq = is, .cref = cref } },
-                visibility,
             );
         }
     }
@@ -2546,11 +2546,15 @@ pub const Runtime = struct {
         const cr = scope.holdRef(cref);
         const seq = scope.holdRef(is);
         const meta = scope.holdRef(try self.singletonClassOf(rec.get()));
+        if (meta.get().isFrozen()) return self.raiseFrozen(meta.get());
+        const body_cref = scope.holdRef(try RCRef.duplicate(self, cr.get()));
+        body_cref.get().cast(RCRef).visibility = .public;
+        body_cref.get().cast(RCRef).is_module_func = false;
         // `def obj.name` is public whatever the scope's default visibility.
         return self.defineEntry(
             meta.get(),
             id,
-            .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
+            .{ .iseq = .{ .iseq = seq.get(), .cref = body_cref.get() } },
             .public,
         );
     }
@@ -4268,20 +4272,43 @@ pub const Runtime = struct {
     /// `FrozenError`. CRuby appends `: <recv.inspect>`; supplied only where it costs
     /// no dispatch, since calling `inspect` from a raise path re-enters Ruby.
     pub fn raiseFrozen(self: *Runtime, recv_in: Value) Error {
-        const e = self.eFrozenError;
-        const recv = if (recv_in.isClass() and recv_in.cast(RClass).attached != Value.absent)
+        const scope = self.newScope();
+        defer scope.release();
+        const recv = scope.holdRef(if (recv_in.isClass() and recv_in.cast(RClass).attached != Value.absent)
             recv_in.cast(RClass).attached
         else
-            recv_in;
+            recv_in);
 
-        if (recv.isClass() or recv.isModule()) {
-            var buf: [128]u8 = undefined;
-            return self.raisef(e, "can't modify frozen {s}: {s}", .{ self.nameOfClassOf(recv), recv.cast(RClass).class2name(&buf) });
-        }
-        if (recv == Value.qnil) return self.raiseWith(e, "can't modify frozen NilClass: nil");
-        if (recv == Value.qtrue) return self.raiseWith(e, "can't modify frozen TrueClass: true");
-        if (recv == Value.qfalse) return self.raiseWith(e, "can't modify frozen FalseClass: false");
-        return self.raisef(e, "can't modify frozen {s}", .{self.nameOfClassOf(recv)});
+        const r = recv.get();
+        var msg_buf: [256]u8 = undefined;
+        const msg_slice: []const u8 = blk: {
+            if (r.isClass() or r.isModule()) {
+                var name_buf: [128]u8 = undefined;
+                break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}: {s}", .{
+                    self.nameOfClassOf(r),
+                    r.cast(RClass).class2name(&name_buf),
+                }) catch "can't modify frozen object";
+            }
+            if (r == Value.qnil) break :blk "can't modify frozen NilClass: nil";
+            if (r == Value.qtrue) break :blk "can't modify frozen TrueClass: true";
+            if (r == Value.qfalse) break :blk "can't modify frozen FalseClass: false";
+            if (r == self.top_self) break :blk "can't modify frozen Object: main";
+            if (r.isLayout(.object)) {
+                const cname = self.nameOfClassOf(r);
+                break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}: #<{s}:0x{x:0>16}>", .{
+                    cname,
+                    cname,
+                    r.raw(),
+                }) catch "can't modify frozen object";
+            }
+            break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}", .{self.nameOfClassOf(r)}) catch "can't modify frozen object";
+        };
+
+        const msg = scope.holdRef(try self.newString(msg_slice));
+        const exc = scope.holdRef(try @import("exception.zig").RException.init(self, self.eFrozenError, msg.get()));
+        const id_recv = try self.intern("@receiver");
+        try exc.get().writeIvar(self, id_recv, recv.get());
+        return self.raiseException(exc.get());
     }
 
     /// `ArgumentError` for a fixed arity. A method whose arity is a range words its own.
@@ -4786,7 +4813,7 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
         \\ m = []
         \\ begin; o.instance_variable_set(:@b, 2); rescue => e; c << e.class; m << e.message; end
         \\ begin; o.instance_variable_set(:@a, 3); rescue => e; c << e.class; m << e.message; end
-        \\ [c.length, c[0], m[0], c[1], m[1],
+        \\ [c.length, c[0], m[0] == "can't modify frozen Object: #{o}", c[1], m[1] == "can't modify frozen Object: #{o}",
         \\  o.instance_variable_get(:@a), o.instance_variable_get(:@b), o.frozen?]
     )).cast(RArray);
 
@@ -4794,9 +4821,9 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
     // ported test would otherwise pass for any exception carrying the right message.
     try testing.expectEqual(Value.fromInt(2), try out.get(0));
     try testing.expectEqual(vm.eFrozenError(), try out.get(1));
-    try testing.expectEqualStrings("can't modify frozen Object", (try out.get(2)).cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, try out.get(2));
     try testing.expectEqual(vm.eFrozenError(), try out.get(3));
-    try testing.expectEqualStrings("can't modify frozen Object", (try out.get(4)).cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, try out.get(4));
     try testing.expectEqual(Value.fromInt(1), try out.get(5));
     try testing.expectEqual(Value.qnil, try out.get(6));
     try testing.expectEqual(Value.qtrue, try out.get(7));

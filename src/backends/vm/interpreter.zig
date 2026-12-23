@@ -13206,10 +13206,10 @@ test "a frozen object raises FrozenError from a singleton def" {
         \\  def o.solo; 1; end
         \\  "reached the body"
         \\rescue FrozenError => e
-        \\  e.message
+        \\  e.message == "can't modify frozen Object: #{o}" && e.receiver.equal?(o)
         \\end
     );
-    try testing.expectEqualStrings("can't modify frozen Object", caught.cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, caught);
 }
 
 test "top-level self is main, a plain Object that prints as main" {

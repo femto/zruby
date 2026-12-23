@@ -1,4 +1,0 @@
-fails:An instance method raises FrozenError with the correct class name
-fails:A singleton method definition raises FrozenError with the correct class name
-fails:A method definition always resets the visibility to public for nested definitions in Class.new
-fails:A method definition always resets the visibility to public for nested definitions at the toplevel

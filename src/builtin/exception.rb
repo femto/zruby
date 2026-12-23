@@ -254,6 +254,22 @@ class SystemCallError
   end
 end
 
+class FrozenError < RuntimeError
+  # @frozen
+  #: (?untyped, ?receiver: untyped) -> void
+  def initialize message = nil, receiver: no_receiver = true
+    super(message)
+    @receiver = receiver unless no_receiver
+  end
+
+  # @frozen
+  #: () -> untyped
+  def receiver
+    raise ArgumentError, "no receiver is available" unless instance_variable_defined?(:@receiver)
+    @receiver
+  end
+end
+
 class NameError < StandardError
   # @frozen
   #: (?untyped, ?untyped, ?receiver: untyped) -> void
