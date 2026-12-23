@@ -45,7 +45,7 @@ class Integer
   #   def bit_length: () -> fix
   #   def bit_count: () -> fix
   #   def ===: (untyped) -> bool
-  #   def inspect: () -> String[:ascii]
+  #   def inspect: () -> frozen[String[:ascii]]
   #   def magnitude: () -> Integer
   #   def next: () -> Integer
   #   def modulo: (Integer) -> Integer
@@ -441,7 +441,7 @@ class Integer
   end
 
   # @frozen
-  #: (?Integer) -> String[:ascii]
+  #: (?Integer) -> frozen[String[:ascii]]
   def to_s base = 10
     Primitive.rb_int2str(self, base)
   end
@@ -582,7 +582,7 @@ class Float
   #   def >: (Integer | Float) -> bool
   #   def **: (Integer | Float | Rational) -> Float
   #         | (Complex) -> Complex
-  #   def to_s: () -> String[:ascii]
+  #   def to_s: () -> frozen[String[:ascii]]
   #   def to_i: () -> Integer
   #   def to_int: () -> Integer
   #   def >=: (Integer | Float) -> bool

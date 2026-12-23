@@ -350,6 +350,8 @@ const Leaf = struct {
     /// Type arguments as text, except a symbol literal, which is its value after a
     /// colon however it was quoted.
     args: []const []const u8 = &.{},
+    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
+    frozen: bool = false,
 };
 
 /// Walks the parsed document. Names and types are read back as the text RBS
@@ -383,6 +385,14 @@ const Walk = struct {
     /// here as two leaves.
     fn returnLeaves(self: *Walk, ty: *rbs.rbs_node_t, out: *std.ArrayList(Leaf)) !void {
         switch (ty.type) {
+            rbs.RBS_TYPES_ALIAS => {
+                const alias = as(rbs.rbs_types_alias_t, ty);
+                if (!std.mem.eql(u8, self.text(alias.name_range), "frozen")) return out.append(self.gpa, .{ .name = self.text(ty.location) });
+                if (alias.args.*.length != 1) fail("`{s}`: frozen takes one type", .{self.text(ty.location)});
+                const from = out.items.len;
+                try self.returnLeaves(alias.args.*.head.*.node, out);
+                for (out.items[from..]) |*leaf| leaf.frozen = true;
+            },
             rbs.RBS_TYPES_UNION => {
                 var it = nodes(as(rbs.rbs_types_union_t, ty).types);
                 while (it.next()) |t| try self.returnLeaves(t, out);
@@ -519,6 +529,7 @@ fn leaves(w: *std.Io.Writer, list: Leaves) !void {
         if (i != 0) try w.writeAll(", ");
         try w.writeAll(".{ .name = ");
         try zigString(w, leaf.name);
+        if (leaf.frozen) try w.writeAll(", .frozen = true");
         if (leaf.args.len != 0) {
             try w.writeAll(", .args = &.{");
             for (leaf.args, 0..) |a, j| {
@@ -576,6 +587,8 @@ fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
         \\    /// Type arguments as text, except a symbol literal, which is its value after a
         \\    /// colon however it was quoted.
         \\    args: []const []const u8 = &.{},
+        \\    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
+        \\    frozen: bool = false,
         \\};
         \\
         \\pub const signatures = [_]Signature{

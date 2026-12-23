@@ -52,6 +52,7 @@ pub const ReturnRule = struct {
     trailing: []const TypeSet = &.{},
     result: TypeSet,
     str: StrFact = .top,
+    frozen: bool = false,
 
     fn accepts(self: ReturnRule, argc: usize) bool {
         if (argc < self.min_arity) return false;
@@ -156,6 +157,16 @@ pub const ReturnTable = struct {
         return if (out.isBottom()) .top else out;
     }
 
+    pub fn getFrozen(self: ReturnTable, class: []const u8, name: []const u8, argc: usize) bool {
+        var any = false;
+        for (self.named(name)) |r| {
+            if (!std.mem.eql(u8, r.class, class) or !r.accepts(argc)) continue;
+            if (!r.frozen) return false;
+            any = true;
+        }
+        return any;
+    }
+
     pub fn hasName(self: ReturnTable, name: []const u8) bool {
         return self.by_name.has(name);
     }
@@ -223,6 +234,9 @@ const annotated_rules = rules: {
                 .trailing = &trailing,
                 .result = result,
                 .str = strFactForLeaves(sig),
+                .frozen = for (sig.returns) |leaf| {
+                    if (!leaf.frozen and !typeSetForRbsName(leaf.name).?.atoms.subsetOf(always_frozen)) break false;
+                } else true,
             };
             len += 1;
         }
@@ -583,7 +597,7 @@ fn foldsFinal(kind: CallFold, call: anytype, recv: TypeSet) bool {
     if (call.flags.super or call.flags.dispatch or call.flags.has_splat) return false;
     return switch (kind) {
         // A `BasicObject` has no `is_a?`, and has to raise.
-        .is_a => !recv.isBottom() and !recv.contains(.object),
+        .is_a, .frozen_p => !recv.isBottom() and !recv.contains(.object),
         // The receiver is the class `builtinTypes` finds, and `===` takes anything.
         .eqq => true,
         else => false,
@@ -698,7 +712,7 @@ fn escapes(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: u64, se
 }
 
 /// `StrFact`s by instruction id, from types `analyze` has settled.
-pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: u64, types: []const TypeSet, bind: Binding) ![]StrFact {
+pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: u64, types: []const TypeSet, frozen: []const Frozen, bind: Binding) ![]StrFact {
     const escaped = try escapes(mem, rpo, insn_count, bind.sealed);
     defer mem.free(escaped);
     const facts = try mem.alloc(StrFact, insn_count);
@@ -710,8 +724,7 @@ pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_cou
         for (rpo) |block| {
             var it = block.instructionIter(.{});
             while (it.next()) |insn| {
-                // A pooled literal is frozen or never handed out, so it can't change.
-                const next: StrFact = if (escaped[insn.id] and insn.data != .loadstr) .top else strTransfer(insn, facts, types, bind);
+                const next: StrFact = if (escaped[insn.id] and frozen[insn.id] != .yes) .top else strTransfer(insn, facts, types, bind);
                 if (!std.meta.eql(next, facts[insn.id])) {
                     facts[insn.id] = next;
                     changed = true;
@@ -752,6 +765,73 @@ fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, bind
     }
 }
 
+/// Immediates, Integers and Floats are always frozen.
+const always_frozen: Atoms = .initMany(&.{ .fixnum, .bignum, .flonum, .heap_float, .symbol, .nil, .true_, .false_ });
+
+/// Freezing can't be undone, so unlike a `StrFact` this holds wherever the value goes.
+pub const Frozen = enum {
+    none,
+    yes,
+    unknown,
+
+    fn merge(a: Frozen, b: Frozen) Frozen {
+        if (a == .none) return b;
+        if (b == .none) return a;
+        return if (a == b) a else .unknown;
+    }
+};
+
+pub fn analyzeFrozen(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: u64, types: []const TypeSet, bind: Binding) ![]Frozen {
+    const facts = try mem.alloc(Frozen, insn_count);
+    @memset(facts, .none);
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (rpo) |block| {
+            var it = block.instructionIter(.{});
+            while (it.next()) |insn| {
+                const next = frozenTransfer(insn, facts, types, bind);
+                if (next != facts[insn.id]) {
+                    facts[insn.id] = next;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return facts;
+}
+
+fn frozenTransfer(insn: *Insn, facts: []const Frozen, types: []const TypeSet, bind: Binding) Frozen {
+    const t = types[insn.id];
+    if (!t.isBottom() and t.atoms.subsetOf(always_frozen)) return .yes;
+    switch (insn.data) {
+        .loadstr, .loadarray, .loadregexp => return .yes,
+        .checkenc => |x| return facts[x.in.resolve().id],
+        .guardtype => |x| return facts[x.in.resolve().id],
+        .phi => |x| {
+            var out: Frozen = .none;
+            for (x.params.items) |p| out = .merge(out, facts[p.resolve().id]);
+            return out;
+        },
+        inline .call, .callself => |x| return if (callFrozen(x, types, bind)) .yes else .unknown,
+        else => return .unknown,
+    }
+}
+
+fn callFrozen(call: anytype, types: []const TypeSet, bind: Binding) bool {
+    if (call.block != null) return false;
+    const recv = recvType(call, types, bind.self);
+    const class = bindsTo(call, recv, bind) orelse return false;
+    if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) return false;
+    // None of the lattice's classes override `freeze`, but a subclass could.
+    const exact = call.flags.static != null or recv.exactClassName() != null;
+    if (exact and call.params.len == 0 and typeSetForClassName(class) != null) {
+        if (std.mem.eql(u8, call.name, "freeze")) return true;
+        if (std.mem.eql(u8, class, "String") and (std.mem.eql(u8, call.name, "-@") or std.mem.eql(u8, call.name, "dedup"))) return true;
+    }
+    return builtin_return_types.getFrozen(class, call.name, call.params.len);
+}
+
 /// The `String[...]` a builtin call's annotation promises.
 fn callStr(call: anytype, types: []const TypeSet, bind: Binding) StrFact {
     if (call.block != null) return .top;
@@ -766,10 +846,11 @@ fn isStringB(call: anytype) bool {
     return std.mem.eql(u8, class, "String") and std.mem.eql(u8, call.name, "b") and call.params.len == 0 and call.block == null;
 }
 
-const CallFold = enum { length, equal, index, succ, add, sub, mul, div, gte, gt, lte, lt, is_a, eqq, block_given, b };
+const CallFold = enum { length, equal, index, succ, add, sub, mul, div, gte, gt, lte, lt, is_a, eqq, block_given, b, frozen_p };
 
 const call_folds = std.StaticStringMap(CallFold).initComptime(.{
     .{ "length", .length },
+    .{ "frozen?", .frozen_p },
     .{ "equal?", .equal },
     .{ "[]", .index },
     .{ "succ", .succ },
@@ -930,7 +1011,7 @@ fn foldArith(comptime op: ir.InstructionName, a: i64, b: i64) ?i64 {
 }
 
 /// `arena` is the function's instruction arena, for the constants a fold adds.
-pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const TypeSet, strs: []const StrFact, bind: Binding) !usize {
+pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const TypeSet, strs: []const StrFact, frozen: []const Frozen, bind: Binding) !usize {
     const trusted = bind.trusted;
     const sealed = bind.sealed;
     var folded: usize = 0;
@@ -1095,6 +1176,12 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                         .block_given => if (call.params.len == 0) {
                             insn.data = .{ .block_given = .{} };
                             folded += 1;
+                        },
+                        .frozen_p => if (comptime tag == .call) {
+                            if (call.params.len == 0 and !recv_type.contains(.object) and frozen[call.recv.resolve().id] == .yes) {
+                                insn.data = .{ .loadtrue = .{} };
+                                folded += 1;
+                            }
                         },
                     }
                 },

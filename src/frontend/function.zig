@@ -679,9 +679,11 @@ pub const Function = struct {
     fn foldTypeTests(mem: std.mem.Allocator, arena: std.mem.Allocator, rpo: []const *BasicBlock, insn_count: *u64, bind: type_lattice.Binding, dom: *const dominators.DominatorTree, err_out: ?*?type_lattice.TypeError, log: Log) !usize {
         const types = try type_lattice.analyze(mem, rpo, insn_count.*, type_lattice.builtin_return_types, bind);
         defer mem.free(types);
-        const strs = try type_lattice.analyzeStrings(mem, rpo, insn_count.*, types, bind);
+        const frozen = try type_lattice.analyzeFrozen(mem, rpo, insn_count.*, types, bind);
+        defer mem.free(frozen);
+        const strs = try type_lattice.analyzeStrings(mem, rpo, insn_count.*, types, frozen, bind);
         defer mem.free(strs);
-        const folded = try type_lattice.fold(arena, rpo, types, strs, bind);
+        const folded = try type_lattice.fold(arena, rpo, types, strs, frozen, bind);
         if (folded > 0) Scope.resolveAllOperands(rpo);
         if (folded > 0) try log.record("fold types", rpo);
         // After the fold, which reads `types` by id and would miss a new guard's.
