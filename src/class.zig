@@ -77,6 +77,9 @@ pub const RClass = extern struct {
     fields: Value,
     super: Value,
     classpath: Value,
+    /// `classpath` is not a constant path from `Object`: `set_temporary_name` gave it, or
+    /// an anonymous module encloses it. The first such path replaces it.
+    temporary_name: bool = false,
     constants: Value = Value.absent,
     method_table: Value = Value.absent,
     /// A `runtime.AllocFn`, which an `extern struct` can't hold as one. See `allocFunc`.
@@ -265,10 +268,89 @@ pub const RClass = extern struct {
     }
 
     fn permanentName(cls: *const RClass) ?[]const u8 {
-        if (!cls.classpath.isString()) return null;
-        const s = cls.classpath.cast(RString).slice();
-        if (s.len == 0 or std.mem.startsWith(u8, s, "#<")) return null;
-        return s;
+        if (!cls.classpath.isString() or cls.temporary_name) return null;
+        return cls.classpath.cast(RString).slice();
+    }
+
+    /// The modules a rename is inside of, so that one holding itself ends it.
+    const Renaming = struct { mod: @import("handle.zig").Ref, up: ?*const Renaming };
+
+    /// Names `mod`, or with nil takes its name away, and gives every module under it that
+    /// has no permanent name one to match.
+    fn rename(rt: *Runtime, mod: Value, path: Value, temporary: bool, up: ?*const Renaming) Error!void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const m = scope.hold(RClass, mod);
+        rt.heap.writeRef(m.get(), &m.ptr().classpath, path);
+        m.ptr().temporary_name = temporary and !path.isNil();
+
+        if (!m.ptr().constTable().isHeapObject()) return;
+        const child = scope.holdRef(Value.qnil);
+        const here: Renaming = .{ .mod = scope.holdRef(m.get()), .up = up };
+        var it = m.ptr().constTable().cast(IdTable).iterator();
+        next: while (it.next()) |slot| {
+            // A name allocates, which can move the table but never changes its slots.
+            defer it.table = m.ptr().constTable().cast(IdTable);
+            if (!takesName(slot.value.*)) continue;
+            child.set(slot.value.*);
+            var outer: ?*const Renaming = &here;
+            while (outer) |o| : (outer = o.up) if (o.mod.get() == child.get()) continue :next;
+            const under = if (m.ptr().classpath.isNil()) Value.qnil else try rt.classPathUnder(m.get(), rt.shared.symbols.nameOf(slot.key));
+            try rename(rt, child.get(), under, temporary, &here);
+        }
+    }
+
+    /// True for a class or module that assigning to a constant may still name.
+    fn takesName(v: Value) bool {
+        if (!v.isClass() and !v.isModule()) return false;
+        const cls = v.cast(RClass);
+        return cls.attached == Value.absent and permanentName(cls) == null;
+    }
+
+    /// Names `val` after the constant `name` of `outer`. Under a module that has no
+    /// permanent name itself, `val` only gets a temporary one, and keeps one it has.
+    fn nameAfterConst(rt: *Runtime, outer: Value, name: SymbolId, val: Value) Error!void {
+        if (!takesName(val)) return;
+        const permanent = outer == rt.cObject or permanentName(outer.cast(RClass)) != null;
+        if (!permanent and !val.cast(RClass).classpath.isNil()) return;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const v = scope.hold(RClass, val);
+        const path = try rt.classPathUnder(outer, rt.shared.symbols.nameOf(name));
+        if (permanent) return rename(rt, v.get(), path, false, null);
+        rt.heap.writeRef(v.get(), &v.ptr().classpath, path);
+        v.ptr().temporary_name = true;
+    }
+
+    /// `Module#set_temporary_name`
+    fn modSetTemporaryName(rt: *Runtime, recv: Value, name: Value) Error!Value {
+        if (permanentName(recv.cast(RClass)) != null) return rt.raiseWith(rt.eRuntimeError, "can't change permanent name");
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(recv);
+        try rt.checkClassOwner(mod.get());
+        if (name.isNil()) {
+            try rename(rt, mod.get(), Value.qnil, true, null);
+            return mod.get();
+        }
+        const str = try encoding.REncoding.coerceToStr(rt, name);
+        const s = str.cast(RString);
+        if (s.slice().len == 0) return rt.raiseWith(rt.eArgumentError, "empty class/module name");
+        if (isConstPath(s.slice(), str.encodingIndex())) {
+            return rt.raiseWith(rt.eArgumentError, "the temporary name must not be a constant path to avoid confusion");
+        }
+        const path = try rt.dupFrozenString(str);
+        try rename(rt, mod.get(), path, true, null);
+        return mod.get();
+    }
+
+    /// `A`, `A::B` or `::A`.
+    fn isConstPath(path: []const u8, enc: encoding.Enc) bool {
+        const relative = if (std.mem.startsWith(u8, path, "::")) path[2..] else path;
+        var names = std.mem.splitSequence(u8, relative, "::");
+        while (names.next()) |name| if (!isConstName(name, enc)) return false;
+        return true;
     }
 
     pub fn ownerName(self: *RClass, buf: []u8) []const u8 {
@@ -666,6 +748,9 @@ pub const RClass = extern struct {
             }
         }
 
+        // First, so that a Ractor which finds the constant finds it named.
+        try nameAfterConst(rt, cls.get(), name, val.get());
+
         if (!cls.ptr().constTable().isHeapObject()) {
             const table = try IdTable.initDefault(rt);
             // `cls.ptr()` re-derives after the allocation; repoint through the barrier.
@@ -682,55 +767,6 @@ pub const RClass = extern struct {
                 cls.ptr().constTable().cast(IdTable).put(rt.heap, name, val.get()) catch unreachable;
             },
         };
-
-        // An anonymous or temporary-named class/module takes its name when assigned
-        // to a constant; a permanent name also propagates down to nested ones.
-        if ((val.get().isClass() or val.get().isModule()) and val.get().cast(RClass).attached == Value.absent) {
-            if (permanentName(cls.ptr()) != null) {
-                if (permanentName(val.get().cast(RClass)) == null) {
-                    try nameClassTree(rt, cls.get(), name, val.get());
-                }
-            } else if (val.get().cast(RClass).classpath.isNil()) {
-                const path = try rt.classPathUnder(cls.get(), rt.shared.symbols.nameOf(name));
-                rt.heap.writeRef(val.get(), &val.get().cast(RClass).classpath, path);
-            }
-        }
-    }
-
-    fn nameClassTree(rt: *Runtime, outer_in: Value, name: SymbolId, mod_in: Value) Error!void {
-        const scope = rt.newScope();
-        defer scope.release();
-        const outer = scope.holdRef(outer_in);
-        const mod = scope.holdRef(mod_in);
-
-        const path = try rt.classPathUnder(outer.get(), rt.shared.symbols.nameOf(name));
-        rt.heap.writeRef(mod.get(), &mod.get().cast(RClass).classpath, path);
-
-        const tbl = mod.get().cast(RClass).constTable();
-        if (!tbl.isHeapObject()) return;
-
-        var keys: std.ArrayList(SymbolId) = .empty;
-        defer keys.deinit(rt.mem);
-        var it = tbl.cast(IdTable).iterator();
-        while (it.next()) |slot| {
-            const v = slot.value.*;
-            if ((v.isClass() or v.isModule()) and
-                v.cast(RClass).attached == Value.absent and
-                permanentName(v.cast(RClass)) == null)
-            {
-                try keys.append(rt.mem, slot.key);
-            }
-        }
-
-        for (keys.items) |child_name| {
-            const child = mod.get().cast(RClass).constGet(child_name) orelse continue;
-            if ((child.isClass() or child.isModule()) and
-                child.cast(RClass).attached == Value.absent and
-                permanentName(child.cast(RClass)) == null)
-            {
-                try nameClassTree(rt, mod.get(), child_name, child);
-            }
-        }
     }
 
     pub fn checkInheritable(self: *RClass, rt: *Runtime) Error!void {
@@ -2083,6 +2119,7 @@ pub const RClass = extern struct {
         // Final so the compiler can fold `::String === x` into a type test.
         try rt.defineFinalMethod(rt.cModule, "===", modEqq);
         try rt.defineFrozenMethod(rt.cModule, "name", modName);
+        try rt.defineFrozenMethod(rt.cModule, "set_temporary_name", modSetTemporaryName);
         try rt.defineFrozenMethod(rt.cModule, "ancestors", modAncestors);
         try rt.defineFrozenMethod(rt.cModule, "constants", modConstants);
         try rt.definePrivateFrozenMethod(rt.cModule, "remove_const", modRemoveConst);

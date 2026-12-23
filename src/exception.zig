@@ -308,7 +308,7 @@ pub const RException = struct {
         const exc = recv.cast(RException);
         if (exc.message.isHeapObject()) return exc.message;
         const class = rt.realClassOf(recv).cast(RClass);
-        if (class.classpath.isHeapObject()) return class.classpath;
+        if (class.classpath.isHeapObject()) return RString.initFrom(rt, class.classpath, rt.cString);
         var buf: [128]u8 = undefined;
         return rt.newString(class.class2name(&buf));
     }
