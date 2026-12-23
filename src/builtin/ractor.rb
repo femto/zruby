@@ -55,10 +55,6 @@ class Ractor
     # @frozen
     #: () -> Ractor
     def ractor = @ractor
-
-    # @frozen
-    #: () -> Exception
-    def cause = @cause
   end
 
   # @frozen
@@ -409,7 +405,6 @@ class Ractor
     return unless kind.equal?(:error)
     e = RemoteError.new("thrown by remote Ractor.")
     Primitive.send(e, :instance_variable_set, :@ractor, self)
-    Primitive.send(e, :instance_variable_set, :@cause, v)
-    ::Kernel.raise e
+    ::Kernel.raise e, cause: v
   end
 end
