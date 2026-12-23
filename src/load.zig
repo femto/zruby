@@ -91,10 +91,9 @@ pub fn builtinDlopenNowError(rt: *Runtime, path_arg: Value) Error!Value {
     if (builtin.os.tag == .windows) return rt.newString("dlopen is not available on this platform");
     const path_z = try rt.mem.dupeSentinel(u8, path_arg.cast(RString).slice(), 0);
     defer rt.mem.free(path_z);
-    if (std.c.dlopen(path_z, .{ .NOW = true })) |h| {
-        _ = std.c.dlclose(h);
-        return .qnil;
-    }
+    // Left open: a library can register an atexit handler (libxml2 does), which
+    // would then run from unmapped code. The child that asks exits right after.
+    if (std.c.dlopen(path_z, .{ .NOW = true }) != null) return .qnil;
     const reason: []const u8 = if (std.c.dlerror()) |e| std.mem.span(e) else "dlopen failed";
     return rt.newString(reason);
 }
