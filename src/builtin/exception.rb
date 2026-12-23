@@ -431,7 +431,7 @@ class NoMethodError < NameError
   # @frozen
   #: () -> bool
   def private_call?
-    @private_call
+    !!@private_call
   end
 end
 
