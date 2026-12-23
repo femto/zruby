@@ -29,7 +29,8 @@ class TestMethodCurry < ZRuby::TestCase
   end
 
   def test_curried_proc_under_instance_exec
-    curried = proc { |a, b| [a, b] }.curry[1]
-    assert_equal [1, 2], "other".instance_exec(2, &curried)
+    curried = proc { |a, b| [self, a, b] }.curry
+    assert_equal [self, 1, 2], "other".instance_exec(1, 2, &curried)
+    assert_equal [self, 1, 2], "other".instance_exec(2, &curried[1])
   end
 end
