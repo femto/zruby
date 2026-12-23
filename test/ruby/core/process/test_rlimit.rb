@@ -10,7 +10,7 @@ class TestProcessRlimit < ZRuby::TestCase
       r.close
       result = begin
         yield
-      rescue SystemCallError, ArgumentError => e
+      rescue SystemCallError => e
         e.message
       end
       w.write result.inspect
