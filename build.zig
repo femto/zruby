@@ -1035,12 +1035,13 @@ pub fn build(b: *std.Build) void {
     // tool/btest/main.rb. Later arguments win, so `zig build btest -- -j1` overrides.
     // The driver runs zig-out/bin/zruby, which the install step puts there; a custom
     // --prefix needs `-- --ruby="<prefix>/bin/zruby run"`.
-    const btest_cmd = b.addSystemCommand(&.{"ruby"});
+    // Variables go through `env`: `setEnvironmentVariable` would freeze the whole
+    // configure-time environment, PATH included, into the cached build graph.
+    const btest_cmd = b.addSystemCommand(&.{ "env", "ZRUBY_RELAXED=1", "ruby" });
     btest_cmd.addFileArg(b.path("tool/btest/main.rb"));
     btest_cmd.addArg("--timeout=30");
     btest_cmd.addArg(b.fmt("-j{d}", .{std.Thread.getCpuCount() catch 1}));
     btest_cmd.addPassthruArgs();
-    btest_cmd.setEnvironmentVariable("ZRUBY_RELAXED", "1");
     // The runner's progress and failure report are the point of the step.
     btest_cmd.stdio = .inherit;
     btest_cmd.step.dependOn(b.getInstallStep());
@@ -1049,21 +1050,19 @@ pub fn build(b: *std.Build) void {
 
     // Run ruby/spec via mspec against zruby. Pass paths or mspec flags after `--`,
     // e.g. `zig build spec -Doptimize=ReleaseSafe -- spec/ruby/language/and_spec.rb`.
-    const spec_cmd = b.addRunArtifact(exe);
+    const spec_cmd = b.addSystemCommand(&.{ "env", "ZRUBY_RELAXED=1", "RUBY_FLAGS=run" });
+    spec_cmd.addArtifactArg(exe);
     spec_cmd.addArgs(&.{ "run", "-Ispec/mspec/lib", "spec/mspec/bin/mspec-run" });
     spec_cmd.addPassthruArgs();
-    spec_cmd.setEnvironmentVariable("ZRUBY_RELAXED", "1");
-    spec_cmd.setEnvironmentVariable("RUBY_FLAGS", "run");
     spec_cmd.stdio = .inherit;
     spec_cmd.step.dependOn(b.getInstallStep());
     const spec_step = b.step("spec", "Run ruby/spec with mspec against zruby");
     spec_step.dependOn(&spec_cmd.step);
 
-    const spec_ci_cmd = b.addRunArtifact(exe);
+    const spec_ci_cmd = b.addSystemCommand(&.{ "env", "ZRUBY_RELAXED=1", "RUBY_FLAGS=run" });
+    spec_ci_cmd.addArtifactArg(exe);
     spec_ci_cmd.addArgs(&.{ "run", "-Ispec/mspec/lib", "spec/mspec/bin/mspec-ci", "-B", "spec/zruby.mspec" });
     spec_ci_cmd.addPassthruArgs();
-    spec_ci_cmd.setEnvironmentVariable("ZRUBY_RELAXED", "1");
-    spec_ci_cmd.setEnvironmentVariable("RUBY_FLAGS", "run");
     spec_ci_cmd.stdio = .inherit;
     spec_ci_cmd.step.dependOn(b.getInstallStep());
     const spec_ci_step = b.step("spec-ci", "Run tagged ruby/spec CI suite against zruby");
