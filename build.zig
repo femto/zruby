@@ -700,7 +700,6 @@ fn builtinsDataSource(
         ruby_version ++ "/bundler.rb",
         ruby_version ++ "/bundled_gems.rb",
         ruby_version ++ "/monitor.rb",
-        ruby_version ++ "/weakref.rb",
     }) |p| run.addArgs(&.{ "--exclude", p });
     for ([_][]const u8{
         ruby_version ++ "/bundler/",

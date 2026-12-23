@@ -25,6 +25,7 @@ const encoding = @import("encoding.zig");
 const coderange = @import("encoding/coderange.zig");
 const TypeSet = @import("object.zig").TypeSet;
 const signal = @import("signal.zig");
+const weak_map = @import("weak_map.zig");
 
 pub const PrimitiveFn = *const fn (*Runtime, []const Value) Error!Value;
 
@@ -521,6 +522,13 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_gc_disable", @import("heap.zig").primGcDisable, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_gc_count", @import("heap.zig").primGcCount, .initMany(&.{ .fixnum, .bignum })),
     Builtin.of("rb_define_finalizer", @import("heap.zig").primDefineFinalizer, .initOne(.array)),
+    Builtin.of("rb_weakmap_aref", weak_map.primAref, .top).leaf(),
+    Builtin.of("rb_weakmap_key_p", weak_map.primKeyP, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_weakmap_aset", weak_map.primAset, .top),
+    Builtin.of("rb_weakmap_delete", weak_map.primDelete, .top),
+    Builtin.of("rb_weakmap_size", weak_map.primSize, .initOne(.fixnum)).leaf(),
+    Builtin.of("rb_weakmap_entries", weak_map.primEntries, .initOne(.array)),
+    Builtin.of("rb_weakmap_init", weak_map.primInit, .initOne(.nil)),
     Builtin.of("rb_undefine_finalizer", @import("heap.zig").primUndefineFinalizer, .top),
     Builtin.of("rb_time_fields", @import("time.zig").builtinTimeFields, .initMany(&.{ .array, .nil })),
     Builtin.of("rb_random_urandom", @import("random.zig").builtinRandomUrandom, .top),

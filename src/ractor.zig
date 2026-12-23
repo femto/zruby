@@ -25,6 +25,7 @@ const Scheduler = @import("scheduler.zig").Scheduler;
 const ThreadState = @import("thread.zig").ThreadState;
 const line_program = @import("line_program.zig");
 const method_mod = @import("method.zig");
+const weak_map = @import("weak_map.zig");
 const interpreter = @import("backends/vm/interpreter.zig");
 
 pub fn initialize(rt: *Runtime) !void {
@@ -922,8 +923,8 @@ fn kind(rt: *Runtime, v: Value) Kind {
         .block => .proc,
         .io, .data, .thread, .fiber, .bound_method => .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
-        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .method, .method_def, .iseq, .call_info, .cref, .ivar_type, .method_type => .never,
-        .object => if (rt.realClassOf(v) == rt.cBinding) .never else .frozen,
+        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .weak_map, .method, .method_def, .iseq, .call_info, .cref, .ivar_type, .method_type => .never,
+        .object => if (rt.realClassOf(v) == rt.cBinding or weak_map.holdsTable(rt, v)) .never else .frozen,
         .string, .array, .hash, .set, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
     };
 }
