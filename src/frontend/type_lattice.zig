@@ -51,8 +51,14 @@ pub const ReturnRule = struct {
     rest: TypeSet = .top,
     trailing: []const TypeSet = &.{},
     result: TypeSet,
+    /// `self` is one of the results: whatever the receiver is.
+    result_self: bool = false,
     str: StrFact = .top,
     frozen: bool = false,
+
+    fn resultFor(self: ReturnRule, recv: TypeSet) TypeSet {
+        return if (self.result_self) self.result.meet(recv) else self.result;
+    }
 
     fn accepts(self: ReturnRule, argc: usize) bool {
         if (argc < self.min_arity) return false;
@@ -122,7 +128,7 @@ pub const ReturnTable = struct {
     /// overlap the arguments are met, but only when together they cover every
     /// argument's atoms. Otherwise an argument can run a path no annotation names
     /// (a `coerce`, an implicit conversion), and every overload at the arity is met.
-    pub fn get(self: ReturnTable, class: []const u8, name: []const u8, argc: usize, args: []const TypeSet) ?TypeSet {
+    pub fn get(self: ReturnTable, class: []const u8, name: []const u8, recv: TypeSet, argc: usize, args: []const TypeSet) ?TypeSet {
         std.debug.assert(args.len <= argc);
         const typed = args[0..@min(args.len, max_typed_args)];
         var all: ?TypeSet = null;
@@ -131,14 +137,14 @@ pub const ReturnTable = struct {
         for (self.named(name)) |r| {
             if (!std.mem.eql(u8, r.class, class)) continue;
             if (!r.accepts(argc)) continue;
-            all = (all orelse TypeSet.bottom).meet(r.result);
+            all = (all orelse TypeSet.bottom).meet(r.resultFor(recv));
 
             const overlaps = for (typed, 0..) |arg, i| {
                 const p = r.param(argc, i);
                 if (!arg.isBottom() and arg.atoms.intersectWith(p.atoms).count() == 0) break false;
             } else true;
             if (!overlaps) continue;
-            picked = (picked orelse TypeSet.bottom).meet(r.result);
+            picked = (picked orelse TypeSet.bottom).meet(r.resultFor(recv));
             for (typed, 0..) |_, i| covered[i] = covered[i].unionWith(r.param(argc, i).atoms);
         }
         const narrowed = picked orelse return all;
@@ -217,7 +223,12 @@ const annotated_rules = rules: {
 
     for (rbs.signatures) |sig| {
         var result: TypeSet = .bottom;
+        var result_self = false;
         for (sig.returns) |leaf| {
+            if (std.mem.eql(u8, leaf.name, "self")) {
+                result_self = true;
+                continue;
+            }
             result = result.meet(typeSetForRbsName(leaf.name) orelse break);
         } else {
             const required = paramSets(sig.required);
@@ -233,9 +244,12 @@ const annotated_rules = rules: {
                 .rest = if (sig.rest) |rest| paramSet(rest) else .top,
                 .trailing = &trailing,
                 .result = result,
+                .result_self = result_self,
                 .str = strFactForLeaves(sig),
                 .frozen = for (sig.returns) |leaf| {
-                    if (!leaf.frozen and !typeSetForRbsName(leaf.name).?.atoms.subsetOf(always_frozen)) break false;
+                    if (leaf.frozen) continue;
+                    const set = typeSetForRbsName(leaf.name) orelse break false;
+                    if (!set.atoms.subsetOf(always_frozen)) break false;
                 } else true,
             };
             len += 1;
@@ -343,10 +357,11 @@ fn callType(call: anytype, types: []const TypeSet, returns: ReturnTable, bind: B
     const class = bindsTo(call, recv, bind) orelse return .top;
     // The rules are positional-only, and these don't say how many positionals arrive.
     if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) return .top;
+    if (freezesSelf(call, recv, class)) return recv;
     var args: [max_typed_args]TypeSet = undefined;
     const n = @min(call.params.len, max_typed_args);
     for (call.params[0..n], args[0..n]) |p, *a| a.* = types[p.resolve().id];
-    return returns.get(class, call.name, call.params.len, args[0..n]) orelse .top;
+    return returns.get(class, call.name, recv, call.params.len, args[0..n]) orelse .top;
 }
 
 fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Binding) TypeSet {
@@ -818,17 +833,22 @@ fn frozenTransfer(insn: *Insn, facts: []const Frozen, types: []const TypeSet, bi
     }
 }
 
+/// `Kernel#freeze`, which none of the lattice's classes override, though a subclass could.
+fn freezesSelf(call: anytype, recv: TypeSet, class: []const u8) bool {
+    if (call.params.len != 0 or !std.mem.eql(u8, call.name, "freeze")) return false;
+    const exact = call.flags.static != null or recv.exactClassName() != null;
+    return exact and typeSetForClassName(class) != null;
+}
+
 fn callFrozen(call: anytype, types: []const TypeSet, bind: Binding) bool {
     if (call.block != null) return false;
     const recv = recvType(call, types, bind.self);
     const class = bindsTo(call, recv, bind) orelse return false;
     if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) return false;
-    // None of the lattice's classes override `freeze`, but a subclass could.
+    if (freezesSelf(call, recv, class)) return true;
     const exact = call.flags.static != null or recv.exactClassName() != null;
-    if (exact and call.params.len == 0 and typeSetForClassName(class) != null) {
-        if (std.mem.eql(u8, call.name, "freeze")) return true;
-        if (std.mem.eql(u8, class, "String") and (std.mem.eql(u8, call.name, "-@") or std.mem.eql(u8, call.name, "dedup"))) return true;
-    }
+    if (exact and call.params.len == 0 and std.mem.eql(u8, class, "String") and
+        (std.mem.eql(u8, call.name, "-@") or std.mem.eql(u8, call.name, "dedup"))) return true;
     return builtin_return_types.getFrozen(class, call.name, call.params.len);
 }
 
@@ -1346,28 +1366,28 @@ test "the return table is the builtins' RBS annotations" {
     // `Array#length` and `String#length` are `@rbs!` members, because both are
     // defined in Zig and have no `def` to sit above, and promise a `fix`.
     const integer: TypeSet = .initMany(&.{ .fixnum, .bignum });
-    try std.testing.expect(table.get("Integer", "succ", 0, &.{}).?.eql(integer));
-    try std.testing.expect(table.get("Integer", "pred", 0, &.{}).?.eql(integer));
-    try std.testing.expect(table.get("Array", "length", 0, &.{}).?.isOnly(.fixnum));
-    try std.testing.expect(table.get("String", "length", 0, &.{}).?.isOnly(.fixnum));
+    try std.testing.expect(table.get("Integer", "succ", .top, 0, &.{}).?.eql(integer));
+    try std.testing.expect(table.get("Integer", "pred", .top, 0, &.{}).?.eql(integer));
+    try std.testing.expect(table.get("Array", "length", .top, 0, &.{}).?.isOnly(.fixnum));
+    try std.testing.expect(table.get("String", "length", .top, 0, &.{}).?.isOnly(.fixnum));
 
     // `-> bool` is two atoms, so it proves neither `true` nor `false` — and is
     // still enough to decide truthiness, which is the question folds ask.
-    const predicate = table.get("Integer", "zero?", 0, &.{}).?;
+    const predicate = table.get("Integer", "zero?", .top, 0, &.{}).?;
     try std.testing.expect(predicate.eql(.initMany(&.{ .true_, .false_ })));
     try std.testing.expect(!predicate.definitelyTruthy());
 
     // `Integer#+` is overloads at one arity — `(Integer) -> Integer`,
     // `(Float) -> Float`, and Rational and Complex through `coerce` — and the
     // last two are only ever results, so they are plain objects.
-    try std.testing.expect(table.get("Integer", "+", 1, &.{}).?.eql(.initMany(&.{ .fixnum, .bignum, .flonum, .heap_float, .object })));
+    try std.testing.expect(table.get("Integer", "+", .top, 1, &.{}).?.eql(.initMany(&.{ .fixnum, .bignum, .flonum, .heap_float, .object })));
 }
 
 test "a rule answers only at the arity it was annotated at" {
     // `String#length` is `() -> Integer`. A one-argument `length` is a different
     // method, and a table that answered for it would be guessing.
-    try std.testing.expect(builtin_return_types.get("String", "length", 0, &.{}) != null);
-    try std.testing.expect(builtin_return_types.get("String", "length", 1, &.{}) == null);
+    try std.testing.expect(builtin_return_types.get("String", "length", .top, 0, &.{}) != null);
+    try std.testing.expect(builtin_return_types.get("String", "length", .top, 1, &.{}) == null);
 }
 
 test "the table answers with every overload a call could reach" {
@@ -1381,11 +1401,11 @@ test "the table answers with every overload a call could reach" {
         .{ .class = "Array", .name = "pack", .min_arity = 0, .max_arity = null, .result = .initOne(.string) },
     });
 
-    try std.testing.expect(table.get("Array", "*", 1, &.{}).?.eql(.initMany(&.{ .array, .string })));
-    try std.testing.expect(table.get("Array", "*", 0, &.{}) == null);
-    try std.testing.expect(table.get("Array", "pack", 7, &.{}).?.isOnly(.string));
+    try std.testing.expect(table.get("Array", "*", .top, 1, &.{}).?.eql(.initMany(&.{ .array, .string })));
+    try std.testing.expect(table.get("Array", "*", .top, 0, &.{}) == null);
+    try std.testing.expect(table.get("Array", "pack", .top, 7, &.{}).?.isOnly(.string));
     // The class is part of the key, not just the name.
-    try std.testing.expect(table.get("String", "*", 1, &.{}) == null);
+    try std.testing.expect(table.get("String", "*", .top, 1, &.{}) == null);
 }
 
 test "argument types pick the overloads a call can reach" {
@@ -1395,15 +1415,15 @@ test "argument types pick the overloads a call can reach" {
     const float: TypeSet = .initMany(&.{ .flonum, .heap_float });
     const t = builtin_return_types;
 
-    try std.testing.expect(t.get("Integer", "-", 1, &.{fixnum}).?.eql(integer));
+    try std.testing.expect(t.get("Integer", "-", .top, 1, &.{fixnum}).?.eql(integer));
     // A flonum in can still be a boxed Float out: `1 - 1e-320` falls off the band.
-    try std.testing.expect(t.get("Integer", "-", 1, &.{flonum}).?.eql(float));
-    try std.testing.expect(t.get("Integer", "-", 1, &.{TypeSet.initMany(&.{ .fixnum, .flonum })}).?.eql(.initMany(&.{ .fixnum, .bignum, .flonum, .heap_float })));
+    try std.testing.expect(t.get("Integer", "-", .top, 1, &.{flonum}).?.eql(float));
+    try std.testing.expect(t.get("Integer", "-", .top, 1, &.{TypeSet.initMany(&.{ .fixnum, .flonum })}).?.eql(.initMany(&.{ .fixnum, .bignum, .flonum, .heap_float })));
     // Nothing known, or nothing annotated matches: every overload, as `coerce` could
     // send it anywhere.
     const all: TypeSet = .initMany(&.{ .fixnum, .bignum, .flonum, .heap_float, .object });
-    try std.testing.expect(t.get("Integer", "-", 1, &.{.top}).?.eql(all));
-    try std.testing.expect(t.get("Integer", "-", 1, &.{TypeSet.initOne(.string)}).?.eql(all));
+    try std.testing.expect(t.get("Integer", "-", .top, 1, &.{.top}).?.eql(all));
+    try std.testing.expect(t.get("Integer", "-", .top, 1, &.{TypeSet.initOne(.string)}).?.eql(all));
 }
 
 test "overloads narrow only when they cover the argument" {
@@ -1411,9 +1431,9 @@ test "overloads narrow only when they cover the argument" {
         .{ .class = "Array", .name = "*", .min_arity = 1, .max_arity = 1, .required = &.{.initMany(&.{ .fixnum, .bignum })}, .result = .initOne(.array) },
         .{ .class = "Array", .name = "*", .min_arity = 1, .max_arity = 1, .required = &.{.initOne(.string)}, .result = .initOne(.string) },
     });
-    try std.testing.expect(table.get("Array", "*", 1, &.{TypeSet.initOne(.fixnum)}).?.isOnly(.array));
+    try std.testing.expect(table.get("Array", "*", .top, 1, &.{TypeSet.initOne(.fixnum)}).?.isOnly(.array));
     // The String overload overlaps, but an object could convert to either.
-    try std.testing.expect(table.get("Array", "*", 1, &.{TypeSet.initMany(&.{ .string, .object })}).?.eql(.initMany(&.{ .array, .string })));
+    try std.testing.expect(table.get("Array", "*", .top, 1, &.{TypeSet.initMany(&.{ .string, .object })}).?.eql(.initMany(&.{ .array, .string })));
 }
 
 test "an argument binds to the parameter its position reaches" {
@@ -1448,7 +1468,7 @@ test "a class with no atom of its own still has rules" {
     // Rules are keyed by the class a static call binds to, not by what its
     // instances look like, so FrozenCore's helpers are typed like Array's methods.
     try std.testing.expect(typeSetForClassName("RubyVM::FrozenCore") == null);
-    try std.testing.expect(builtin_return_types.get("RubyVM::FrozenCore", "coerce_to_a", 1, &.{}).?.isOnly(.array));
+    try std.testing.expect(builtin_return_types.get("RubyVM::FrozenCore", "coerce_to_a", .top, 1, &.{}).?.isOnly(.array));
 }
 
 test "a type guard narrows by intersection rather than overwriting" {

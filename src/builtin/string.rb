@@ -18,7 +18,7 @@ class String
   #   def downcase: (*untyped) -> String
   #   def capitalize: (*untyped) -> String
   #   def swapcase: (*untyped) -> String
-  #   def dup: () -> String
+  #   def dup: () -> self
   #   def inspect: () -> String
   #   def dump: () -> String
   #   def +@: () -> String

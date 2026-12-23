@@ -9,7 +9,7 @@ class Array
   # @rbs!
   #   def length: () -> fix
   #   def <<: (untyped) -> Array
-  #   def dup: () -> Array
+  #   def dup: () -> self
   #   def include?: (untyped) -> bool
   #   def unshift: (*untyped) -> Array
   #   def to_s: () -> String
