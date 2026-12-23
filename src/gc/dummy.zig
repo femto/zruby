@@ -760,13 +760,26 @@ pub const Gc = struct {
 const testing = std.testing;
 
 /// A `Gc` with stress and barrier checks off, whatever the build flags made the
-/// default. The tests below count what one collection frees, which a collection at
-/// every allocation of the setup would throw off.
+/// default, so boot isn't collected at every allocation.
 fn plainGc() !*Gc {
     var gc = try Gc.init(testing.allocator);
     gc.gc_stress = false;
     gc.gc_verify_barriers = false;
     return gc;
+}
+
+/// Boots with `plainGc`, then collects at every allocation, so a `Value` the test
+/// forgot to hold goes stale at the next allocation instead of only when the heap
+/// happens to fill. Tests that count what a collection frees `unstress` first.
+fn stressedProcess() !*Process {
+    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    proc.runtime().heap.gc.gc_stress = true;
+    return proc;
+}
+
+fn unstress(gc: *Gc) void {
+    gc.gc_stress = false;
+    gc.gc_requested = false;
 }
 
 /// A minimal root source for tests: a fixed set of `Value` slots, exposing the
@@ -785,7 +798,7 @@ const Roots = struct {
 // collection frees is exactly theirs and not the bootstrap's.
 
 test "a collection copies the rooted objects and frees the rest" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const heap = proc.runtime().heap;
     const gc = heap.gc;
@@ -793,6 +806,7 @@ test "a collection copies the rooted objects and frees the rest" {
     const scope = proc.newScope();
     defer scope.release();
     const keep = scope.holdRef(try proc.newString("rooted"));
+    unstress(gc);
     _ = gc.collect(heap, proc.getVm());
     _ = try proc.newString("garbage 1"); // reachable from nothing
     _ = try proc.newString("garbage 2");
@@ -804,7 +818,7 @@ test "a collection copies the rooted objects and frees the rest" {
 }
 
 test "tracing keeps objects reachable only transitively through an array" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -817,7 +831,9 @@ test "tracing keeps objects reachable only transitively through an array" {
     // through the array's buffer (array -> buffer -> inner), and the unreachable one
     // must not.
     const arr = scope.holdRef(try RArray.init(rt, 2, Value.absent));
-    try arr.get().cast(RArray).push(rt, try RString.init(rt, "held only by the array", Value.absent));
+    const str = try RString.init(rt, "held only by the array", Value.absent);
+    try arr.get().cast(RArray).push(rt, str);
+    unstress(gc);
     _ = gc.collect(heap, proc.getVm());
     _ = try RString.init(rt, "unreachable", Value.absent);
 
@@ -828,7 +844,7 @@ test "tracing keeps objects reachable only transitively through an array" {
 }
 
 test "a reference cycle does not wedge the trace" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -842,6 +858,7 @@ test "a reference cycle does not wedge the trace" {
     const b = scope.holdRef(try RArray.init(rt, 1, Value.absent));
     try a.get().cast(RArray).push(rt, b.get());
     try b.get().cast(RArray).push(rt, a.get()); // cycle
+    unstress(gc);
     _ = gc.collect(heap, proc.getVm());
     _ = try RArray.init(rt, 1, Value.absent); // unrooted: a handle and a buffer
 
@@ -853,7 +870,7 @@ test "a reference cycle does not wedge the trace" {
 }
 
 test "tracing a range visits a heap bound and steps over an immediate one" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -880,7 +897,7 @@ test "tracing a range visits a heap bound and steps over an immediate one" {
 }
 
 test "a requested collection is armed, then retired by afterCollect" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -889,6 +906,7 @@ test "a requested collection is armed, then retired by afterCollect" {
     const scope = proc.newScope();
     defer scope.release();
     const keep = scope.holdRef(try RString.init(rt, "survivor", Value.absent));
+    unstress(gc);
     _ = gc.collect(heap, proc.getVm());
     _ = try RString.init(rt, "garbage", Value.absent);
     // Plain settings, so nothing armed a collection on its own.
@@ -915,7 +933,7 @@ test "a requested collection is armed, then retired by afterCollect" {
 }
 
 test "an armed collection runs at the next allocation, before the new cell exists" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const gc = rt.heap.gc;
@@ -923,6 +941,7 @@ test "an armed collection runs at the next allocation, before the new cell exist
     const scope = proc.newScope();
     defer scope.release();
     const keep = scope.holdRef(try RString.init(rt, "survivor", Value.absent));
+    unstress(gc);
     const before = keep.get();
     const copies = gc.relocations;
 
@@ -937,7 +956,7 @@ test "an armed collection runs at the next allocation, before the new cell exist
 }
 
 test "a class with no name in the table lives and dies with its instances" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -970,7 +989,7 @@ test "a class with no name in the table lives and dies with its instances" {
 }
 
 test "a class traces its constant table, so a constant-only value survives" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -986,6 +1005,7 @@ test "a class traces its constant table, so a constant-only value survives" {
     const holder = scope.holdRef(try RClass.init(rt, Value.qnil, Value.absent, Value.absent));
     const secret = try RString.init(rt, "only reachable via the constant", Value.absent);
     try holder.get().cast(RClass).constSet(rt, name, secret);
+    unstress(gc);
     _ = gc.collect(heap, proc.getVm());
     _ = try RString.init(rt, "unrooted garbage", Value.absent);
 
@@ -998,7 +1018,7 @@ test "a class traces its constant table, so a constant-only value survives" {
 }
 
 test "an ISeq's operand pools are traced, so a heap constant in one is not garbage" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1010,18 +1030,18 @@ test "an ISeq's operand pools are traced, so a heap constant in one is not garba
     // Until an ISeq was a cell, `consts` was a plain `[]Value` nothing traced, latent
     // only because every `ldrimm` operand the compiler emitted was a Fixnum. Frozen
     // string literals live in that pool now, so put a heap object in it.
-    const consts = try ArrayBuffer.init(rt, 2);
+    const consts = scope.holdRef(try ArrayBuffer.init(rt, 2));
     const operand = try RString.init(rt, "a heap ldrimm operand", Value.absent);
-    consts.cast(ArrayBuffer).push(rt.heap, operand);
+    consts.get().cast(ArrayBuffer).push(rt.heap, operand);
     const literal = try RString.initFrozen(rt, "a frozen string literal", Value.absent);
-    consts.cast(ArrayBuffer).push(rt.heap, literal);
+    consts.get().cast(ArrayBuffer).push(rt.heap, literal);
 
     var words = [_]u64{0};
     const iseq = scope.holdRef(try RISeq.init(
         rt,
         @fromBackingInt(@intCast(1)),
         &words,
-        consts,
+        consts.get(),
         Value.absent,
         &.{@as(@import("../symbol.zig").SymbolId, @fromBackingInt(@intCast(2)))},
         &.{},
@@ -1031,6 +1051,7 @@ test "an ISeq's operand pools are traced, so a heap constant in one is not garba
         .{},
         Value.absent,
     ));
+    unstress(gc);
     _ = gc.collect(heap, proc.getVm());
     _ = try RString.init(rt, "unrooted garbage", Value.absent);
 
@@ -1051,7 +1072,7 @@ test "an ISeq's operand pools are traced, so a heap constant in one is not garba
 }
 
 test "a child ISeq is reachable only through its parent, and dies with it" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1064,12 +1085,12 @@ test "a child ISeq is reachable only through its parent, and dies with it" {
         defer scope.release();
 
         var child_words = [_]u64{1};
-        const child = try RISeq.init(rt, @fromBackingInt(@intCast(1)), &child_words, Value.absent, Value.absent, &.{}, &.{}, Value.absent, Value.absent, .{}, .{}, Value.absent);
-        const children = try ArrayBuffer.init(rt, 1);
-        children.cast(ArrayBuffer).push(rt.heap, child);
+        const child = scope.holdRef(try RISeq.init(rt, @fromBackingInt(@intCast(1)), &child_words, Value.absent, Value.absent, &.{}, &.{}, Value.absent, Value.absent, .{}, .{}, Value.absent));
+        const children = scope.holdRef(try ArrayBuffer.init(rt, 1));
+        children.get().cast(ArrayBuffer).push(rt.heap, child.get());
 
         var parent_words = [_]u64{2};
-        _ = scope.holdRef(try RISeq.init(rt, @fromBackingInt(@intCast(2)), &parent_words, Value.absent, children, &.{}, &.{}, Value.absent, Value.absent, .{}, .{}, Value.absent));
+        _ = scope.holdRef(try RISeq.init(rt, @fromBackingInt(@intCast(2)), &parent_words, Value.absent, children.get(), &.{}, &.{}, Value.absent, Value.absent, .{}, .{}, Value.absent));
 
         _ = gc.collect(heap, proc.getVm());
         try testing.expectEqual(0, gc.collect(heap, proc.getVm()).freed);
@@ -1081,7 +1102,7 @@ test "a child ISeq is reachable only through its parent, and dies with it" {
 }
 
 test "a second collection with the same roots frees nothing more" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1100,7 +1121,7 @@ test "a second collection with the same roots frees nothing more" {
 }
 
 test "a collection relocates every survivor and rewrites every slot naming one" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1137,7 +1158,7 @@ test "a collection relocates every survivor and rewrites every slot naming one" 
 }
 
 test "a Value held across a collection goes stale, and isLive says so" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1160,7 +1181,7 @@ test "a Value held across a collection goes stale, and isLive says so" {
 }
 
 test "a cell bigger than to-space gets a space of its own and survives collection" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1182,7 +1203,7 @@ test "a cell bigger than to-space gets a space of its own and survives collectio
 }
 
 test "an identity hash observed before a relocation survives it" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1215,7 +1236,7 @@ test "an identity hash observed before a relocation survives it" {
 }
 
 test "an object whose hash was never observed does not grow when it moves" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1243,7 +1264,7 @@ test "an object whose hash was never observed does not grow when it moves" {
 }
 
 test "an object key stays findable in a hash across a collection" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
@@ -1361,7 +1382,7 @@ test "barrier verification stays safe under concurrent Ractor writes" {
 }
 
 test "a module reachable only through an iclass survives a collection, splice and all" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
+    const proc = try stressedProcess();
     defer proc.deinit(testing.allocator);
     const rt = proc.runtime();
     const heap = rt.heap;
