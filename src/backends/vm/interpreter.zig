@@ -1966,7 +1966,7 @@ pub const VM = struct {
     fn blockAutosplats(ar: Arity) bool {
         const wants_many = ar.minPositional() > 0 or ar.optional > 1;
         const ambiguous = ar.required == 1 and ar.optional == 0 and
-            ar.post == 0 and !ar.has_rest and ar.keywords() == 0;
+            ar.post == 0 and !ar.has_rest and !ar.implicit_rest and ar.keywords() == 0;
         if (!wants_many or ambiguous) return false;
         // One positional beside keywords keeps the Array whole.
         return !((ar.keywords() > 0 or ar.kw_rest) and ar.maxPositional() == 1);
@@ -5979,6 +5979,7 @@ fn bindFinal(rt: *Runtime, v: *Views, x: Call, given: usize, target: Value) void
 inline fn isSimpleBlockCall(ar: Arity, lambda: bool, given: usize) bool {
     if (ar.optional != 0 or ar.post != 0 or ar.has_rest or ar.kw_rest or
         ar.keywords() != 0 or ar.packs or ar.forwards) return false;
+    if (!lambda and ar.implicit_rest and given == 1) return false;
     return if (lambda) given == ar.required else given >= ar.required;
 }
 

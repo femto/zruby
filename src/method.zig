@@ -721,8 +721,6 @@ pub const RMethod = struct {
             for (0..group.count) |_| {
                 const name = localName(rt, seq.get(), local_idx);
                 local_idx += 1;
-                // The rest `|a,|` implies is not a parameter anyone declared.
-                if (name == null and group.tag == sym_rest) continue;
                 try pushParam(rt, out.get(), group.tag, name);
             }
         }
@@ -1156,10 +1154,9 @@ pub const RBlock = struct {
         );
     }
 
-    pub fn procArity(rt: *Runtime, self: Value) Error!Value {
+    pub fn procArity(_: *Runtime, self: Value) Error!Value {
         const blk = self.cast(RBlock);
-        var ar = blk.arity();
-        if (ar.has_rest and RMethod.localName(rt, blk.iseq, ar.required + ar.optional) == null) ar.has_rest = false;
+        const ar = blk.arity();
         const n = ar.dispatchArity();
         // Only a rest makes a proc's count a range; optionals just go unfilled.
         if (blk.isLambda() or ar.has_rest or n >= 0) return Value.fromInt(n);

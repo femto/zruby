@@ -190,6 +190,7 @@ pub const Arity = extern struct {
     kw_required: u16 = 0,
     kw_optional: u16 = 0,
     has_rest: bool = false,
+    implicit_rest: bool = false,
     forwards: bool = false,
     lambda: bool = false,
     kw_rest: bool = false,
@@ -226,7 +227,7 @@ pub const Arity = extern struct {
     }
 
     pub fn takesPairApart(self: Arity) bool {
-        return self.minPositional() > 1;
+        return self.minPositional() > 1 or self.implicit_rest;
     }
 
     /// Most positional arguments the callee accepts, or null for a `*rest` method,
@@ -1532,7 +1533,7 @@ pub const Function = struct {
 
     /// Whether `argc` positional arguments bind straight to `a`'s parameters, one each.
     fn takesArgs(a: Arity, argc: usize) bool {
-        return a.required == argc and a.post == 0 and a.optional == 0 and !a.has_rest and !a.forwards and a.keywords() == 0;
+        return a.required == argc and a.post == 0 and a.optional == 0 and !a.has_rest and !a.implicit_rest and !a.forwards and a.keywords() == 0;
     }
 
     /// Whether `callee`'s body can run in its caller's frame. Only the blocks the splice

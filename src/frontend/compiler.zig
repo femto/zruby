@@ -1439,13 +1439,9 @@ pub const Compiler = struct {
         for (positional) |group| {
             if (group.rest) {
                 const rest = params.*.rest orelse continue;
-                const local: Local = switch (c.PM_NODE_TYPE(rest)) {
-                    c.PM_REST_PARAMETER_NODE => blk: {
-                        const rp: *const c.pm_rest_parameter_node_t = @ptrCast(@alignCast(rest));
-                        break :blk if (rp.*.name != 0) .{ .name = cc.stringFromId(rp.*.name), .id = rp.*.name } else .{ .name = "*" };
-                    },
-                    else => .{ .name = implicit_rest },
-                };
+                if (c.PM_NODE_TYPE(rest) != c.PM_REST_PARAMETER_NODE) continue;
+                const rp: *const c.pm_rest_parameter_node_t = @ptrCast(@alignCast(rest));
+                const local: Local = if (rp.*.name != 0) .{ .name = cc.stringFromId(rp.*.name), .id = rp.*.name } else .{ .name = "*" };
                 try out.append(cc.allocator, local);
                 continue;
             }
@@ -1472,9 +1468,6 @@ pub const Compiler = struct {
             }
         }
     }
-
-    /// The rest `|a,|` implies, which `parameters` and `arity` leave out.
-    pub const implicit_rest = "%*";
 
     /// A block's `it`, hidden so `parameters` and `local_variables` leave it out.
     pub const implicit_it: []const u8 = @tagName(@import("../symbol.zig").SymbolId.@"%it");
@@ -3355,16 +3348,19 @@ pub const Compiler = struct {
                 c.PM_KEYWORD_REST_PARAMETER_NODE => @ptrCast(kr),
                 else => return cc.notImplemented(kr, "a `**` parameter of this kind"),
             } else null;
+            const is_implicit_rest = if (params.*.rest) |r| c.PM_NODE_TYPE(r) == c.PM_IMPLICIT_REST_NODE else false;
+            const has_real_rest = params.*.rest != null and !is_implicit_rest;
             // Keywords the dispatch binds past a rest or posts, or sweeps into a `**`
             // Hash, which it does at the call boundary into fixed slots.
             const kw_tail = kwrest != null or
-                (params.*.keywords.size > 0 and (params.*.rest != null or params.*.posts.size > 0));
+                (params.*.keywords.size > 0 and (has_real_rest or params.*.posts.size > 0));
 
             scope.arity = .{
                 .required = @intCast(params.*.requireds.size),
                 .post = @intCast(params.*.posts.size),
                 .optional = @intCast(params.*.optionals.size),
-                .has_rest = params.*.rest != null or forwarding,
+                .has_rest = has_real_rest or forwarding,
+                .implicit_rest = is_implicit_rest,
                 .forwards = forwarding,
                 .lambda = scope.is_lambda,
                 .no_keywords = no_keywords,
@@ -3432,7 +3428,7 @@ pub const Compiler = struct {
             // `def foo(a, b = 1, c)`: without a rest, the posts get slots of their own
             // after the optionals, where dispatch moves them however many optionals
             // the call filled.
-            if (params.*.posts.size > 0 and params.*.rest == null) {
+            if (params.*.posts.size > 0 and !has_real_rest) {
                 const posts = params.*.posts.nodes[0..params.*.posts.size];
                 const first_post = param_base + params.*.requireds.size + params.*.optionals.size;
                 if (first_post + posts.len > lir.max_args) return cc.notImplemented(@ptrCast(params), "post parameters past the argument-register window");
@@ -3463,7 +3459,7 @@ pub const Compiler = struct {
             }
 
             const kw_first = param_base + params.*.requireds.size + params.*.optionals.size +
-                (if (params.*.rest == null) params.*.posts.size else 0);
+                (if (!has_real_rest) params.*.posts.size else 0);
 
             // Keyword parameters (`def foo(a:, b: 1)`), required and optional alike:
             // both sides sort the whole set by name, so a keyword's slot is its index
@@ -3558,7 +3554,7 @@ pub const Compiler = struct {
             // The register-resident rest/forward arguments, emitted first: every
             // `getparam` has to sit in the entry prologue, ahead of `param_layout`,
             // so the allocator keeps those arg registers live.
-            if (params.*.rest != null or forwarding) {
+            if (has_real_rest or forwarding) {
                 if (first > lir.max_args) return cc.notImplemented(@ptrCast(params), "a `*rest` or `...` after more parameters than the argument registers hold");
                 // With keywords behind it the rest is always built at the call
                 // boundary, and the slots past `first` are the keywords'.
@@ -3577,8 +3573,8 @@ pub const Compiler = struct {
                 } else {
                     // `def foo(a, *rest, z)`: gather all args past the leading requireds
                     // into one Array, then peel the trailing posts off its end.
-                    // An anonymous `*`, or the implicit one in `|a,|`, binds a hidden local
-                    // named `*`, which `bar(*)` and a bare `super` read it back from.
+                    // An anonymous `*` binds a hidden local named `*`, which `bar(*)`
+                    // and a bare `super` read it back from.
                     const rest_node = params.*.rest.?;
                     const rest_name: []const u8, const rest_var: Var = switch (c.PM_NODE_TYPE(rest_node)) {
                         c.PM_REST_PARAMETER_NODE => blk: {
@@ -3586,7 +3582,6 @@ pub const Compiler = struct {
                             if (rp.*.name != 0) break :blk .{ cc.stringFromId(rp.*.name), try cc.localVar(scope, rp.*.name) };
                             break :blk .{ "*", try hiddenLocal(scope, "*") };
                         },
-                        c.PM_IMPLICIT_REST_NODE => .{ implicit_rest, try hiddenLocal(scope, implicit_rest) },
                         else => return cc.notImplemented(rest_node, "a rest parameter of this kind"),
                     };
 
