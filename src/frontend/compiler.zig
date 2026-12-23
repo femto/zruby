@@ -1478,14 +1478,6 @@ pub const Compiler = struct {
         return name.len == 2 and name[0] == '_' and name[1] >= '1' and name[1] <= '9';
     }
 
-    /// Binds a positional parameter, unless an earlier one of the same name
-    /// (`|_, _|`) already did.
-    fn bindParam(cc: *Compiler, scope: *Scope, bound: *std.ArrayList(Var), v: Var, value: *Insn) !void {
-        for (bound.items) |b| if (std.meta.eql(b, v)) return;
-        try bound.append(cc.allocator, v);
-        try scope.writeVariable(v, scope.currentBlock(), value);
-    }
-
     fn hiddenLocal(scope: *Scope, name: []const u8) !Var {
         if (scope.localSlotNamed(name)) |found| return scope.local_vars[found];
         const slot = scope.locals.len;
@@ -1637,7 +1629,7 @@ pub const Compiler = struct {
 
         fn read(self: ParamReader, v: Var, name: []const u8) !*Insn {
             if (self.depth == 0) return self.scope.readVariable(v, self.scope.currentBlock());
-            const slot = self.method.localSlotNamed(name) orelse return self.cc.noLocalSlot(name, self.depth);
+            const slot = self.method.slotOf(v) orelse self.method.localSlotNamed(name) orelse return self.cc.noLocalSlot(name, self.depth);
             return self.cc.readSlotAt(self.scope, slot, self.depth);
         }
     };
@@ -3101,7 +3093,7 @@ pub const Compiler = struct {
         var opt_slots: []const *Insn = &.{};
         // `def foo(b: 1)`'s optional keywords, in source order with the slot each one
         // was sorted into: the defaults run left to right as written, the slots do not.
-        const KwOptional = struct { node: *const c.pm_optional_keyword_parameter_node_t, raw: *Insn };
+        const KwOptional = struct { node: *const c.pm_optional_keyword_parameter_node_t, v: Var, raw: *Insn };
         var opt_kws: []const KwOptional = &.{};
         var requireds_list: ?*const c.pm_node_list_t = null;
         var keywords_list: ?*const c.pm_node_list_t = null;
@@ -3310,8 +3302,6 @@ pub const Compiler = struct {
 
         var destructures: std.ArrayList(struct { node: *const c.pm_multi_target_node_t, value: *Insn }) = .empty;
         defer destructures.deinit(cc.allocator);
-        var bound: std.ArrayList(Var) = .empty;
-        defer bound.deinit(cc.allocator);
 
         if (implicit_names.len > 0) {
             scope.arity = .{
@@ -3324,7 +3314,7 @@ pub const Compiler = struct {
                 const value = try scope.pushGetParam(i + param_base);
                 req_names[i] = scope.locals[i];
                 req_vars[i] = scope.local_vars[i];
-                try cc.bindParam(scope, &bound, req_vars[i], value);
+                try scope.writeVariable(req_vars[i], scope.currentBlock(), value);
             }
             scope.required_names = req_names;
             scope.required_vars = req_vars;
@@ -3349,7 +3339,16 @@ pub const Compiler = struct {
                 else => return cc.notImplemented(kr, "a `**` parameter of this kind"),
             } else null;
             const is_implicit_rest = if (params.*.rest) |r| c.PM_NODE_TYPE(r) == c.PM_IMPLICIT_REST_NODE else false;
-            const has_real_rest = params.*.rest != null and !is_implicit_rest;
+            const has_real_rest = if (params.*.rest) |r| c.PM_NODE_TYPE(r) == c.PM_REST_PARAMETER_NODE else false;
+            // Parameter slots in `scope.local_vars`, matching `appendParamLocals` order,
+            // so repeated `_` parameters keep distinct storage for bare `super` while
+            // body references resolve to the first slot.
+            const opt_slot_base = params.*.requireds.size;
+            const rest_slot = opt_slot_base + params.*.optionals.size;
+            const post_slot_base = rest_slot + @intFromBool(has_real_rest);
+            const kw_slot_base = post_slot_base + params.*.posts.size;
+            const kwrest_slot = kw_slot_base + params.*.keywords.size;
+            const blk_slot = kwrest_slot + @intFromBool(kwrest != null);
             // Keywords the dispatch binds past a rest or posts, or sweeps into a `**`
             // Hash, which it does at the call boundary into fixed slots.
             const kw_tail = kwrest != null or
@@ -3379,8 +3378,8 @@ pub const Compiler = struct {
                             c.PM_REQUIRED_PARAMETER_NODE => {
                                 const p: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(param));
                                 req_names[i] = cc.stringFromId(p.*.name);
-                                req_vars[i] = try cc.localVar(scope, p.*.name);
-                                try cc.bindParam(scope, &bound, req_vars[i], value);
+                                req_vars[i] = scope.local_vars[i];
+                                try scope.writeVariable(req_vars[i], scope.currentBlock(), value);
                             },
                             // `do |(a, b), i|`: the slot itself gets a hidden name, so a
                             // bare `super` forwards the argument as it was passed rather
@@ -3388,7 +3387,7 @@ pub const Compiler = struct {
                             // waits until the prologue is done reading argument slots.
                             c.PM_MULTI_TARGET_NODE => {
                                 req_names[i] = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured{d}", .{i});
-                                req_vars[i] = try scope.freshVar();
+                                req_vars[i] = scope.local_vars[i];
                                 try scope.writeVariable(req_vars[i], scope.currentBlock(), value);
                                 try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(param)), .value = value });
                             },
@@ -3411,13 +3410,13 @@ pub const Compiler = struct {
                 const opt_names = try scope.arena.allocator().alloc([]const u8, list.len);
                 const opt_vars = try scope.arena.allocator().alloc(Var, list.len);
                 const slots = try scope.arena.allocator().alloc(*Insn, list.len);
-                for (list, opt_names, opt_vars, slots, first_opt..) |onode, *name, *v, *slot, idx| {
+                for (list, opt_names, opt_vars, slots, first_opt.., 0..) |onode, *name, *v, *slot, idx, i| {
                     if (c.PM_NODE_TYPE(onode) != c.PM_OPTIONAL_PARAMETER_NODE) {
                         return cc.notImplemented(onode, null);
                     }
                     const op: *const c.pm_optional_parameter_node_t = @ptrCast(@alignCast(onode));
                     name.* = cc.stringFromId(op.*.name);
-                    v.* = try cc.localVar(scope, op.*.name);
+                    v.* = scope.local_vars[opt_slot_base + i];
                     slot.* = try scope.pushGetParam(idx);
                 }
                 scope.optional_names = opt_names;
@@ -3435,19 +3434,19 @@ pub const Compiler = struct {
 
                 const post_names = try scope.arena.allocator().alloc([]const u8, posts.len);
                 const post_vars = try scope.arena.allocator().alloc(Var, posts.len);
-                for (posts, post_names, post_vars, first_post..) |pnode, *name, *v, idx| {
+                for (posts, post_names, post_vars, first_post.., 0..) |pnode, *name, *v, idx, pi| {
                     const value = try scope.pushGetParam(idx);
                     switch (c.PM_NODE_TYPE(pnode)) {
                         c.PM_REQUIRED_PARAMETER_NODE => {
                             const pp: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(pnode));
                             name.* = cc.stringFromId(pp.*.name);
-                            v.* = try cc.localVar(scope, pp.*.name);
-                            try cc.bindParam(scope, &bound, v.*, value);
+                            v.* = scope.local_vars[post_slot_base + pi];
+                            try scope.writeVariable(v.*, scope.currentBlock(), value);
                         },
                         // `def foo(a = 1, (b, c))`: taken apart after the prologue.
                         c.PM_MULTI_TARGET_NODE => {
-                            name.* = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{idx - first_post});
-                            v.* = try scope.freshVar();
+                            name.* = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{pi});
+                            v.* = scope.local_vars[post_slot_base + pi];
                             try scope.writeVariable(v.*, scope.currentBlock(), value);
                             try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(pnode)), .value = value });
                         },
@@ -3502,7 +3501,9 @@ pub const Compiler = struct {
                     // is also what lets `keywordParamLessThan` sort them together.
                     const kp: *const c.pm_required_keyword_parameter_node_t = @ptrCast(@alignCast(knode));
                     nm.* = cc.stringFromId(kp.*.name);
-                    v.* = try cc.localVar(scope, kp.*.name);
+                    var src_idx: usize = 0;
+                    while (kws[src_idx] != knode) src_idx += 1;
+                    v.* = scope.local_vars[kw_slot_base + src_idx];
                     raw.* = try scope.pushGetParam(first + i);
                     if (c.PM_NODE_TYPE(knode) == c.PM_REQUIRED_KEYWORD_PARAMETER_NODE) {
                         if (i < 64) mask |= @as(u64, 1) << @intCast(i);
@@ -3517,7 +3518,7 @@ pub const Compiler = struct {
                         if (c.PM_NODE_TYPE(knode) != c.PM_OPTIONAL_KEYWORD_PARAMETER_NODE) continue;
                         var j: usize = 0;
                         while (sorted[j] != knode) j += 1;
-                        buf[n] = .{ .node = @ptrCast(@alignCast(knode)), .raw = raws[j] };
+                        buf[n] = .{ .node = @ptrCast(@alignCast(knode)), .v = kw_vars[j], .raw = raws[j] };
                         n += 1;
                     }
                     opt_kws = buf;
@@ -3533,13 +3534,8 @@ pub const Compiler = struct {
             // `def foo(**kw)`: the Hash the dispatch swept the undeclared keywords into,
             // in the slot after the declared ones.
             if (kwrest) |kr| {
-                if (kr.*.name == 0) {
-                    scope.kwrest_name = "**";
-                    scope.kwrest_var = try hiddenLocal(scope, "**");
-                } else {
-                    scope.kwrest_name = cc.stringFromId(kr.*.name);
-                    scope.kwrest_var = try cc.localVar(scope, kr.*.name);
-                }
+                scope.kwrest_name = if (kr.*.name == 0) "**" else cc.stringFromId(kr.*.name);
+                scope.kwrest_var = scope.local_vars[kwrest_slot];
                 try scope.writeVariable(scope.kwrest_var.?, scope.currentBlock(), try scope.pushGetParam(kw_first + params.*.keywords.size));
                 scope.arity.kw_rest = true;
             }
@@ -3576,14 +3572,14 @@ pub const Compiler = struct {
                     // An anonymous `*` binds a hidden local named `*`, which `bar(*)`
                     // and a bare `super` read it back from.
                     const rest_node = params.*.rest.?;
-                    const rest_name: []const u8, const rest_var: Var = switch (c.PM_NODE_TYPE(rest_node)) {
+                    const rest_name: []const u8 = switch (c.PM_NODE_TYPE(rest_node)) {
                         c.PM_REST_PARAMETER_NODE => blk: {
                             const rp: *const c.pm_rest_parameter_node_t = @ptrCast(@alignCast(rest_node));
-                            if (rp.*.name != 0) break :blk .{ cc.stringFromId(rp.*.name), try cc.localVar(scope, rp.*.name) };
-                            break :blk .{ "*", try hiddenLocal(scope, "*") };
+                            break :blk if (rp.*.name != 0) cc.stringFromId(rp.*.name) else "*";
                         },
                         else => return cc.notImplemented(rest_node, "a rest parameter of this kind"),
                     };
+                    const rest_var = scope.local_vars[rest_slot];
 
                     const gathered = try scope.pushGatherRest(layout, @intCast(first), slots);
 
@@ -3591,31 +3587,26 @@ pub const Compiler = struct {
                         const posts = params.*.posts.nodes[0..params.*.posts.size];
                         const post_names = try scope.arena.allocator().alloc([]const u8, posts.len);
                         const post_vars = try scope.arena.allocator().alloc(Var, posts.len);
-                        const post_values = try scope.arena.allocator().alloc(?*Insn, posts.len);
-                        @memset(post_values, null);
                         var pi = posts.len;
                         while (pi > 0) {
                             pi -= 1;
                             const popped = try scope.pushCall(gathered, "pop", &.{});
+                            post_vars[pi] = scope.local_vars[post_slot_base + pi];
                             switch (c.PM_NODE_TYPE(posts[pi])) {
                                 c.PM_REQUIRED_PARAMETER_NODE => {
                                     const pp: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(posts[pi]));
                                     post_names[pi] = cc.stringFromId(pp.*.name);
-                                    post_vars[pi] = try cc.localVar(scope, pp.*.name);
                                 },
                                 // `|a, *, (b, c)|`: taken apart after the prologue, like a
                                 // destructuring required parameter.
                                 c.PM_MULTI_TARGET_NODE => {
                                     post_names[pi] = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{pi});
-                                    post_vars[pi] = try scope.freshVar();
                                     try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(posts[pi])), .value = popped });
                                 },
                                 else => return cc.notImplemented(posts[pi], null),
                             }
-                            if (c.PM_NODE_TYPE(posts[pi]) == c.PM_REQUIRED_PARAMETER_NODE) post_values[pi] = popped else try scope.writeVariable(post_vars[pi], scope.currentBlock(), popped);
+                            try scope.writeVariable(post_vars[pi], scope.currentBlock(), popped);
                         }
-                        // Bound in declaration order: the first of a repeated `_` keeps its value.
-                        for (post_vars, post_values) |v, value| if (value) |val| try cc.bindParam(scope, &bound, v, val);
                         scope.post_names = post_names;
                         scope.post_vars = post_vars;
                     }
@@ -3634,9 +3625,8 @@ pub const Compiler = struct {
                     _ = try scope.pushInvokeBuiltin(reject, "rb_reject_block", &.{try scope.pushLoadBlockAs(false)});
                     break :blk;
                 }
-                const blk_param: *const c.pm_block_parameter_node_t = @ptrCast(@alignCast(blk_node));
                 scope.arity.has_block = true;
-                const blk_var = if (blk_param.*.name == 0) try hiddenLocal(scope, "&") else try cc.localVar(scope, blk_param.*.name);
+                const blk_var = scope.local_vars[blk_slot];
                 const passed = try scope.pushLoadBlockAs(false);
                 try scope.writeVariable(blk_var, scope.currentBlock(), try scope.pushEscapeBlock(passed));
             }
@@ -3733,8 +3723,7 @@ pub const Compiler = struct {
         // Keyword defaults run in source order, which is not slot order: the slots
         // are sorted by name, but `def foo(b: 1, a: b + 1)` gives `a == 2`.
         for (opt_kws) |ok| {
-            const v = try cc.localVar(scope, ok.node.*.name);
-            try optionals.append(cc.allocator, .{ .v = v, .raw = ok.raw, .passed = try scope.pushParamGiven(ok.raw), .value = ok.node.*.value });
+            try optionals.append(cc.allocator, .{ .v = ok.v, .raw = ok.raw, .passed = try scope.pushParamGiven(ok.raw), .value = ok.node.*.value });
         }
 
         const declared: rbs.Annotations = if (c.PM_NODE_TYPE(ast_node) == c.PM_DEF_NODE) blk: {
