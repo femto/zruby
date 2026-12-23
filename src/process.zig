@@ -33,12 +33,12 @@ pub const Process = struct {
 
     pub const Options = struct {
         preemption: Preemption = .default,
-        stress_boot: bool = true,
+        stress_boot: bool = false,
     };
 
     /// Tests get no preemption unless they ask, so thread interleaving stays
     /// cooperative and repeatable.
-    pub const test_options: Options = .{ .preemption = .none, .stress_boot = false };
+    pub const test_options: Options = .{ .preemption = .none };
 
     pub fn init(mem: std.mem.Allocator) !*Process {
         return initWithOptions(mem, test_options);

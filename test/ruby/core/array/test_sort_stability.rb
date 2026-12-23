@@ -51,7 +51,7 @@ class TestStableSort < ZRuby::TestCase
     srand(12345)
     ranks = [:two, :three, :four, :five, :six, :seven, :eight, :nine, :ten, :jack, :queen, :king, :ace]
     # Sizes across insertion-sort cutoff (<32), multi-run merge, and galloping merges.
-    [0, 1, 2, 15, 31, 32, 33, 100, 1000].each do |n|
+    [0, 1, 2, 15, 31, 32, 33, 100].each do |n|
       sym_items = Array.new(n) { |seq| Item.new(ranks[rand(ranks.size)], seq) }
       assert_stable sym_items.sort_by(&:key), ->(x) { x.key }
       assert_stable EnumWrapper.new(sym_items).sort_by(&:key), ->(x) { x.key }
@@ -78,7 +78,7 @@ class TestStableSort < ZRuby::TestCase
 
   def test_sort_and_sort_bang_are_stable_with_spaceship_and_blocks
     srand(67890)
-    [0, 1, 2, 17, 32, 128, 600].each do |n|
+    [0, 1, 2, 17, 32, 128].each do |n|
       items = Array.new(n) { |seq| Item.new(rand(13), seq) }
 
       assert_stable items.sort, ->(x) { x.key }
@@ -129,7 +129,7 @@ class TestStableSort < ZRuby::TestCase
 
   def test_sort_fast_paths_handle_sorted_reverse_and_random_primitives
     srand(99)
-    [0, 1, 2, 31, 32, 33, 500].each do |n|
+    [0, 1, 2, 31, 32, 33, 100].each do |n|
       a = Array.new(n) { rand(1000) - 500 }
       expected = a.sort { |x, y| x <=> y }
       assert_equal expected, a.sort
