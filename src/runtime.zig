@@ -1055,13 +1055,14 @@ pub const Runtime = struct {
         return obj.isBignum() or obj.isFloat() or (obj.isString() and object.isFstring(obj));
     }
 
-    /// Get or lazily create `obj`'s singleton class (metaclass). CRuby model: a
-    /// class's metaclass has as its super the metaclass of the class's real
-    /// superclass (skipping included module iclasses), created on the way up and
-    /// bottoming out at `Class` (so `Foo.new` still resolves and subclasses inherit
-    /// class methods); any other object's singleton (including modules and
-    /// refinements) has the object's own class as its super.
+    /// Get or lazily create `obj`'s singleton class (metaclass). When `obj` is a
+    /// Class, also ensures the returned singleton class has its own metaclass so
+    /// class methods on `obj`'s metaclass hierarchy resolve on the exposed class.
     pub fn singletonClassOf(self: *Runtime, obj_in: Value) !Value {
+        return self.singletonClassInternal(obj_in, true);
+    }
+
+    fn singletonClassInternal(self: *Runtime, obj_in: Value, ensure_eigenclass: bool) !Value {
         if (!obj_in.isHeapObject()) {
             return switch (obj_in) {
                 .qnil => self.cNilClass,
@@ -1079,8 +1080,12 @@ pub const Runtime = struct {
         // Already has one? Its class is a singleton whose `attached` is itself.
         const cur = self.classOf(obj.get());
         if (cur.isHeapObject() and cur.cast(RClass).attached == obj.get()) {
-            if (obj.get().isFrozen()) cur.freeze(self);
-            return cur;
+            const held = scope.holdRef(cur);
+            if (obj.get().isFrozen()) held.get().freeze(self);
+            if (ensure_eigenclass and obj.get().isClass()) {
+                _ = try self.singletonClassInternal(held.get(), false);
+            }
+            return held.get();
         }
 
         self.lockHierarchy();
@@ -1088,23 +1093,60 @@ pub const Runtime = struct {
 
         const rechecked = self.classOf(obj.get());
         if (rechecked.isHeapObject() and rechecked.cast(RClass).attached == obj.get()) {
-            if (obj.get().isFrozen()) rechecked.freeze(self);
-            return rechecked;
+            const held = scope.holdRef(rechecked);
+            if (obj.get().isFrozen()) held.get().freeze(self);
+            if (ensure_eigenclass and obj.get().isClass()) {
+                _ = try self.singletonClassInternal(held.get(), false);
+            }
+            return held.get();
         }
 
-        var super_meta: Value = rechecked;
         if (obj.get().isClass()) {
+            // Class metaclass: its class is the metaclass of `obj`'s current class
+            // (or itself for `Class` and its meta^n-classes), and its super is the
+            // metaclass of `obj`'s real superclass (bottoming out at `Class`).
+            const orig_class = scope.holdRef(rechecked);
+            const is_class_meta = orig_class.get() == obj.get();
+            const meta = scope.holdRef(try RClass.initSingleton(self, Value.qnil, self.cClass, obj.get()));
+            if (obj.get().isFrozen()) meta.get().freeze(self);
+            obj.get().cast(ObjectHeader).setClass(self.heap, meta.get());
+
+            if (is_class_meta) {
+                meta.get().cast(ObjectHeader).setClass(self.heap, meta.get());
+            } else {
+                const meta_class = try self.singletonClassInternal(orig_class.get(), false);
+                meta.get().cast(ObjectHeader).setClass(self.heap, meta_class);
+            }
+
             const s = RClass.realSuper(obj.get().cast(RClass).getSuper());
-            if (s.isClass()) super_meta = try self.singletonClassOf(s);
+            const super_meta = if (s.isClass())
+                try self.singletonClassInternal(s, false)
+            else
+                self.cClass;
+            const sm = scope.holdRef(super_meta);
+            meta.get().cast(RClass).setSuper(self.heap, sm.get());
+            if (sm.get().isClass()) {
+                meta.get().cast(RClass).start = sm.get().cast(RClass).start;
+                try self.appendWeak(sm.get(), "subclasses", meta.get());
+            }
+
+            if (ensure_eigenclass) {
+                _ = try self.singletonClassInternal(meta.get(), false);
+            }
+            return meta.get();
         }
 
-        const sm = scope.holdRef(super_meta);
-        const meta = scope.holdRef(try RClass.initSingleton(self, sm.get(), self.cClass, obj.get()));
+        // Non-Class object (including Modules): super is `obj`'s current class,
+        // and the singleton's class is the metaclass of `obj`'s real class so the
+        // singleton inherits class methods of `obj`'s class.
+        const orig_class = scope.holdRef(rechecked);
+        const real_orig = self.realClassOf(obj.get());
+        const meta_class = scope.holdRef(if (real_orig.isClass()) try self.singletonClassInternal(real_orig, false) else self.cClass);
+        const meta = scope.holdRef(try RClass.initSingleton(self, orig_class.get(), meta_class.get(), obj.get()));
         if (obj.get().isFrozen()) meta.get().freeze(self);
-        // The allocation above may have moved `obj`; re-read before writing it.
         obj.get().cast(ObjectHeader).setClass(self.heap, meta.get());
-        if (sm.get().isClass()) {
-            try self.appendWeak(sm.get(), "subclasses", meta.get());
+        if (orig_class.get().isClass()) {
+            try self.appendWeak(orig_class.get(), "subclasses", meta.get());
         }
         return meta.get();
     }
@@ -1115,7 +1157,7 @@ pub const Runtime = struct {
     /// classes come from `bootClass`, so `Class` exists for every caller.
     pub fn ensureMetaclass(self: *Runtime, class: Value) !void {
         std.debug.assert(self.cClass.isHeapObject());
-        _ = try self.singletonClassOf(class);
+        _ = try self.singletonClassInternal(class, false);
     }
 
     pub fn defineClassUnder(self: *Runtime, outer: Value, name: []const u8, super: Value) !Value {
