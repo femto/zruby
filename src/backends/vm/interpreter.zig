@@ -13286,10 +13286,8 @@ test "a class with no allocator refuses rather than inheriting one" {
 
     // Undefining has to beat inheriting: everything descends from `BasicObject`, which
     // *does* have an allocator, so a class that merely left the slot empty would hand
-    // `Integer.new` a plain object. `Module` is here too: its `new` builds a real
-    // module cell, but minting a non-module cell that claims `Module` as its class
-    // would make `isModule` disagree with a value's own header.
-    for ([_][]const u8{ "Integer.new", "NilClass.allocate", "Module.allocate" }) |src| {
+    // `Integer.new` a plain object.
+    for ([_][]const u8{ "Integer.new", "NilClass.allocate" }) |src| {
         const name = src[0..std.mem.indexOfScalar(u8, src, '.').?];
         var msg: [64]u8 = undefined;
         const ex = try vm.expectRaises(mem, vm.eTypeError(), src);

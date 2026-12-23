@@ -15,14 +15,6 @@ class Module
   end
 
   # @frozen
-  #: () ?{ (Module) -> untyped } -> Module
-  def self.new &blk
-    mod = Primitive.rb_module_new(self)
-    mod.module_exec(mod, &blk) unless blk.nil?
-    mod
-  end
-
-  # @frozen
   #: (?String, ?String?, ?Integer?) ?{ (untyped) -> untyped } -> untyped
   def module_eval *args, &blk
     if blk.nil?
@@ -223,6 +215,13 @@ class Module
   end
 
   private
+
+  # @frozen
+  #: () ?{ (Module) -> untyped } -> nil
+  def initialize &blk
+    module_exec(self, &blk) unless blk.nil?
+    nil
+  end
 
   # @frozen
   #: (Module) -> self

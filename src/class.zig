@@ -862,9 +862,9 @@ pub const RClass = extern struct {
         return rt.raisef(rt.eTypeError, "'{s}' is not a singleton class", .{klass.cast(RClass).class2name(&buf)});
     }
 
-    /// `Primitive.rb_module_new(klass)`: an anonymous instance of `klass`, `Module`
-    /// or a subclass of it.
-    pub fn primitiveModuleNew(rt: *Runtime, klass: Value) Error!Value {
+    /// What `Module.new` allocates: an anonymous instance of `klass`, `Module` or a
+    /// subclass of it.
+    pub fn anonymousModuleAlloc(rt: *Runtime, klass: Value) Error!Value {
         return initModule(rt, Value.qnil, klass);
     }
 
@@ -2072,6 +2072,9 @@ pub const RClass = extern struct {
 
     pub fn initialize(rt: *Runtime) !void {
         try rt.defineFrozenMethod(rt.cClass, "allocate", classAllocate);
+        // `Module` and its subclasses don't answer to it, but `Class` does.
+        try rt.undefMethod(try rt.singletonClassOf(rt.cModule), try rt.intern("allocate"));
+        try rt.defineSingletonFrozenMethod(rt.cClass, "allocate", classAllocate);
         try rt.defineFrozenMethod(rt.cModule, "const_defined?", modConstDefined);
         try rt.defineFrozenMethod(rt.cModule, "const_set", modConstSet);
         try rt.defineFrozenMethod(rt.cModule, "const_get", modConstGet);

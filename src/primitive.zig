@@ -507,7 +507,6 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_class_subclasses", @import("class.zig").RClass.primitiveClassSubclasses, .initOne(.array)),
     Builtin.of("rb_class_attached_object", @import("class.zig").RClass.primitiveClassAttachedObject, .top),
     Builtin.of("rb_mod_singleton_class_p", @import("class.zig").RClass.primitiveModSingletonClassP, .initMany(&.{ .true_, .false_ })),
-    Builtin.of("rb_module_new", @import("class.zig").RClass.primitiveModuleNew, .initOne(.module)),
     Builtin.of("rb_mod_dup", @import("class.zig").RClass.primitiveModDup, .top),
     Builtin.of("rb_mod_init_copy", @import("class.zig").RClass.primitiveModInitCopy, .top),
     Builtin.of("rb_mod_include_module", @import("class.zig").RClass.primitiveModIncludeModule, .top),

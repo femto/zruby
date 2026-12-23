@@ -778,8 +778,8 @@ pub const Runtime = struct {
         try self.undefAllocFunc(self.cTrueClass);
         try self.undefAllocFunc(self.cFalseClass);
         try self.undefAllocFunc(self.cSymbol);
+        try self.defineAllocFunc(self.cModule, RClass.anonymousModuleAlloc);
         try self.defineAllocFunc(self.cClass, RClass.uninitializedClassAlloc);
-        try self.undefAllocFunc(self.cModule);
 
         // `ARGV`: empty here, because the command line is the caller's to know. An
         // embedder that has one fills it in with `pushArgv`, the way `ruby -e ''`
