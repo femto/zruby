@@ -9,6 +9,24 @@ class Method
   end
 
   # @frozen
+  #: (untyped) -> Proc
+  def >> callable
+    to_proc >> callable
+  end
+
+  # @frozen
+  #: (untyped) -> Proc
+  def << callable
+    to_proc << callable
+  end
+
+  # @frozen
+  #: (?untyped) -> Proc
+  def curry arity = nil
+    to_proc.curry(arity)
+  end
+
+  # @frozen
   #: () -> String
   def to_s
     klass = Primitive.rb_method_klass(self)
@@ -57,6 +75,56 @@ class Proc
     end
     d.freeze if freeze == true || (freeze.nil? && frozen?)
     d
+  end
+
+  # @frozen
+  #: (untyped) -> Proc
+  def >> callable
+    Primitive.send(Proc, :check_callable, callable)
+    Primitive.send(Proc, :compose, self, callable, lambda?)
+  end
+
+  # Only a non-lambda Proc on the right makes the result a non-lambda.
+  # @frozen
+  #: (untyped) -> Proc
+  def << callable
+    Primitive.send(Proc, :check_callable, callable)
+    Primitive.send(Proc, :compose, callable, self, !(::Proc === callable) || callable.lambda?)
+  end
+
+  class << self
+    private
+
+    # @frozen
+    #: (untyped) -> void
+    def check_callable obj
+      raise TypeError, "callable object is expected" unless Primitive.rb_respond_to(obj, :call)
+    end
+
+    # @frozen
+    #: (untyped, untyped, bool) -> Proc
+    def compose first, second, is_lambda
+      if is_lambda
+        lambda { |*args, **kw, &block| second.call(first.call(*args, **kw, &block)) }
+      else
+        proc { |*args, **kw, &block| second.call(first.call(*args, **kw, &block)) }
+      end
+    end
+
+    # What `curry` returns: takes arguments until there are `arity` of them, then calls `callee`.
+    # @frozen
+    #: (Proc, Integer, Array) -> Proc
+    def make_curry callee, arity, passed
+      step = lambda do |args, block|
+        all = passed + args
+        all.length >= arity ? callee.call(*all, &block) : make_curry(callee, arity, all)
+      end
+      if callee.lambda?
+        lambda { |*args, &block| step.call(args, block) }
+      else
+        proc { |*args, &block| step.call(args, block) }
+      end
+    end
   end
 end
 
@@ -135,16 +203,6 @@ class Proc
       end
     end
 
-    make = lambda do |passed|
-      lambda do |*args, &block|
-        all = passed + args
-        if all.length >= arity
-          call(*all, &block)
-        else
-          make.call(all)
-        end
-      end
-    end
-    make.call([])
+    Primitive.send(Proc, :make_curry, self, arity, [])
   end
 end
