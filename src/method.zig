@@ -898,6 +898,32 @@ pub const RCRef = struct {
         return Value.fromHeapPtr(copy);
     }
 
+    /// Shallow copy for a method body: resets visibility to public and clears
+    /// `is_module_func`, keeping `refinements` shared so later `refine` blocks
+    /// in the same module remain visible.
+    pub fn forMethod(rt: *Runtime, src_v: Value) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const src = scope.hold(RCRef, src_v);
+
+        const words = try rt.heap.allocCell(@sizeOf(RCRef));
+        const copy: *RCRef = @ptrCast(words.ptr);
+        const s = src.ptr();
+        copy.* = .{
+            .header = .{ .bits = .{ .layout = .cref }, .class = rt.cCRef },
+            .class_or_self = s.class_or_self,
+            .next = s.next,
+            .refinements = s.refinements,
+            .visibility = .public,
+            .is_module_func = false,
+            .no_singleton = s.no_singleton,
+            .pushed_by_eval = s.pushed_by_eval,
+            .has_refinements = s.has_refinements,
+            .is_refined_proc = s.is_refined_proc,
+        };
+        return Value.fromHeapPtr(copy);
+    }
+
     pub fn outer(self: *const RCRef) ?*RCRef {
         if (!self.next.isHeapObject()) return null;
         return self.next.cast(RCRef);

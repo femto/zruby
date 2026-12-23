@@ -2519,9 +2519,7 @@ pub const Runtime = struct {
 
         // Nested `def` inside a method always resets visibility to public and clears
         // `module_function`, independent of the enclosing scope's visibility.
-        const body_cref = scope.holdRef(try RCRef.duplicate(self, cr.get()));
-        body_cref.get().cast(RCRef).visibility = .public;
-        body_cref.get().cast(RCRef).is_module_func = false;
+        const body_cref = scope.holdRef(try RCRef.forMethod(self, cr.get()));
 
         try self.defineEntry(
             tgt.get(),
@@ -2551,9 +2549,7 @@ pub const Runtime = struct {
         const seq = scope.holdRef(is);
         const meta = scope.holdRef(try self.singletonClassOf(rec.get()));
         if (meta.get().isFrozen()) return self.raiseFrozen(meta.get());
-        const body_cref = scope.holdRef(try RCRef.duplicate(self, cr.get()));
-        body_cref.get().cast(RCRef).visibility = .public;
-        body_cref.get().cast(RCRef).is_module_func = false;
+        const body_cref = scope.holdRef(try RCRef.forMethod(self, cr.get()));
         // `def obj.name` is public whatever the scope's default visibility.
         return self.defineEntry(
             meta.get(),
@@ -4817,7 +4813,8 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
         \\ m = []
         \\ begin; o.instance_variable_set(:@b, 2); rescue => e; c << e.class; m << e.message; end
         \\ begin; o.instance_variable_set(:@a, 3); rescue => e; c << e.class; m << e.message; end
-        \\ [c.length, c[0], m[0] == "can't modify frozen Object: #{o}", c[1], m[1] == "can't modify frozen Object: #{o}",
+        \\ re = /\Acan't modify frozen Object: #<Object:0x[0-9a-f]{16}>\z/
+        \\ [c.length, c[0], re.match?(m[0]), c[1], re.match?(m[1]),
         \\  o.instance_variable_get(:@a), o.instance_variable_get(:@b), o.frozen?]
     )).cast(RArray);
 

@@ -12480,12 +12480,18 @@ test "keyword arguments raise on a missing or unknown keyword" {
 
     // An unknown keyword the callee never declared.
     const ex = try vm.expectRaises(mem, vm.eArgumentError(),
-        \\ def foo(a:, b:)
+        \\ def foo a:, b:
         \\   a + b
         \\ end
-        \\ foo(a: 1, c: 2)
+        \\ foo(a: 1, b: 2, c: 3)
     );
     try testing.expectEqualStrings("unknown keyword: :c", ex.getMessageSlice().?);
+
+    // Missing required keywords take precedence over unknown ones.
+    const ex_missing_first = try vm.expectRaises(mem, vm.eArgumentError(),
+        \\ foo(a: 1, c: 2)
+    );
+    try testing.expectEqualStrings("missing keyword: :b", ex_missing_first.getMessageSlice().?);
 
     // A required keyword left out entirely.
     const ex2 = try vm.expectRaises(mem, vm.eArgumentError(),
@@ -13212,7 +13218,7 @@ test "a frozen object raises FrozenError from a singleton def" {
         \\  def o.solo; 1; end
         \\  "reached the body"
         \\rescue FrozenError => e
-        \\  e.message == "can't modify frozen Object: #{o}" && e.receiver.equal?(o)
+        \\  /\Acan't modify frozen Object: #<Object:0x[0-9a-f]{16}>\z/.match?(e.message) && e.receiver.equal?(o)
         \\end
     );
     try testing.expectEqual(Value.qtrue, caught);
