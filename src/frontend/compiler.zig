@@ -2189,7 +2189,7 @@ pub const Compiler = struct {
         try write_params.appendSlice(self.allocator, params);
         try write_params.append(self.allocator, value);
         _ = (try pushIndexOp(scope, recv, "[]=", write_params.items, flags)) orelse
-            try scope.pushCall(recv, "[]=", write_params.items);
+            try scope.pushCallWithBlock(recv, "[]=", write_params.items, null, flags);
     }
 
     /// `m(*args, &args.pop)`: a trailing splat passes its Array uncopied, so one a
@@ -5208,7 +5208,7 @@ pub const Compiler = struct {
             return self.notImplemented(@ptrCast(node), null);
 
         const recv = try self.compileNode(scope, node.*.receiver);
-        var flags: ir.CallFlags = .{ .self_call = false };
+        var flags: ir.CallFlags = .{ .self_call = c.PM_NODE_TYPE(node.*.receiver) == c.PM_SELF_NODE };
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
         else
@@ -5229,16 +5229,11 @@ pub const Compiler = struct {
     }
 
     fn compileIndexOrWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_index_or_write_node_t) !*Insn {
-        // `base.flags` here holds `pm_call_node_flags`. Of the four that can appear,
-        // only SAFE_NAVIGATION (`a&.[k] ||= v`, which must no-op when `a` is nil)
-        // changes the lowering, and we don't handle it yet. VARIABLE_CALL never
-        // applies to an index, and ATTRIBUTE_WRITE / IGNORE_VISIBILITY don't affect
-        // the `[]` / `[]=` dispatch we emit — so we mask for SAFE_NAVIGATION alone
-        // rather than bailing on any nonzero flag (the field also carries the common
-        // NEWLINE bit and prism internals).
+        // `base.flags` here holds `pm_call_node_flags`. Safe navigation
+        // (`a&.[k] ||= v`) isn't handled yet; `self[k] ||= v` ignores visibility.
         if ((node.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0) return self.notImplemented(@ptrCast(node), null);
 
-        var flags: ir.CallFlags = .{ .self_call = false };
+        var flags: ir.CallFlags = .{ .self_call = c.PM_NODE_TYPE(node.*.receiver) == c.PM_SELF_NODE };
         const recv = try self.compileNode(scope, node.*.receiver);
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
@@ -5284,7 +5279,7 @@ pub const Compiler = struct {
         if ((node.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0 or node.*.block != null)
             return self.notImplemented(@ptrCast(node), null);
 
-        var flags: ir.CallFlags = .{ .self_call = false };
+        var flags: ir.CallFlags = .{ .self_call = c.PM_NODE_TYPE(node.*.receiver) == c.PM_SELF_NODE };
         const recv = try self.compileNode(scope, node.*.receiver);
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
