@@ -196,8 +196,8 @@ const annotated_rules = rules: {
 
     for (rbs.signatures) |sig| {
         var result: TypeSet = .bottom;
-        for (sig.returns) |name| {
-            result = result.meet(typeSetForRbsName(name) orelse break);
+        for (sig.returns) |leaf| {
+            result = result.meet(typeSetForRbsName(leaf.name) orelse break);
         } else {
             const required = paramSets(sig.required);
             const optional = paramSets(sig.optional);
@@ -224,7 +224,7 @@ const annotated_rules = rules: {
 /// anything, which only ever keeps an overload in.
 fn paramSet(leaves: rbs.Leaves) TypeSet {
     var set: TypeSet = .bottom;
-    for (leaves) |name| set = set.meet(typeSetForRbsName(name) orelse return .top);
+    for (leaves) |leaf| set = set.meet(typeSetForRbsName(leaf.name) orelse return .top);
     return set;
 }
 

@@ -341,14 +341,23 @@ const Signature = struct {
     returns: Leaves,
 };
 
-/// A type's union members, as the names RBS spelled.
-const Leaves = []const []const u8;
+/// A type's union members.
+const Leaves = []const Leaf;
+
+/// A class instance type, or any other type as its text.
+const Leaf = struct {
+    name: []const u8,
+    /// Type arguments as text, except a symbol literal, which is its value after a
+    /// colon however it was quoted.
+    args: []const []const u8 = &.{},
+};
 
 /// Walks the parsed document. Names and types are read back as the text RBS
 /// parsed them from, which is the spelling the annotation used.
 const Walk = struct {
     gpa: Allocator,
     source: [:0]const u8,
+    parser: *rbs.rbs_parser_t,
     found: std.ArrayList(Signature) = .empty,
     skipped: std.ArrayList([]const u8) = .empty,
 
@@ -370,9 +379,9 @@ const Walk = struct {
         }
     };
 
-    /// A union's members, flattened to the names RBS spelled. `Integer?` is
-    /// `Integer | nil`, and both arrive here as two leaves.
-    fn returnLeaves(self: *Walk, ty: *rbs.rbs_node_t, out: *std.ArrayList([]const u8)) !void {
+    /// A union's members, flattened. `Integer?` is `Integer | nil`, and both arrive
+    /// here as two leaves.
+    fn returnLeaves(self: *Walk, ty: *rbs.rbs_node_t, out: *std.ArrayList(Leaf)) !void {
         switch (ty.type) {
             rbs.RBS_TYPES_UNION => {
                 var it = nodes(as(rbs.rbs_types_union_t, ty).types);
@@ -380,14 +389,32 @@ const Walk = struct {
             },
             rbs.RBS_TYPES_OPTIONAL => {
                 try self.returnLeaves(as(rbs.rbs_types_optional_t, ty).type, out);
-                try out.append(self.gpa, "nil");
+                try out.append(self.gpa, .{ .name = "nil" });
             },
-            else => try out.append(self.gpa, self.text(ty.location)),
+            rbs.RBS_TYPES_CLASS_INSTANCE => {
+                const inst = as(rbs.rbs_types_class_instance_t, ty);
+                var args: std.ArrayList([]const u8) = .empty;
+                var it = nodes(inst.args);
+                while (it.next()) |a| try args.append(self.gpa, try self.argText(a));
+                try out.append(self.gpa, .{ .name = self.text(inst.name_range), .args = args.items });
+            },
+            else => try out.append(self.gpa, .{ .name = self.text(ty.location) }),
         }
     }
 
+    fn argText(self: *Walk, ty: *rbs.rbs_node_t) ![]const u8 {
+        if (ty.type == rbs.RBS_TYPES_LITERAL) {
+            const lit = as(rbs.rbs_types_literal_t, ty).literal;
+            if (lit.*.type == rbs.RBS_AST_SYMBOL) {
+                const c = rbs.rbs_constant_pool_id_to_constant(&self.parser.constant_pool, as(rbs.rbs_ast_symbol_t, lit).constant_id);
+                return std.mem.concat(self.gpa, u8, &.{ ":", c.*.start[0..c.*.length] });
+            }
+        }
+        return self.text(ty.location);
+    }
+
     fn param(self: *Walk, node: *rbs.rbs_node_t) !Leaves {
-        var out: std.ArrayList([]const u8) = .empty;
+        var out: std.ArrayList(Leaf) = .empty;
         try self.returnLeaves(as(rbs.rbs_types_function_param_t, node).type, &out);
         return out.items;
     }
@@ -452,7 +479,7 @@ const Walk = struct {
                     const min = func.required_positionals.*.length + func.trailing_positionals.*.length;
                     const max: ?usize = if (func.rest_positionals == null) min + func.optional_positionals.*.length else null;
 
-                    var returns: std.ArrayList([]const u8) = .empty;
+                    var returns: std.ArrayList(Leaf) = .empty;
                     try self.returnLeaves(func.return_type, &returns);
                     try self.found.append(self.gpa, .{
                         .class = name,
@@ -486,11 +513,21 @@ fn zigString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
 }
 
-fn leaves(w: *std.Io.Writer, names: Leaves) !void {
+fn leaves(w: *std.Io.Writer, list: Leaves) !void {
     try w.writeAll("&.{");
-    for (names, 0..) |n, i| {
+    for (list, 0..) |leaf, i| {
         if (i != 0) try w.writeAll(", ");
-        try zigString(w, n);
+        try w.writeAll(".{ .name = ");
+        try zigString(w, leaf.name);
+        if (leaf.args.len != 0) {
+            try w.writeAll(", .args = &.{");
+            for (leaf.args, 0..) |a, j| {
+                if (j != 0) try w.writeAll(", ");
+                try zigString(w, a);
+            }
+            try w.writeAll("}");
+        }
+        try w.writeAll(" }");
     }
     try w.writeAll("}");
 }
@@ -510,8 +547,8 @@ fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
         \\//! `tool/gentypes/main.zig` — edit the annotation, not this file.
         \\//!
         \\//! One row per overload of an instance method on an annotated class. Types are
-        \\//! the names RBS spelled, not lattice atoms: `src/frontend/type_lattice.zig`
-        \\//! owns which Ruby classes and which types it can key on, and drops the rest.
+        \\//! RBS's, not lattice atoms: `src/frontend/type_lattice.zig` owns which Ruby
+        \\//! classes and which types it can key on, and drops the rest.
         \\
         \\/// What a call must look like for an overload to apply, and what it returns.
         \\pub const Signature = struct {
@@ -531,7 +568,15 @@ fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
         \\    returns: Leaves,
         \\};
         \\
-        \\pub const Leaves = []const []const u8;
+        \\pub const Leaves = []const Leaf;
+        \\
+        \\/// A class instance type, or any other type as its text.
+        \\pub const Leaf = struct {
+        \\    name: []const u8,
+        \\    /// Type arguments as text, except a symbol literal, which is its value after a
+        \\    /// colon however it was quoted.
+        \\    args: []const []const u8 = &.{},
+        \\};
         \\
         \\pub const signatures = [_]Signature{
         \\
@@ -608,7 +653,7 @@ pub fn main(init: std.process.Init) !void {
         fail("{s}: {s}, token=`{s}`", .{ where orelse "builtin annotations", std.mem.span(err.*.message), token });
     }
 
-    var walk: Walk = .{ .gpa = gpa, .source = source };
+    var walk: Walk = .{ .gpa = gpa, .source = source, .parser = parser };
     try walk.declarations(signature.?.declarations, &.{});
 
     var buf: [64 * 1024]u8 = undefined;
