@@ -522,6 +522,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_gc_disable", @import("heap.zig").primGcDisable, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_gc_count", @import("heap.zig").primGcCount, .initMany(&.{ .fixnum, .bignum })),
     Builtin.of("rb_define_finalizer", @import("heap.zig").primDefineFinalizer, .initOne(.array)),
+    Builtin.of("rb_dlopen_now_error", load.builtinDlopenNowError, .initMany(&.{ .string, .nil })),
     Builtin.of("rb_weakmap_aref", weak_map.primAref, .top).leaf(),
     Builtin.of("rb_weakmap_key_p", weak_map.primKeyP, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_weakmap_aset", weak_map.primAset, .top),
