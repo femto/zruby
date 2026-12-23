@@ -1,2 +1,0 @@
-fails:ObjectSpace::WeakMap#[]= is correct
-fails:ObjectSpace::WeakMap#[]= accepts primitive or frozen keys or values

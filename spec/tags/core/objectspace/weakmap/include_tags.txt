@@ -1,3 +1,0 @@
-fails:ObjectSpace::WeakMap#include? recognizes keys in use
-fails:ObjectSpace::WeakMap#include? matches using identity semantics
-fails:ObjectSpace::WeakMap#include? reports true if the pair exists and the value is nil

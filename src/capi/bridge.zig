@@ -3480,6 +3480,12 @@ pub export fn rb_thread_call_with_gvl(
     return func(data1);
 }
 
+/// Pins the current Ruby thread to its native thread. Ruby threads are green
+/// threads that all run on the VM's native thread, so it is always pinned.
+pub export fn rb_thread_lock_native_thread() callconv(.c) bool {
+    return true;
+}
+
 pub export fn rb_assoc_new(c_car: usize, c_cdr: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     const scope = rt.newScope();
