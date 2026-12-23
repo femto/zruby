@@ -1115,33 +1115,7 @@ fn defineMethodType(
     const m_val = mt_val.cast(IdTable).get(name_sym.toSymbolId()) orelse return Value.qnil;
     const def_ref = scope.holdRef(m_val.cast(method_mod.RMethod).def);
 
-    const head = spec.get().cast(RArray).slice();
-    const lock: @import("frontend/rbs.zig").Lock = @fromBackingInt(@intCast(@as(u2, @intCast(head[0].toInt()))));
-    const ret_atoms_or_nil = head[1];
-    const ret_path = if (head[2].isNil()) Value.absent else head[2];
-    const ret_it = scope.holdRef(if (ret_atoms_or_nil.isNil())
-        Value.absent
-    else
-        try class_mod.RIvarType.init(rt, @intCast(ret_atoms_or_nil.toInt()), class_mod.RIvarType.no_param, ret_path, cr.get()));
-
-    var pnames = scope.holdRef(Value.absent);
-    var ptypes = scope.holdRef(Value.absent);
-    const count = (spec.get().cast(RArray).len() - 3) / 3;
-    if (count > 0) {
-        pnames.set(try RArray.init(rt, count, rt.cArray));
-        ptypes.set(try RArray.init(rt, count, rt.cArray));
-        for (0..count) |i| {
-            const slice = spec.get().cast(RArray).slice()[3..];
-            const pname = slice[i * 3];
-            const patoms: @import("object.zig").TypeSet.Bits = @intCast(slice[i * 3 + 1].toInt());
-            const ppath = if (slice[i * 3 + 2].isNil()) Value.absent else slice[i * 3 + 2];
-            const pit = try class_mod.RIvarType.init(rt, patoms, class_mod.RIvarType.no_param, ppath, cr.get());
-            try ptypes.get().cast(RArray).push(rt, pit);
-            try pnames.get().cast(RArray).push(rt, pname);
-        }
-    }
-
-    const mt = try method_mod.RMethodType.init(rt, cr.get(), lock, ret_it.get(), pnames.get(), ptypes.get());
+    const mt = try method_mod.RMethodType.init(rt, cr.get(), spec.get());
     rt.heap.writeRef(def_ref.get(), &def_ref.get().cast(method_mod.RMethodDef).method_type, mt);
     return Value.qnil;
 }

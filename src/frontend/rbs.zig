@@ -36,6 +36,9 @@ pub const Annotations = struct {
     /// With overloads, one entry per call shape the method accepts.
     shapes: []const ShapeCheck = &.{},
     lock: Lock = .none,
+    /// Each overload's RBS, as written. `@rbs name:` and `@rbs return:` lines are
+    /// rewritten as one.
+    method_types: []const []const u8 = &.{},
     warnings: []const []const u8 = &.{},
     /// The builtins named without `::`, which `def` checks resolve to the builtin.
     builtin_names: []const []const u8 = &.{},
@@ -326,6 +329,9 @@ pub fn read(arena: std.mem.Allocator, comments: []const []const u8, shape: Shape
     // disagree with the method's shape.
     var first_warnings: std.ArrayList([]const u8) = .empty;
     var builtins: std.ArrayList([]const u8) = .empty;
+    var texts: std.ArrayList([]const u8) = .empty;
+    var param_texts: std.array_hash_map.String([]const u8) = .empty;
+    var return_text: ?[]const u8 = null;
 
     for (comments) |text| {
         const body = if (text.len > 0 and text[0] == '#') text[1..] else continue;
@@ -367,6 +373,7 @@ pub fn read(arena: std.mem.Allocator, comments: []const []const u8, shape: Shape
                 // parameter can't be yet, so one reads as untyped there.
                 const untyped_params: Reader = .{ .arena = arena, .src = src, .warnings = &warnings, .builtins = &builtins };
                 try overloads.append(arena, try untyped_params.overload(a.method_type));
+                try texts.append(arena, r.text(a.method_type.*.location));
             },
             c.RBS_AST_RUBY_ANNOTATIONS_PARAM_TYPE_ANNOTATION => {
                 const a = as(c.rbs_ast_ruby_annotations_param_type_annotation_t, node);
@@ -376,10 +383,12 @@ pub fn read(arena: std.mem.Allocator, comments: []const []const u8, shape: Shape
                     continue;
                 }
                 if (try r.check(a.param_type)) |ck| try params.append(arena, .{ .name = name, .check = ck });
+                try param_texts.put(arena, name, r.text(a.param_type.*.location));
             },
             c.RBS_AST_RUBY_ANNOTATIONS_RETURN_TYPE_ANNOTATION => {
                 const a = as(c.rbs_ast_ruby_annotations_return_type_annotation_t, node);
                 ret = try r.check(a.return_type);
+                return_text = r.text(a.return_type.*.location);
             },
             else => {},
         }
@@ -395,7 +404,45 @@ pub fn read(arena: std.mem.Allocator, comments: []const []const u8, shape: Shape
         for (shapes) |sc| all.add(sc.ret);
         ret = all.get();
     } else try warnings.appendSlice(arena, first_warnings.items);
-    return .{ .params = params.items, .ret = ret, .shapes = shapes, .lock = lock, .warnings = warnings.items, .builtin_names = builtins.items };
+    if (method_types == 0 and (param_texts.count() != 0 or return_text != null)) {
+        try texts.append(arena, try methodTypeText(arena, shape, param_texts, return_text));
+    }
+    return .{
+        .params = params.items,
+        .ret = ret,
+        .shapes = shapes,
+        .lock = lock,
+        .method_types = texts.items,
+        .warnings = warnings.items,
+        .builtin_names = builtins.items,
+    };
+}
+
+/// `@rbs name: T` and `@rbs return: T` lines as the one method type they describe.
+fn methodTypeText(arena: std.mem.Allocator, shape: Shape, params: std.array_hash_map.String([]const u8), ret: ?[]const u8) Error![]const u8 {
+    var w: std.Io.Writer.Allocating = .init(arena);
+    const out = &w.writer;
+    if (shape.variadic) {
+        out.writeAll("(?)") catch return error.OutOfMemory;
+    } else {
+        out.writeByte('(') catch return error.OutOfMemory;
+        var first = true;
+        const groups = [_]struct { []const []const u8, []const u8 }{ .{ shape.requireds, "" }, .{ shape.optionals, "?" }, .{ shape.posts, "" } };
+        for (groups) |g| for (g[0]) |name| {
+            out.print("{s}{s}{s}", .{ if (first) "" else ", ", g[1], params.get(name) orelse "untyped" }) catch return error.OutOfMemory;
+            first = false;
+        };
+        for (shape.keywords) |name| {
+            const optional = for (shape.optional_keywords) |o| {
+                if (std.mem.eql(u8, o, name)) break true;
+            } else false;
+            out.print("{s}{s}{s}: {s}", .{ if (first) "" else ", ", if (optional) "?" else "", name, params.get(name) orelse "untyped" }) catch return error.OutOfMemory;
+            first = false;
+        }
+        out.writeByte(')') catch return error.OutOfMemory;
+    }
+    out.print(" -> {s}", .{ret orelse "untyped"}) catch return error.OutOfMemory;
+    return w.written();
 }
 
 pub fn readIvars(arena: std.mem.Allocator, comments: []const IvarComment, type_params: []const []const u8) Error!IvarAnnotations {

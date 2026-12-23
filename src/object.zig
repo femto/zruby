@@ -1933,9 +1933,7 @@ fn forEachReferenceEx(
         .method_type => {
             const mt = v.cast(RMethodType);
             if (mt.cref.isHeapObject()) visit(ctx, &mt.cref);
-            if (mt.ret.isHeapObject()) visit(ctx, &mt.ret);
-            if (mt.param_names.isHeapObject()) visit(ctx, &mt.param_names);
-            if (mt.param_types.isHeapObject()) visit(ctx, &mt.param_types);
+            if (mt.texts.isHeapObject()) visit(ctx, &mt.texts);
         },
         .ractor => {
             const r = v.cast(RRactor);

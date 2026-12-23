@@ -25,6 +25,7 @@
 const std = @import("std");
 const pm = @import("prism_c");
 const rbs = @import("rbs_c");
+const sig = @import("signature");
 
 const Allocator = std.mem.Allocator;
 
@@ -344,35 +345,8 @@ const Document = struct {
     }
 };
 
-/// One overload of one method: what a call site must look like, and what it
-/// returns.
-const Signature = struct {
-    class: []const u8,
-    method: []const u8,
-    min_arity: usize,
-    max_arity: ?usize,
-    required: []const Leaves,
-    optional: []const Leaves,
-    rest: ?Leaves,
-    trailing: []const Leaves,
-    returns: Leaves,
-};
+const Signature = sig.Signature;
 
-/// A type's union members.
-const Leaves = []const Leaf;
-
-/// A class instance type, or any other type as its text.
-const Leaf = struct {
-    name: []const u8,
-    /// Type arguments as text, except a symbol literal, which is its value after a
-    /// colon however it was quoted.
-    args: []const []const u8 = &.{},
-    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
-    frozen: bool = false,
-};
-
-/// Walks the parsed document. Names and types are read back as the text RBS
-/// parsed them from, which is the spelling the annotation used.
 const Walk = struct {
     gpa: Allocator,
     source: [:0]const u8,
@@ -397,61 +371,6 @@ const Walk = struct {
             return n.node;
         }
     };
-
-    /// A union's members, flattened. `Integer?` is `Integer | nil`, and both arrive
-    /// here as two leaves.
-    fn returnLeaves(self: *Walk, ty: *rbs.rbs_node_t, out: *std.ArrayList(Leaf)) !void {
-        switch (ty.type) {
-            rbs.RBS_TYPES_ALIAS => {
-                const alias = as(rbs.rbs_types_alias_t, ty);
-                if (!std.mem.eql(u8, self.text(alias.name_range), "frozen")) return out.append(self.gpa, .{ .name = self.text(ty.location) });
-                if (alias.args.*.length != 1) fail("`{s}`: frozen takes one type", .{self.text(ty.location)});
-                const from = out.items.len;
-                try self.returnLeaves(alias.args.*.head.*.node, out);
-                for (out.items[from..]) |*leaf| leaf.frozen = true;
-            },
-            rbs.RBS_TYPES_UNION => {
-                var it = nodes(as(rbs.rbs_types_union_t, ty).types);
-                while (it.next()) |t| try self.returnLeaves(t, out);
-            },
-            rbs.RBS_TYPES_OPTIONAL => {
-                try self.returnLeaves(as(rbs.rbs_types_optional_t, ty).type, out);
-                try out.append(self.gpa, .{ .name = "nil" });
-            },
-            rbs.RBS_TYPES_CLASS_INSTANCE => {
-                const inst = as(rbs.rbs_types_class_instance_t, ty);
-                var args: std.ArrayList([]const u8) = .empty;
-                var it = nodes(inst.args);
-                while (it.next()) |a| try args.append(self.gpa, try self.argText(a));
-                try out.append(self.gpa, .{ .name = self.text(inst.name_range), .args = args.items });
-            },
-            else => try out.append(self.gpa, .{ .name = self.text(ty.location) }),
-        }
-    }
-
-    fn argText(self: *Walk, ty: *rbs.rbs_node_t) ![]const u8 {
-        if (ty.type == rbs.RBS_TYPES_LITERAL) {
-            const lit = as(rbs.rbs_types_literal_t, ty).literal;
-            if (lit.*.type == rbs.RBS_AST_SYMBOL) {
-                const c = rbs.rbs_constant_pool_id_to_constant(&self.parser.constant_pool, as(rbs.rbs_ast_symbol_t, lit).constant_id);
-                return std.mem.concat(self.gpa, u8, &.{ ":", c.*.start[0..c.*.length] });
-            }
-        }
-        return self.text(ty.location);
-    }
-
-    fn param(self: *Walk, node: *rbs.rbs_node_t) !Leaves {
-        var out: std.ArrayList(Leaf) = .empty;
-        try self.returnLeaves(as(rbs.rbs_types_function_param_t, node).type, &out);
-        return out.items;
-    }
-
-    fn params(self: *Walk, list: *const rbs.rbs_node_list_t) ![]const Leaves {
-        var out: std.ArrayList(Leaves) = .empty;
-        var it = nodes(list);
-        while (it.next()) |n| try out.append(self.gpa, try self.param(n));
-        return out.items;
-    }
 
     /// Every instance-method overload the document declares, plus the ones dropped
     /// and why. A drop is never silent: it lands in the artifact as a comment, so an
@@ -487,6 +406,7 @@ const Walk = struct {
                     continue;
                 }
 
+                const reader: sig.Reader = .{ .gpa = self.gpa, .source = self.source, .parser = self.parser };
                 var os = nodes(def.overloads);
                 while (os.next()) |o| {
                     const overload = as(rbs.rbs_ast_members_method_definition_overload_t, o);
@@ -494,41 +414,18 @@ const Walk = struct {
                     if (method_type.type.*.type != rbs.RBS_TYPES_FUNCTION) {
                         fail("{s}#{s}: an untyped `(?)` parameter list says nothing about arity", .{ name, method });
                     }
-                    const func = as(rbs.rbs_types_function_t, method_type.type);
-
-                    // A call site is matched on how many positionals it passes, which says
-                    // nothing about keywords.
-                    if (func.required_keywords.*.length != 0 or func.optional_keywords.*.length != 0 or func.rest_keywords != null) {
-                        try self.skipped.append(self.gpa, try std.fmt.allocPrint(self.gpa, "{s}#{s}: keyword parameters", .{ name, method }));
-                        continue;
-                    }
-
-                    const min = func.required_positionals.*.length + func.trailing_positionals.*.length;
-                    const max: ?usize = if (func.rest_positionals == null) min + func.optional_positionals.*.length else null;
-
-                    var returns: std.ArrayList(Leaf) = .empty;
-                    try self.returnLeaves(func.return_type, &returns);
-                    try self.found.append(self.gpa, .{
-                        .class = name,
-                        .method = method,
-                        .min_arity = min,
-                        .max_arity = max,
-                        .required = try self.params(func.required_positionals),
-                        .optional = try self.params(func.optional_positionals),
-                        .rest = if (func.rest_positionals) |rest| try self.param(rest) else null,
-                        .trailing = try self.params(func.trailing_positionals),
-                        .returns = returns.items,
-                    });
+                    const found = reader.signature(name, method, method_type) catch |err| switch (err) {
+                        error.BadFrozen => fail("{s}#{s}: frozen takes one type", .{ name, method }),
+                        else => |e| return e,
+                    };
+                    try self.found.append(self.gpa, found);
                 }
             }
         }
     }
 };
 
-/// An RBS node as the struct its `type` says it is.
-fn as(comptime T: type, node: anytype) *T {
-    return @ptrCast(@alignCast(node));
-}
+const as = sig.as;
 
 fn zigString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
@@ -540,33 +437,46 @@ fn zigString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
 }
 
-fn leaves(w: *std.Io.Writer, list: Leaves) !void {
-    try w.writeAll("&.{");
-    for (list, 0..) |leaf, i| {
-        if (i != 0) try w.writeAll(", ");
-        try w.writeAll(".{ .name = ");
-        try zigString(w, leaf.name);
-        if (leaf.frozen) try w.writeAll(", .frozen = true");
-        if (leaf.args.len != 0) {
-            try w.writeAll(", .args = &.{");
-            for (leaf.args, 0..) |a, j| {
-                if (j != 0) try w.writeAll(", ");
-                try zigString(w, a);
+/// `v` as a Zig literal, leaving out fields at their defaults.
+fn literal(w: *std.Io.Writer, v: anytype) !void {
+    const T = @TypeOf(v);
+    if (T == []const u8) return zigString(w, v);
+    switch (@typeInfo(T)) {
+        .bool, .int => try w.print("{}", .{v}),
+        .optional => if (v) |x| try literal(w, x) else try w.writeAll("null"),
+        .pointer => {
+            try w.writeAll("&.{");
+            for (v, 0..) |x, i| {
+                if (i != 0) try w.writeAll(", ");
+                try literal(w, x);
             }
             try w.writeAll("}");
-        }
-        try w.writeAll(" }");
+        },
+        .@"struct" => |info| {
+            try w.writeAll(".{");
+            var first = true;
+            inline for (info.field_names, info.field_types, info.field_attrs) |name, F, attrs| {
+                const value = @field(v, name);
+                const skip = if (attrs.defaultValue(F)) |d| isDefault(value, d) else false;
+                if (!skip) {
+                    try w.writeAll(if (first) " ." else ", .");
+                    first = false;
+                    try w.print("{s} = ", .{name});
+                    try literal(w, value);
+                }
+            }
+            try w.writeAll(if (first) "}" else " }");
+        },
+        else => @compileError("no literal for " ++ @typeName(T)),
     }
-    try w.writeAll("}");
 }
 
-fn leafLists(w: *std.Io.Writer, lists: []const Leaves) !void {
-    try w.writeAll("&.{");
-    for (lists, 0..) |l, i| {
-        if (i != 0) try w.writeAll(", ");
-        try leaves(w, l);
-    }
-    try w.writeAll("}");
+fn isDefault(v: anytype, d: @TypeOf(v)) bool {
+    return switch (@typeInfo(@TypeOf(v))) {
+        .pointer => v.len == 0 and d.len == 0,
+        .optional => v == null and d == null,
+        else => std.meta.eql(v, d),
+    };
 }
 
 fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
@@ -574,61 +484,17 @@ fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
         \\//! The RBS annotations in `src/builtin/*.rb`, parsed. Generated by
         \\//! `tool/gentypes/main.zig` — edit the annotation, not this file.
         \\//!
-        \\//! One row per overload of an instance method on an annotated class. Types are
-        \\//! RBS's, not lattice atoms: `src/frontend/type_lattice.zig` owns which Ruby
-        \\//! classes and which types it can key on, and drops the rest.
+        \\//! One row per overload of an instance method on an annotated class.
         \\
-        \\/// What a call must look like for an overload to apply, and what it returns.
-        \\pub const Signature = struct {
-        \\    /// Fully qualified Ruby class the method is defined on.
-        \\    class: []const u8,
-        \\    method: []const u8,
-        \\    /// Positional parameters the overload requires.
-        \\    min_arity: u8,
-        \\    /// Most positionals it accepts, or null for `*rest`.
-        \\    max_arity: ?u8,
-        \\    /// Each positional parameter's union members, by kind.
-        \\    required: []const Leaves,
-        \\    optional: []const Leaves,
-        \\    rest: ?Leaves,
-        \\    trailing: []const Leaves,
-        \\    /// The return type's union members.
-        \\    returns: Leaves,
-        \\};
-        \\
-        \\pub const Leaves = []const Leaf;
-        \\
-        \\/// A class instance type, or any other type as its text.
-        \\pub const Leaf = struct {
-        \\    name: []const u8,
-        \\    /// Type arguments as text, except a symbol literal, which is its value after a
-        \\    /// colon however it was quoted.
-        \\    args: []const []const u8 = &.{},
-        \\    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
-        \\    frozen: bool = false,
-        \\};
+        \\const Signature = @import("signature").Signature;
         \\
         \\pub const signatures = [_]Signature{
         \\
     );
-    for (walk.found.items) |sig| {
-        try w.writeAll("    .{ .class = ");
-        try zigString(w, sig.class);
-        try w.writeAll(", .method = ");
-        try zigString(w, sig.method);
-        try w.print(", .min_arity = {d}, .max_arity = ", .{sig.min_arity});
-        if (sig.max_arity) |max| try w.print("{d}", .{max}) else try w.writeAll("null");
-        try w.writeAll(", .required = ");
-        try leafLists(w, sig.required);
-        try w.writeAll(", .optional = ");
-        try leafLists(w, sig.optional);
-        try w.writeAll(", .rest = ");
-        if (sig.rest) |rest| try leaves(w, rest) else try w.writeAll("null");
-        try w.writeAll(", .trailing = ");
-        try leafLists(w, sig.trailing);
-        try w.writeAll(", .returns = ");
-        try leaves(w, sig.returns);
-        try w.writeAll(" },\n");
+    for (walk.found.items) |found| {
+        try w.writeAll("    ");
+        try literal(w, found);
+        try w.writeAll(",\n");
     }
     try w.writeAll("};\n");
 

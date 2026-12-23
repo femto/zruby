@@ -10101,9 +10101,9 @@ test "ZRuby::Types.of introspects ivar and method types in debug builds" {
         \\ GC.start
         \\ info = ZRuby::Types.of(Foo)
         \\ info[:ivars] == { :@n => "Integer", :@s => "String | nil", :@b => "M::Bar" } &&
-        \\   info[:methods] == { :go => "@final (n: Integer, s: String) -> M::Bar" } &&
-        \\   ZRuby::Types.of(Foo.instance_method(:go)) == "@final (n: Integer, s: String) -> M::Bar" &&
-        \\   ZRuby::Types.of(Foo.new.method(:go)) == "@final (n: Integer, s: String) -> M::Bar" &&
+        \\   info[:methods] == { :go => "@final (Integer, ?String) -> M::Bar" } &&
+        \\   ZRuby::Types.of(Foo.instance_method(:go)) == "@final (Integer, ?String) -> M::Bar" &&
+        \\   ZRuby::Types.of(Foo.new.method(:go)) == "@final (Integer, ?String) -> M::Bar" &&
         \\   ZRuby::Types.of(Foo.instance_method(:untyped_m)).nil?
     ));
 }
@@ -10139,18 +10139,18 @@ test "ZRuby::Types.of reports each alias's own lock" {
         \\
         \\   alias copy_untyped_fin untyped_fin
         \\ end
-        \\ ZRuby::Types.of(A.instance_method(:fin)) == "@final (n: Integer) -> Integer" &&
-        \\   ZRuby::Types.of(A.instance_method(:copy_fin)) == "(n: Integer) -> Integer" &&
-        \\   ZRuby::Types.of(A.instance_method(:fro_typed)) == "@frozen (n: Integer) -> Integer" &&
-        \\   ZRuby::Types.of(A.instance_method(:fro_untyped)) == "@frozen () -> untyped" &&
+        \\ ZRuby::Types.of(A.instance_method(:fin)) == "@final (Integer) -> Integer" &&
+        \\   ZRuby::Types.of(A.instance_method(:copy_fin)) == "(Integer) -> Integer" &&
+        \\   ZRuby::Types.of(A.instance_method(:fro_typed)) == "@frozen (Integer) -> Integer" &&
+        \\   ZRuby::Types.of(A.instance_method(:fro_untyped)) == "@frozen (?) -> untyped" &&
         \\   ZRuby::Types.of(A.instance_method(:copy_untyped_fin)).nil? &&
         \\   ZRuby::Types.of(A)[:methods] == {
-        \\     fin: "@final (n: Integer) -> Integer",
-        \\     copy_fin: "(n: Integer) -> Integer",
-        \\     typed: "(n: Integer) -> Integer",
-        \\     fro_typed: "@frozen (n: Integer) -> Integer",
-        \\     fro_untyped: "@frozen () -> untyped",
-        \\     untyped_fin: "@final () -> untyped",
+        \\     fin: "@final (Integer) -> Integer",
+        \\     copy_fin: "(Integer) -> Integer",
+        \\     typed: "(Integer) -> Integer",
+        \\     fro_typed: "@frozen (Integer) -> Integer",
+        \\     fro_untyped: "@frozen (?) -> untyped",
+        \\     untyped_fin: "@final (?) -> untyped",
         \\   }
     ));
 }

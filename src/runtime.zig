@@ -3050,28 +3050,29 @@ pub const Runtime = struct {
         return self.raisef(self.eTypeError, "{s} is not a symbol nor a string", .{self.nameOfClassOf(obj.get())});
     }
 
-    fn formatMethodType(rt: *const Runtime, entry_val: Value, buf: []u8) ?[]const u8 {
-        if (!entry_val.isHeapObject()) return null;
+    /// `entry_val`'s signature as `Types.of` shows it, or nil when it has none.
+    fn methodTypeString(rt: *Runtime, entry_val: Value) Error!Value {
+        if (!entry_val.isHeapObject()) return Value.qnil;
         const m = entry_val.cast(RMethod);
         const mt_val = m.def.cast(RMethodDef).method_type;
-        if (mt_val.isHeapObject()) {
-            const mt = mt_val.cast(RMethodType);
-            if (m.lock == .none and !mt.ret.isHeapObject() and !mt.param_names.isHeapObject()) return null;
-            return mt.format(rt, m.lock, buf);
+        if (!mt_val.isHeapObject()) {
+            if (m.lock == .none or m.builtin) return Value.qnil;
+            return rt.newString(switch (m.lock) {
+                .final => "@final (?) -> untyped",
+                .frozen => "@frozen (?) -> untyped",
+                .none => unreachable,
+            });
         }
-        if (m.lock == .none or m.builtin) return null;
-        return switch (m.lock) {
-            .final => "@final () -> untyped",
-            .frozen => "@frozen () -> untyped",
-            .none => unreachable,
-        };
+        var arena: std.heap.ArenaAllocator = .init(rt.mem);
+        defer arena.deinit();
+        var w: std.Io.Writer.Allocating = .init(arena.allocator());
+        mt_val.cast(RMethodType).format(arena.allocator(), m.lock, &w.writer) catch return error.OutOfMemory;
+        return rt.newString(w.written());
     }
 
     fn typesOf(rt: *Runtime, _: Value, target: Value) Error!Value {
         if (target.isHeapObject() and target.header().bits.layout == .bound_method) {
-            var buf: [1024]u8 = undefined;
-            const formatted = formatMethodType(rt, target.cast(RMethodObj).entry, &buf) orelse return Value.qnil;
-            return rt.newString(formatted);
+            return methodTypeString(rt, target.cast(RMethodObj).entry);
         }
 
         if (!target.isClass() and !target.isModule()) return rt.boundTypesOf(target);
@@ -3108,9 +3109,8 @@ pub const Runtime = struct {
         if (method_tbl.isHeapObject()) method_tbl.cast(IdTable).forEachKey(&method_keys, KeyCollector.visit);
         for (method_keys.list.items) |sym| {
             const m_val = tgt.get().resolveIClass().cast(RClass).method_table.cast(IdTable).get(sym).?;
-            var buf: [1024]u8 = undefined;
-            const formatted = formatMethodType(rt, m_val, &buf) orelse continue;
-            const s = try rt.newString(formatted);
+            const s = try methodTypeString(rt, m_val);
+            if (s.isNil()) continue;
             _ = try RHash.hashAset(rt, methods.get(), Value.fromSymbolId(sym), s);
         }
 

@@ -6,7 +6,8 @@ const Heap = @import("heap.zig").Heap;
 const SymbolId = @import("symbol.zig").SymbolId;
 const RISeq = @import("iseq.zig").RISeq;
 const RClass = @import("class.zig").RClass;
-const RIvarType = @import("class.zig").RIvarType;
+const signature = @import("signature");
+const Signature = signature.Signature;
 const RArray = @import("array.zig").RArray;
 const Arity = @import("frontend/function.zig").Arity;
 const Lock = @import("frontend/function.zig").Lock;
@@ -27,62 +28,52 @@ const Error = runtime.Error;
 /// finds it the same way — one walk up `super` reading one method table — and only
 /// the last step differs. A second layout would double that walk's switch for two
 /// unused words per native method.
+/// A method's RBS signatures: a user method's `#:` lines, read when asked for.
 pub const RMethodType = struct {
     header: ObjectHeader,
+    /// Where the types' names resolve.
     cref: Value,
-    ret: Value,
-    param_names: Value,
-    param_types: Value,
-    lock: Lock,
+    /// Each overload's RBS as a frozen String, in an Array.
+    texts: Value,
 
-    pub fn init(rt: *Runtime, cref: Value, lock: Lock, ret: Value, param_names: Value, param_types: Value) !Value {
+    pub fn init(rt: *Runtime, cref: Value, texts: Value) !Value {
         const scope = rt.newScope();
         defer scope.release();
         const cr = scope.holdRef(cref);
-        const r = scope.holdRef(ret);
-        const pnames = scope.holdRef(param_names);
-        const ptypes = scope.holdRef(param_types);
+        const t = scope.holdRef(texts);
 
         const words = try rt.heap.allocCell(@sizeOf(RMethodType));
         const mt: *RMethodType = @ptrCast(words.ptr);
         mt.* = .{
             .header = .{ .bits = .{ .layout = .method_type } },
             .cref = cr.get(),
-            .ret = r.get(),
-            .param_names = pnames.get(),
-            .param_types = ptypes.get(),
-            .lock = lock,
+            .texts = t.get(),
         };
         return Value.fromHeapPtr(mt);
     }
 
-    pub fn format(self: *const RMethodType, rt: *const Runtime, lock: Lock, buf: []u8) []const u8 {
-        var w = std.Io.Writer.fixed(buf);
+    /// Each overload, in the order written. One that doesn't parse is left out, which
+    /// the compiler has already warned about.
+    pub fn signatures(self: *const RMethodType, gpa: std.mem.Allocator, class: []const u8, method: []const u8) ![]const Signature {
+        var out: std.ArrayList(Signature) = .empty;
+        for (self.texts.cast(RArray).slice()) |t| {
+            const text = try gpa.dupeSentinel(u8, t.cast(RString).slice(), 0);
+            if (try signature.parse(gpa, class, method, text)) |sig| try out.append(gpa, sig);
+        }
+        return out.items;
+    }
+
+    /// RBS's `def`, after its colon: the overloads joined with `|`.
+    pub fn format(self: *const RMethodType, gpa: std.mem.Allocator, lock: Lock, w: *std.Io.Writer) !void {
         switch (lock) {
-            .final => w.writeAll("@final ") catch {},
-            .frozen => w.writeAll("@frozen ") catch {},
+            .final => try w.writeAll("@final "),
+            .frozen => try w.writeAll("@frozen "),
             .none => {},
         }
-        w.writeByte('(') catch {};
-        if (self.param_names.isHeapObject()) {
-            const names = self.param_names.cast(RArray).slice();
-            const types = self.param_types.cast(RArray).slice();
-            for (names, types, 0..) |n, t, i| {
-                if (i > 0) w.writeAll(", ") catch {};
-                var tbuf: [256]u8 = undefined;
-                const pname = rt.shared.symbols.nameOf(n.toSymbolId());
-                const tstr = t.cast(RIvarType).format(&tbuf);
-                w.print("{s}: {s}", .{ pname, tstr }) catch {};
-            }
+        for (try self.signatures(gpa, "", ""), 0..) |sig, i| {
+            if (i != 0) try w.writeAll(" | ");
+            try sig.format(w);
         }
-        w.writeAll(") -> ") catch {};
-        if (self.ret.isHeapObject()) {
-            var rbuf: [256]u8 = undefined;
-            w.writeAll(self.ret.cast(RIvarType).format(&rbuf)) catch {};
-        } else {
-            w.writeAll("untyped") catch {};
-        }
-        return w.buffered();
     }
 };
 

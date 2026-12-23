@@ -1,0 +1,249 @@
+//! A method's RBS signature. `tool/gentypes` reads the builtins' into the
+//! `rbs_signatures` table at build time; a user method's `#:` lines are read when
+//! something asks for them.
+//!
+//! Types are RBS's, not lattice atoms: `src/frontend/type_lattice.zig` decides which
+//! ones it can use.
+
+const std = @import("std");
+const c = @import("rbs_c");
+
+const Allocator = std.mem.Allocator;
+
+/// One overload.
+pub const Signature = struct {
+    /// Fully qualified Ruby class or module the method is defined on.
+    class: []const u8,
+    method: []const u8,
+    /// Positional parameters the overload requires.
+    min_arity: u8,
+    /// Most positionals it accepts, or null for `*rest` or `(?)`.
+    max_arity: ?u8,
+    params: Params = .{},
+    block: ?Block = null,
+    returns: Leaves,
+
+    /// As an RBS method type.
+    pub fn format(self: Signature, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try self.params.format(w);
+        if (self.block) |b| {
+            try w.writeAll(if (b.required) " { " else " ?{ ");
+            try b.params.format(w);
+            try w.writeAll(" -> ");
+            try formatLeaves(b.returns, w);
+            try w.writeAll(" }");
+        }
+        try w.writeAll(" -> ");
+        try formatLeaves(self.returns, w);
+    }
+};
+
+fn formatLeaves(leaves: Leaves, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    for (leaves, 0..) |leaf, i| {
+        if (i != 0) try w.writeAll(" | ");
+        if (leaf.frozen) try w.writeAll("frozen[");
+        try w.writeAll(leaf.name);
+        if (leaf.args.len != 0) {
+            try w.writeByte('[');
+            for (leaf.args, 0..) |a, j| {
+                if (j != 0) try w.writeAll(", ");
+                try w.writeAll(a);
+            }
+            try w.writeByte(']');
+        }
+        if (leaf.frozen) try w.writeByte(']');
+    }
+}
+
+pub const Params = struct {
+    /// `(?)`, which says nothing about the parameters.
+    untyped: bool = false,
+    required: []const Leaves = &.{},
+    optional: []const Leaves = &.{},
+    rest: ?Leaves = null,
+    trailing: []const Leaves = &.{},
+    required_keywords: []const Keyword = &.{},
+    optional_keywords: []const Keyword = &.{},
+    rest_keywords: ?Leaves = null,
+
+    fn format(self: Params, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.untyped) return w.writeAll("(?)");
+        try w.writeByte('(');
+        var first = true;
+        const positionals = [_]struct { []const Leaves, []const u8 }{ .{ self.required, "" }, .{ self.optional, "?" }, .{ if (self.rest) |r| &.{r} else &.{}, "*" }, .{ self.trailing, "" } };
+        for (positionals) |group| for (group[0]) |p| {
+            if (!first) try w.writeAll(", ");
+            first = false;
+            try w.writeAll(group[1]);
+            try formatLeaves(p, w);
+        };
+        for ([_]struct { []const Keyword, []const u8 }{ .{ self.required_keywords, "" }, .{ self.optional_keywords, "?" } }) |group| for (group[0]) |k| {
+            if (!first) try w.writeAll(", ");
+            first = false;
+            try w.print("{s}{s}: ", .{ group[1], k.name });
+            try formatLeaves(k.type, w);
+        };
+        if (self.rest_keywords) |r| {
+            if (!first) try w.writeAll(", ");
+            try w.writeAll("**");
+            try formatLeaves(r, w);
+        }
+        try w.writeByte(')');
+    }
+};
+
+pub const Keyword = struct {
+    name: []const u8,
+    type: Leaves,
+};
+
+pub const Block = struct {
+    required: bool,
+    params: Params = .{},
+    returns: Leaves,
+};
+
+/// A type's union members.
+pub const Leaves = []const Leaf;
+
+/// A class instance type, or any other type as its text.
+pub const Leaf = struct {
+    name: []const u8,
+    /// Type arguments as text, except a symbol literal, which is its value after a
+    /// colon however it was quoted.
+    args: []const []const u8 = &.{},
+    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
+    frozen: bool = false,
+};
+
+pub const Error = error{ OutOfMemory, BadFrozen };
+
+/// Reads parsed RBS into signatures. Names and types are the text RBS parsed them
+/// from, which is the spelling the annotation used.
+pub const Reader = struct {
+    gpa: Allocator,
+    source: []const u8,
+    parser: *c.rbs_parser_t,
+
+    pub fn signature(self: Reader, class: []const u8, method: []const u8, method_type: *c.rbs_method_type_t) Error!Signature {
+        const block: ?Block = if (method_type.block) |b| blk: {
+            const params, const returns = try self.function(b.*.type);
+            break :blk .{ .required = b.*.required, .params = params, .returns = returns };
+        } else null;
+        const params, const returns = try self.function(method_type.type);
+        const min = params.required.len + params.trailing.len;
+        const max: ?usize = if (params.untyped or params.rest != null) null else min + params.optional.len;
+        return .{
+            .class = class,
+            .method = method,
+            .min_arity = @intCast(if (params.untyped) 0 else min),
+            .max_arity = if (max) |m| @intCast(m) else null,
+            .params = params,
+            .block = block,
+            .returns = returns,
+        };
+    }
+
+    fn function(self: Reader, ty: *c.rbs_node_t) Error!struct { Params, Leaves } {
+        if (ty.type != c.RBS_TYPES_FUNCTION) {
+            return .{ .{ .untyped = true }, try self.leaves(as(c.rbs_types_untyped_function_t, ty).return_type) };
+        }
+        const func = as(c.rbs_types_function_t, ty);
+        return .{ .{
+            .required = try self.positionals(func.required_positionals),
+            .optional = try self.positionals(func.optional_positionals),
+            .rest = if (func.rest_positionals) |rest| try self.param(rest) else null,
+            .trailing = try self.positionals(func.trailing_positionals),
+            .required_keywords = try self.keywords(func.required_keywords),
+            .optional_keywords = try self.keywords(func.optional_keywords),
+            .rest_keywords = if (func.rest_keywords) |rest| try self.param(rest) else null,
+        }, try self.leaves(func.return_type) };
+    }
+
+    fn text(self: Reader, range: c.rbs_location_range) []const u8 {
+        return self.source[@intCast(range.start_byte)..@intCast(range.end_byte)];
+    }
+
+    pub fn leaves(self: Reader, ty: *c.rbs_node_t) Error!Leaves {
+        var out: std.ArrayList(Leaf) = .empty;
+        try self.addLeaves(ty, &out);
+        return out.items;
+    }
+
+    /// A union's members, flattened. `Integer?` is `Integer | nil`, and both arrive
+    /// here as two leaves.
+    fn addLeaves(self: Reader, ty: *c.rbs_node_t, out: *std.ArrayList(Leaf)) Error!void {
+        switch (ty.type) {
+            c.RBS_TYPES_ALIAS => {
+                const alias = as(c.rbs_types_alias_t, ty);
+                if (!std.mem.eql(u8, self.text(alias.name_range), "frozen")) return out.append(self.gpa, .{ .name = self.text(ty.location) });
+                if (alias.args.*.length != 1) return error.BadFrozen;
+                const from = out.items.len;
+                try self.addLeaves(alias.args.*.head.*.node, out);
+                for (out.items[from..]) |*leaf| leaf.frozen = true;
+            },
+            c.RBS_TYPES_UNION => {
+                var it = as(c.rbs_types_union_t, ty).types.*.head;
+                while (it) |n| : (it = n.*.next) try self.addLeaves(n.*.node, out);
+            },
+            c.RBS_TYPES_OPTIONAL => {
+                try self.addLeaves(as(c.rbs_types_optional_t, ty).type, out);
+                try out.append(self.gpa, .{ .name = "nil" });
+            },
+            c.RBS_TYPES_CLASS_INSTANCE => {
+                const inst = as(c.rbs_types_class_instance_t, ty);
+                var args: std.ArrayList([]const u8) = .empty;
+                var it = inst.args.*.head;
+                while (it) |n| : (it = n.*.next) try args.append(self.gpa, try self.argText(n.*.node));
+                try out.append(self.gpa, .{ .name = self.text(inst.name_range), .args = args.items });
+            },
+            else => try out.append(self.gpa, .{ .name = self.text(ty.location) }),
+        }
+    }
+
+    fn argText(self: Reader, ty: *c.rbs_node_t) Error![]const u8 {
+        if (ty.type == c.RBS_TYPES_LITERAL) {
+            const lit = as(c.rbs_types_literal_t, ty).literal;
+            if (lit.*.type == c.RBS_AST_SYMBOL) {
+                const sym = c.rbs_constant_pool_id_to_constant(&self.parser.constant_pool, as(c.rbs_ast_symbol_t, lit).constant_id);
+                return std.mem.concat(self.gpa, u8, &.{ ":", sym.*.start[0..sym.*.length] });
+            }
+        }
+        return self.text(ty.location);
+    }
+
+    fn param(self: Reader, node: *c.rbs_node_t) Error!Leaves {
+        return self.leaves(as(c.rbs_types_function_param_t, node).type);
+    }
+
+    fn positionals(self: Reader, list: *const c.rbs_node_list_t) Error![]const Leaves {
+        var out: std.ArrayList(Leaves) = .empty;
+        var it = list.head;
+        while (it) |n| : (it = n.*.next) try out.append(self.gpa, try self.param(n.*.node));
+        return out.items;
+    }
+
+    fn keywords(self: Reader, hash: *const c.rbs_hash_t) Error![]const Keyword {
+        var out: std.ArrayList(Keyword) = .empty;
+        var it = hash.head;
+        while (it) |kv| : (it = kv.*.next) {
+            try out.append(self.gpa, .{ .name = self.text(kv.*.key.*.location), .type = try self.param(kv.*.value) });
+        }
+        return out.items;
+    }
+};
+
+/// One `#:` method type, or null when it doesn't parse.
+pub fn parse(gpa: Allocator, class: []const u8, method: []const u8, text: [:0]const u8) Error!?Signature {
+    const parser = c.rbs_parser_new(c.rbs_string_new(text.ptr, text.ptr + text.len), c.RBS_ENCODING_UTF_8_ENTRY, 0, @intCast(text.len)) orelse return null;
+    defer c.rbs_parser_free(parser);
+    var method_type: ?*c.rbs_method_type_t = null;
+    if (!c.rbs_parse_method_type(parser, @ptrCast(&method_type), true, false) or parser.*.@"error" != null) return null;
+    const r: Reader = .{ .gpa = gpa, .source = text, .parser = parser };
+    return try r.signature(try gpa.dupe(u8, class), try gpa.dupe(u8, method), method_type orelse return null);
+}
+
+/// An RBS node as the struct its `type` says it is.
+pub fn as(comptime T: type, node: anytype) *T {
+    return @ptrCast(@alignCast(node));
+}

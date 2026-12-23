@@ -7,6 +7,7 @@ const encoding = @import("../encoding.zig");
 const Layout = object.Layout;
 const Value = @import("../value.zig").Value;
 const rbs = @import("rbs_signatures");
+const signature = @import("signature");
 const primitive = @import("../primitive.zig");
 const DominatorTree = @import("dominators.zig").DominatorTree;
 
@@ -231,9 +232,9 @@ const annotated_rules = rules: {
             }
             result = result.meet(typeSetForRbsName(leaf.name) orelse break);
         } else {
-            const required = paramSets(sig.required);
-            const optional = paramSets(sig.optional);
-            const trailing = paramSets(sig.trailing);
+            const required = paramSets(sig.params.required);
+            const optional = paramSets(sig.params.optional);
+            const trailing = paramSets(sig.params.trailing);
             buf[len] = .{
                 .class = sig.class,
                 .name = sig.method,
@@ -241,7 +242,7 @@ const annotated_rules = rules: {
                 .max_arity = sig.max_arity,
                 .required = &required,
                 .optional = &optional,
-                .rest = if (sig.rest) |rest| paramSet(rest) else .top,
+                .rest = if (sig.params.rest) |rest| paramSet(rest) else .top,
                 .trailing = &trailing,
                 .result = result,
                 .result_self = result_self,
@@ -261,13 +262,13 @@ const annotated_rules = rules: {
 
 /// What a parameter accepts. A name the lattice has no element for accepts
 /// anything, which only ever keeps an overload in.
-fn paramSet(leaves: rbs.Leaves) TypeSet {
+fn paramSet(leaves: signature.Leaves) TypeSet {
     var set: TypeSet = .bottom;
     for (leaves) |leaf| set = set.meet(typeSetForRbsName(leaf.name) orelse return .top);
     return set;
 }
 
-fn strFactForLeaves(comptime sig: rbs.Signature) StrFact {
+fn strFactForLeaves(comptime sig: signature.Signature) StrFact {
     var out: StrFact = .{};
     for (sig.returns) |leaf| {
         if (std.mem.eql(u8, leaf.name, "String")) out = .merge(out, strFactForArgs(sig, leaf.args));
@@ -275,7 +276,7 @@ fn strFactForLeaves(comptime sig: rbs.Signature) StrFact {
     return if (out.isBottom()) .top else out;
 }
 
-fn strFactForArgs(comptime sig: rbs.Signature, comptime args: []const []const u8) StrFact {
+fn strFactForArgs(comptime sig: signature.Signature, comptime args: []const []const u8) StrFact {
     if (args.len == 0) return .top;
     var out: StrFact = .top;
     for (args) |a| {
@@ -296,7 +297,7 @@ fn strFactForArgs(comptime sig: rbs.Signature, comptime args: []const []const u8
     return out;
 }
 
-fn paramSets(comptime params: []const rbs.Leaves) [params.len]TypeSet {
+fn paramSets(comptime params: []const signature.Leaves) [params.len]TypeSet {
     var out: [params.len]TypeSet = undefined;
     for (params, &out) |p, *o| o.* = paramSet(p);
     return out;
