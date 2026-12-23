@@ -91,7 +91,7 @@ pub fn builtinDlopenNowError(rt: *Runtime, path_arg: Value) Error!Value {
     if (builtin.os.tag == .windows) return rt.newString("dlopen is not available on this platform");
     const path_z = try rt.mem.dupeSentinel(u8, path_arg.cast(RString).slice(), 0);
     defer rt.mem.free(path_z);
-    if (std.c.dlopen(path_z, .{ .NOW = true, .LOCAL = true })) |h| {
+    if (std.c.dlopen(path_z, .{ .NOW = true })) |h| {
         _ = std.c.dlclose(h);
         return .qnil;
     }
