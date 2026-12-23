@@ -147,13 +147,13 @@ pub fn builtinTimeFields(rt: *Runtime, sec_arg: Value, utc: Value) Error!Value {
     defer scope.release();
     const zone = scope.holdRef(if (zone_slice) |s| blk: {
         const str = try rt.newString(s);
-        str.freeze();
+        str.freeze(rt);
         break :blk str;
     } else Value.qnil);
     const ary = try RArray.init(rt, fields.len + 1, rt.cArray);
     for (fields) |f| ary.cast(RArray).pushPresized(rt.heap, Value.fromInt(f));
     ary.cast(RArray).pushPresized(rt.heap, zone.get());
-    ary.freeze();
+    ary.freeze(rt);
     return ary;
 }
 

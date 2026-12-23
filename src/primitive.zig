@@ -1073,10 +1073,7 @@ fn defineMethodType(
     recv_or_nil: Value,
     name_sym: Value,
     is_singleton: Value,
-    lock_val: Value,
-    ret_atoms_or_nil: Value,
-    ret_path_or_nil: Value,
-    params_arr_or_nil: Value,
+    spec_val: Value,
 ) Error!Value {
     const method_mod = @import("method.zig");
     const class_mod = @import("class.zig");
@@ -1085,8 +1082,7 @@ fn defineMethodType(
     const scope = rt.newScope();
     defer scope.release();
     const cr = scope.holdRef(rt.currentCref());
-    const ret_path = scope.holdRef(if (ret_path_or_nil.isNil()) Value.absent else ret_path_or_nil);
-    const params_arr = scope.holdRef(params_arr_or_nil);
+    const spec = scope.holdRef(spec_val);
 
     const target_cls = if (is_singleton == Value.qtrue)
         try rt.singletonClassOf(recv_or_nil)
@@ -1099,19 +1095,23 @@ fn defineMethodType(
     const m_val = mt_val.cast(IdTable).get(name_sym.toSymbolId()) orelse return Value.qnil;
     const def_ref = scope.holdRef(m_val.cast(method_mod.RMethod).def);
 
+    const head = spec.get().cast(RArray).slice();
+    const lock: @import("frontend/rbs.zig").Lock = @fromBackingInt(@intCast(@as(u2, @intCast(head[0].toInt()))));
+    const ret_atoms_or_nil = head[1];
+    const ret_path = if (head[2].isNil()) Value.absent else head[2];
     const ret_it = scope.holdRef(if (ret_atoms_or_nil.isNil())
         Value.absent
     else
-        try class_mod.RIvarType.init(rt, @intCast(ret_atoms_or_nil.toInt()), class_mod.RIvarType.no_param, ret_path.get(), cr.get()));
+        try class_mod.RIvarType.init(rt, @intCast(ret_atoms_or_nil.toInt()), class_mod.RIvarType.no_param, ret_path, cr.get()));
 
     var pnames = scope.holdRef(Value.absent);
     var ptypes = scope.holdRef(Value.absent);
-    if (!params_arr.get().isNil()) {
-        const count = params_arr.get().cast(RArray).len() / 3;
+    const count = (spec.get().cast(RArray).len() - 3) / 3;
+    if (count > 0) {
         pnames.set(try RArray.init(rt, count, rt.cArray));
         ptypes.set(try RArray.init(rt, count, rt.cArray));
         for (0..count) |i| {
-            const slice = params_arr.get().cast(RArray).slice();
+            const slice = spec.get().cast(RArray).slice()[3..];
             const pname = slice[i * 3];
             const patoms: @import("object.zig").TypeSet.Bits = @intCast(slice[i * 3 + 1].toInt());
             const ppath = if (slice[i * 3 + 2].isNil()) Value.absent else slice[i * 3 + 2];
@@ -1121,7 +1121,6 @@ fn defineMethodType(
         }
     }
 
-    const lock: @import("frontend/rbs.zig").Lock = @fromBackingInt(@intCast(@as(u2, @intCast(lock_val.toInt()))));
     const mt = try method_mod.RMethodType.init(rt, cr.get(), lock, ret_it.get(), pnames.get(), ptypes.get());
     rt.heap.writeRef(def_ref.get(), &def_ref.get().cast(method_mod.RMethodDef).method_type, mt);
     return Value.qnil;

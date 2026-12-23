@@ -76,6 +76,7 @@ pub const Immediate = union(enum) {
     float: f64,
     encoding: encoding.Index,
     regexp: Re,
+    array: []const ir.ConstElem,
     class: []const u8,
     method: []const u8,
 
@@ -93,6 +94,11 @@ pub const Immediate = union(enum) {
             .regexp => |r| other == .regexp and other.regexp.enc == r.enc and
                 std.meta.eql(other.regexp.options, r.options) and
                 std.mem.eql(u8, other.regexp.bytes, r.bytes),
+            .array => |a| blk: {
+                if (other != .array or other.array.len != a.len) break :blk false;
+                for (a, other.array) |x, y| if (!x.eql(y)) break :blk false;
+                break :blk true;
+            },
             .class => |n| other == .class and std.mem.eql(u8, other.class, n),
             .method => |n| other == .method and std.mem.eql(u8, other.method, n),
         };
@@ -107,6 +113,11 @@ pub const Immediate = union(enum) {
             .float => |d| h.update(std.mem.asBytes(&d)),
             .encoding => |e| h.update(std.mem.asBytes(&e)),
             .regexp => |r| h.update(r.bytes),
+            .array => |a| {
+                const len: u64 = a.len;
+                h.update(std.mem.asBytes(&len));
+                for (a) |el| el.hash(&h);
+            },
             .class, .method => |n| h.update(n),
         }
         return h.final();
@@ -1029,6 +1040,10 @@ const LirAssembler = struct {
             .loadregexp => |x| try self.append(mem, insn, .{ .ldrimm = .{
                 .dst = site.write(insn),
                 .val = .{ .regexp = .{ .bytes = x.val, .enc = x.enc, .options = x.options } },
+            } }),
+            .loadarray => |x| try self.append(mem, insn, .{ .ldrimm = .{
+                .dst = site.write(insn),
+                .val = .{ .array = x.elems },
             } }),
             .toregexp => |x| try self.append(mem, insn, .{ .toregexp = .{
                 .dst = site.write(insn),
@@ -2707,6 +2722,14 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
                     if (r.options.ignorecase) "i" else "",
                     if (r.options.extended) "x" else "",
                 }),
+                .array => |a| {
+                    try w.print("[", .{});
+                    for (a, 0..) |el, idx| {
+                        if (idx > 0) try w.print(", ", .{});
+                        try el.write(w);
+                    }
+                    try w.print("]", .{});
+                },
                 .class, .method => |n| try w.print("{s}", .{n}),
             }
         },

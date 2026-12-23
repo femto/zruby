@@ -9,6 +9,7 @@ const primitive = @import("../primitive.zig");
 const source = @import("../source.zig");
 const Layout = @import("../object.zig").Layout;
 const TypeSet = @import("../object.zig").TypeSet;
+const Value = @import("../value.zig").Value;
 const type_lattice = @import("type_lattice.zig");
 const Lock = @import("rbs.zig").Lock;
 pub const Effect = effect.Effect;
@@ -53,6 +54,53 @@ pub const DefinedKind = enum(u8) {
     gvar,
     cvar,
     zsuper,
+};
+
+pub const ConstElem = union(enum) {
+    imm: Value,
+    sym: []const u8,
+    str: Str,
+
+    pub const Str = struct { bytes: []const u8, enc: encoding.Enc };
+
+    pub fn eql(self: ConstElem, other: ConstElem) bool {
+        return switch (self) {
+            .imm => |v| other == .imm and other.imm == v,
+            .sym => |n| other == .sym and std.mem.eql(u8, other.sym, n),
+            .str => |s| other == .str and other.str.enc == s.enc and std.mem.eql(u8, other.str.bytes, s.bytes),
+        };
+    }
+
+    pub fn hash(self: ConstElem, h: *std.hash.Wyhash) void {
+        const tag: u8 = @backingInt(std.meta.activeTag(self));
+        h.update(&.{tag});
+        switch (self) {
+            .imm => |v| h.update(std.mem.asBytes(&v)),
+            .sym => |n| h.update(n),
+            .str => |s| {
+                const enc: u8 = @backingInt(s.enc);
+                h.update(&.{enc});
+                h.update(s.bytes);
+            },
+        }
+    }
+
+    pub fn write(self: ConstElem, w: *std.Io.Writer) !void {
+        switch (self) {
+            .imm => |v| {
+                if (v.isFixnum()) {
+                    try w.print("{d}", .{v.toInt()});
+                } else switch (v) {
+                    .qnil => try w.print("nil", .{}),
+                    .qtrue => try w.print("true", .{}),
+                    .qfalse => try w.print("false", .{}),
+                    else => try w.print("0x{x}", .{v.raw()}),
+                }
+            },
+            .sym => |n| try w.print(":{s}", .{n}),
+            .str => |s| try w.print("\"{s}\"", .{s.bytes}),
+        }
+    }
 };
 
 pub const InstructionName = enum {
@@ -116,6 +164,7 @@ pub const InstructionName = enum {
     loadbig,
     loadencoding,
     loadregexp,
+    loadarray,
     toregexp,
     dup,
     anytostring,
@@ -552,6 +601,11 @@ pub const Instruction = union(InstructionName) {
         options: regexp.Options,
     },
 
+    /// A frozen constant Array materialized once in the ISeq's constant pool.
+    loadarray: struct {
+        elems: []const ConstElem,
+    },
+
     /// `/#{x}/` — build a `Regexp` from a String computed at run time. Unlike
     /// `loadregexp` this compiles the pattern on every evaluation, and can raise
     /// `RegexpError` when the interpolated text is not a valid pattern.
@@ -795,6 +849,7 @@ pub const Instruction = union(InstructionName) {
             .dup => "dup",
             .loadencoding => "encconst",
             .loadregexp => "reconst",
+            .loadarray => "aconst",
             .toregexp => "toregexp",
             .anytostring => "anytostring",
             .concatstring => "concatstring",
@@ -867,6 +922,7 @@ pub const Instruction = union(InstructionName) {
             .loadbig,
             .loadencoding,
             .loadregexp,
+            .loadarray,
             => .Empty,
 
             .add, .sub, .mul => Effect.writeOnly(.Allocator),

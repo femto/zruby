@@ -939,7 +939,7 @@ pub const RFloat = extern struct {
             .value = d,
         };
         const v = Value.fromHeapPtr(obj);
-        v.freeze();
+        v.freeze(rt);
         return v;
     }
 };

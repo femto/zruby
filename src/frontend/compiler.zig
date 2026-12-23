@@ -1189,7 +1189,7 @@ pub const Compiler = struct {
         // `-(required+1)` range encoding.
         if (positionals >= std.math.maxInt(i8)) return cc.notImplemented(@ptrCast(node), "more positional parameters than the arity encoding holds");
 
-        if (!cc.is_builtin) try checkBuiltinTypeNames(scope, m_builtin_names);
+        if (!cc.is_builtin) try cc.checkBuiltinTypeNames(scope, m_builtin_names);
 
         if (recv_op) |recv| {
             const cref = try scope.pushLoadCref();
@@ -1211,30 +1211,24 @@ pub const Compiler = struct {
             const target_insn = recv_op orelse try scope.pushLoadNil();
             const sym = try scope.pushLoadSymbol(method_name);
             const is_sing = if (recv_op != null) try scope.pushLoadTrue() else try scope.pushLoadFalse();
-            const lock_insn = try scope.pushLoadi(@backingInt(m_lock));
-            const ret_atoms = if (m_ret) |r| try scope.pushLoadi(@intCast(r.atoms.toBits())) else try scope.pushLoadNil();
-            const ret_path = if (m_ret) |r|
-                (if (r.class) |p| try scope.pushLoadString(p, .utf_8) else try scope.pushLoadNil())
+            // `[lock, ret_atoms, ret_path, (pname, patoms, ppath)...]`, frozen in the
+            // constant pool so `def` allocates nothing to describe its own signature.
+            const spec_elems = try cc.allocator.alloc(ir.ConstElem, 3 + m_params.len * 3);
+            defer cc.allocator.free(spec_elems);
+            spec_elems[0] = .{ .imm = Value.fromInt(@backingInt(m_lock)) };
+            spec_elems[1] = .{ .imm = if (m_ret) |r| Value.fromInt(@intCast(r.atoms.toBits())) else Value.qnil };
+            spec_elems[2] = if (m_ret) |r|
+                (if (r.class) |p| .{ .str = .{ .bytes = p, .enc = .utf_8 } } else .{ .imm = Value.qnil })
             else
-                try scope.pushLoadNil();
-            const params_arr = if (m_params.len == 0)
-                try scope.pushLoadNil()
-            else blk: {
-                var items: std.ArrayList(*Insn) = .empty;
-                defer items.deinit(cc.allocator);
-                for (m_params) |p| {
-                    try items.append(cc.allocator, try scope.pushLoadSymbol(p.name));
-                    try items.append(cc.allocator, try scope.pushLoadi(@intCast(p.check.atoms.toBits())));
-                    try items.append(cc.allocator, if (p.check.class) |cp| try scope.pushLoadString(cp, .utf_8) else try scope.pushLoadNil());
-                }
-                const arr = try scope.pushNewArray(try scope.pushLoadi(items.items.len));
-                for (items.items, 0..) |item, i| {
-                    try scope.pushAset(arr, try scope.pushLoadi(i), item);
-                }
-                break :blk arr;
-            };
+                .{ .imm = Value.qnil };
+            for (m_params, 0..) |p, i| {
+                spec_elems[3 + i * 3] = .{ .sym = p.name };
+                spec_elems[3 + i * 3 + 1] = .{ .imm = Value.fromInt(@intCast(p.check.atoms.toBits())) };
+                spec_elems[3 + i * 3 + 2] = if (p.check.class) |cp| .{ .str = .{ .bytes = cp, .enc = .utf_8 } } else .{ .imm = Value.qnil };
+            }
+            const spec = try scope.pushLoadArray(spec_elems);
             const idx = comptime primitive.indexOf(&primitive.table, "rb_define_method_type").?;
-            _ = try scope.pushInvokeBuiltin(idx, "rb_define_method_type", &.{ target_insn, sym, is_sing, lock_insn, ret_atoms, ret_path, params_arr });
+            _ = try scope.pushInvokeBuiltin(idx, "rb_define_method_type", &.{ target_insn, sym, is_sing, spec });
         }
 
         return try scope.pushLoadSymbol(method_name);
@@ -2148,10 +2142,12 @@ pub const Compiler = struct {
 
     /// An annotation's bare `Integer` is compiled as the builtin. Where the cref finds
     /// another `Integer`, that's fatal at runtime.
-    fn checkBuiltinTypeNames(scope: *Scope, names: []const []const u8) !void {
+    fn checkBuiltinTypeNames(cc: *Compiler, scope: *Scope, names: []const []const u8) !void {
         if (names.len == 0) return;
-        const arr = try scope.pushNewArray(try scope.pushLoadi(names.len));
-        for (names, 0..) |n, i| try scope.pushAset(arr, try scope.pushLoadi(i), try scope.pushLoadSymbol(n));
+        const elems = try cc.allocator.alloc(ir.ConstElem, names.len);
+        defer cc.allocator.free(elems);
+        for (names, elems) |n, *slot| slot.* = .{ .sym = n };
+        const arr = try scope.pushLoadArray(elems);
         const idx = comptime primitive.indexOf(&primitive.table, "rb_check_builtin_type_names").?;
         _ = try scope.pushInvokeBuiltin(idx, "rb_check_builtin_type_names", &.{arr});
     }
@@ -3790,10 +3786,10 @@ pub const Compiler = struct {
         }
 
         if (c.PM_NODE_TYPE(ast_node) == c.PM_CLASS_NODE and cc.enclosing_type_params.len > 0) {
-            const names = try scope.pushNewArray(try scope.pushLoadi(cc.enclosing_type_params.len));
-            for (cc.enclosing_type_params, 0..) |name, i| {
-                try scope.pushAset(names, try scope.pushLoadi(i), try scope.pushLoadSymbol(name));
-            }
+            const name_elems = try cc.allocator.alloc(ir.ConstElem, cc.enclosing_type_params.len);
+            defer cc.allocator.free(name_elems);
+            for (cc.enclosing_type_params, name_elems) |name, *slot| slot.* = .{ .sym = name };
+            const names = try scope.pushLoadArray(name_elems);
             const params = try scope.pushNewArray(try scope.pushLoadi(2));
             try scope.pushAset(params, try scope.pushLoadi(0), names);
             try scope.pushAset(params, try scope.pushLoadi(1), try cc.typeParamConstraints(scope));
@@ -3850,7 +3846,7 @@ pub const Compiler = struct {
                     if (std.mem.eql(u8, seen, n)) break;
                 } else try names.append(cc.allocator, n);
             };
-            try checkBuiltinTypeNames(scope, names.items);
+            try cc.checkBuiltinTypeNames(scope, names.items);
         }
 
         if (!scope.currentBlock().isTerminated()) _ = try scope.pushLeave(try cc.checkReturn(scope, scope, last_op));

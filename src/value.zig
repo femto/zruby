@@ -608,8 +608,11 @@ pub const Value = enum(u64) {
     }
 
     /// Sets the bit only; `object.freeze` also reserves `object_id`'s field.
-    pub fn freeze(v: Value) void {
+    /// Sets the frozen bit without allocating; caller must ensure `v` already has
+    /// room for `object_id` (a fresh object, or via `object.freeze`).
+    pub fn freeze(v: Value, rt: *const Runtime) void {
         if (!v.isHeapObject()) return;
+        std.debug.assert(object.hasObjectIdRoom(rt, v));
         if (v.isString()) _ = v.coderange();
         var cur = v;
         while (true) {

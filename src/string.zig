@@ -1904,7 +1904,7 @@ pub const RString = extern struct {
         const dst: [*]u8 = @ptrFromInt(@intFromPtr(obj) + @sizeOf(RString));
         @memcpy(dst[0..bytes.len], bytes);
         const v = Value.fromHeapPtr(obj);
-        if (frozen) v.freeze();
+        if (frozen) v.freeze(rt);
         return v;
     }
 
@@ -1960,7 +1960,7 @@ pub const RString = extern struct {
         // Same bytes, same encoding, so the source's answer still holds.
         obj.header.bits.payload.string.coderange = cr;
         const v = Value.fromHeapPtr(obj);
-        if (frozen) v.freeze();
+        if (frozen) v.freeze(rt);
         return v;
     }
 
