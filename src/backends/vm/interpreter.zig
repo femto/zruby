@@ -1429,15 +1429,12 @@ pub const VM = struct {
             }
 
             var matched: u64 = 0;
+            var has_unknown = false;
             var slot_of: [64]u16 = undefined;
             for (caller_kw, 0..) |name, k| {
                 const j = declaredKeyword(callee_kw, name) orelse {
-                    var unknown: std.ArrayList(SymbolId) = .empty;
-                    defer unknown.deinit(vm.rt.mem);
-                    for (caller_kw) |n| {
-                        if (declaredKeyword(callee_kw, n) == null) try unknown.append(vm.rt.mem, n);
-                    }
-                    return vm.rt.raiseUnknownKeywords(unknown.items);
+                    has_unknown = true;
+                    continue;
                 };
                 if (j < slot_of.len) slot_of[j] = @intCast(k);
                 if (j < 64) matched |= bit(j);
@@ -1452,6 +1449,15 @@ pub const VM = struct {
                 }
             }
             if (missing.items.len > 0) return vm.rt.raiseMissingKeywords(missing.items);
+
+            if (has_unknown) {
+                var unknown: std.ArrayList(SymbolId) = .empty;
+                defer unknown.deinit(vm.rt.mem);
+                for (caller_kw) |n| {
+                    if (declaredKeyword(callee_kw, n) == null) try unknown.append(vm.rt.mem, n);
+                }
+                return vm.rt.raiseUnknownKeywords(unknown.items);
+            }
 
             var final_values: [64]Value = undefined;
             for (0..callee_kw.len) |j| {
