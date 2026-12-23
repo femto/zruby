@@ -98,16 +98,17 @@ class Proc
     # @frozen
     #: (untyped) -> void
     def check_callable obj
-      raise TypeError, "callable object is expected" unless Primitive.rb_respond_to(obj, :call)
+      raise TypeError, "callable object is expected" unless Primitive.rb_check_respond_to(obj, :call)
     end
 
+    # As in CRuby, `second` may have a private `call`, but `first` may not.
     # @frozen
     #: (untyped, untyped, bool) -> Proc
     def compose first, second, is_lambda
       if is_lambda
-        lambda { |*args, **kw, &block| second.call(first.call(*args, **kw, &block)) }
+        lambda { |*args, **kw, &block| Primitive.send(second, :call, first.call(*args, **kw, &block)) }
       else
-        proc { |*args, **kw, &block| second.call(first.call(*args, **kw, &block)) }
+        proc { |*args, **kw, &block| Primitive.send(second, :call, first.call(*args, **kw, &block)) }
       end
     end
 

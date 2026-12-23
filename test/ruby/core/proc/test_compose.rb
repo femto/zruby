@@ -7,6 +7,10 @@ class TestProcCompose < ZRuby::TestCase
     def call(x) = [:called, x]
   end
 
+  class PrivateCallable
+    private def call(x) = [:private, x]
+  end
+
   INC = proc { |x| x + 1 }
   DOUBLE = ->(x) { x * 2 }
 
@@ -22,6 +26,13 @@ class TestProcCompose < ZRuby::TestCase
     assert_equal [:called, 4], (INC >> Callable.new).call(3)
     assert_equal :called, (:first.to_proc << Callable.new).call(3)
     assert_equal [:called, 4], (3.method(:+) >> Callable.new).call(1)
+  end
+
+  def test_private_call
+    assert_equal [:private, 4], (INC >> PrivateCallable.new).call(3)
+    assert_equal [:private, 4], (3.method(:+) >> PrivateCallable.new).call(1)
+    composed = INC << PrivateCallable.new
+    assert_raise(NoMethodError) { composed.call(3) }
   end
 
   def test_not_callable
