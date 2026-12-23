@@ -1528,11 +1528,20 @@ pub const Compiler = struct {
         return scope.local_vars[slot];
     }
 
-    /// What a bare `*`, `**` or `&` argument passes on: this scope's anonymous
-    /// parameter of that kind, bound to the hidden local of the same name.
+    /// What a bare `*`, `**` or `&` argument passes on: the method's anonymous
+    /// parameter of that kind, bound to the hidden local of the same name. In a block
+    /// it is the `def` around it that has the parameter, because Prism rejects a bare
+    /// argument where a block in between takes an anonymous one of its own.
     fn anonymousParam(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, name: []const u8) !*Insn {
-        const slot = scope.localSlotNamed(name) orelse return cc.notImplemented(node, "a bare `*`, `**` or `&` without the anonymous parameter");
-        return cc.readSlotAt(scope, slot, 0);
+        const method, const depth = methodOf(scope);
+        const slot = method.localSlotNamed(name) orelse return cc.notImplemented(node, "a bare `*`, `**` or `&` without the anonymous parameter");
+        return cc.readSlotAt(scope, slot, depth);
+    }
+
+    /// What `*expr` splats, or for a bare `*` the method's anonymous rest.
+    fn compileSplatValue(cc: *Compiler, scope: *Scope, splat: *const c.pm_splat_node_t) !*Insn {
+        const expr = splat.*.expression orelse return cc.anonymousParam(scope, @ptrCast(splat), "*");
+        return cc.compileNode(scope, expr);
     }
 
     /// The method `scope` is in, itself or the `def` around its blocks, and how many
@@ -2280,11 +2289,7 @@ pub const Compiler = struct {
                 }
             } else if (c.PM_NODE_TYPE(arg) == c.PM_SPLAT_NODE) {
                 const splat: *const c.pm_splat_node_t = @ptrCast(@alignCast(arg));
-                // A bare `*` passes on the method's anonymous rest.
-                const val = if (splat.*.expression) |expr|
-                    try self.compileNode(scope, expr)
-                else
-                    try self.anonymousParam(scope, arg, "*");
+                const val = try self.compileSplatValue(scope, splat);
                 if (flags.has_splat) {
                     const src = try self.splatToNewArray(scope, val);
                     const idx = comptime primitive.indexOf(&primitive.table, "rb_builtin_ary_concat").?;
@@ -5803,8 +5808,7 @@ pub const Compiler = struct {
         const n = elements.len;
         if (bound == null and n == 1 and c.PM_NODE_TYPE(elements[0]) == c.PM_SPLAT_NODE) {
             const splat: *const c.pm_splat_node_t = @ptrCast(@alignCast(elements[0]));
-            const expr = splat.*.expression orelse return self.notImplemented(elements[0], "bare `*` in an array literal");
-            return try self.splatToNewArray(scope, try self.compileNode(scope, expr));
+            return try self.splatToNewArray(scope, try self.compileSplatValue(scope, splat));
         }
 
         var splats: usize = 0;
@@ -5824,9 +5828,7 @@ pub const Compiler = struct {
         for (elements, 0..) |element, i| {
             if (c.PM_NODE_TYPE(element) == c.PM_SPLAT_NODE) {
                 const splat: *const c.pm_splat_node_t = @ptrCast(@alignCast(element));
-                // A bare `*` is legal only as a multiple-assignment target.
-                const expr = splat.*.expression orelse return self.notImplemented(element, null);
-                const src = try self.splatToNewArray(scope, try self.compileNode(scope, expr));
+                const src = try self.splatToNewArray(scope, try self.compileSplatValue(scope, splat));
                 _ = try scope.pushCall(fcore.?, "ary_concat", &.{ array, src });
                 splatted = true;
             } else if (onlyAssocSplats(element)) {
