@@ -1327,7 +1327,7 @@ pub const RObject = struct {
         try rt.defineFrozenMethod(rt.mKernel, "eql?", objEqual);
         try rt.defineFinalMethod(rt.mKernel, "is_a?", objIsA);
         try rt.aliasMethod(rt.mKernel, try rt.intern("kind_of?"), try rt.intern("is_a?"));
-        try rt.defineFrozenMethod(rt.mKernel, "frozen?", objFrozenP);
+        try rt.defineFinalMethod(rt.mKernel, "frozen?", objFrozenP);
         try rt.defineFrozenMethod(rt.mKernel, "freeze", objFreeze);
         try rt.defineFrozenMethod(rt.mKernel, "respond_to?", objRespondToRuby);
         try rt.defineFrozenMethod(rt.mKernel, "instance_variable_set", objInstanceVariableSet);

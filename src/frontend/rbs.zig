@@ -757,6 +757,11 @@ const Reader = struct {
                     ck.atoms = ck.atoms.meet(.initOne(.false_));
                 } else return false;
             },
+            c.RBS_TYPES_ALIAS => {
+                const alias = as(c.rbs_types_alias_t, ty);
+                if (!std.mem.eql(u8, self.text(alias.name_range), "frozen") or alias.args.*.length != 1) return false;
+                return self.add(ck, alias.args.*.head.*.node);
+            },
             c.RBS_TYPES_TUPLE => ck.atoms = ck.atoms.meet(.initOne(.array)),
             c.RBS_TYPES_RECORD => ck.atoms = ck.atoms.meet(.initOne(.hash)),
             c.RBS_TYPES_OPTIONAL => {
