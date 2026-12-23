@@ -51,6 +51,7 @@ pub const ReturnRule = struct {
     rest: TypeSet = .top,
     trailing: []const TypeSet = &.{},
     result: TypeSet,
+    str: StrFact = .top,
 
     fn accepts(self: ReturnRule, argc: usize) bool {
         if (argc < self.min_arity) return false;
@@ -146,6 +147,15 @@ pub const ReturnTable = struct {
         return narrowed;
     }
 
+    pub fn getStr(self: ReturnTable, class: []const u8, name: []const u8, argc: usize) StrFact {
+        var out: StrFact = .{};
+        for (self.named(name)) |r| {
+            if (!std.mem.eql(u8, r.class, class) or !r.accepts(argc)) continue;
+            out = .merge(out, r.str);
+        }
+        return if (out.isBottom()) .top else out;
+    }
+
     pub fn hasName(self: ReturnTable, name: []const u8) bool {
         return self.by_name.has(name);
     }
@@ -212,6 +222,7 @@ const annotated_rules = rules: {
                 .rest = if (sig.rest) |rest| paramSet(rest) else .top,
                 .trailing = &trailing,
                 .result = result,
+                .str = strFactForLeaves(sig),
             };
             len += 1;
         }
@@ -226,6 +237,35 @@ fn paramSet(leaves: rbs.Leaves) TypeSet {
     var set: TypeSet = .bottom;
     for (leaves) |leaf| set = set.meet(typeSetForRbsName(leaf.name) orelse return .top);
     return set;
+}
+
+fn strFactForLeaves(comptime sig: rbs.Signature) StrFact {
+    var out: StrFact = .{};
+    for (sig.returns) |leaf| {
+        if (std.mem.eql(u8, leaf.name, "String")) out = .merge(out, strFactForArgs(sig, leaf.args));
+    }
+    return if (out.isBottom()) .top else out;
+}
+
+fn strFactForArgs(comptime sig: rbs.Signature, comptime args: []const []const u8) StrFact {
+    if (args.len == 0) return .top;
+    var out: StrFact = .top;
+    for (args) |a| {
+        const where = sig.class ++ "#" ++ sig.method ++ ": String[" ++ a ++ "]";
+        if (std.mem.eql(u8, a, ":ascii")) {
+            out.ascii = .yes;
+            continue;
+        }
+        const enc: encoding.Enc = if (std.mem.eql(u8, a, ":bin"))
+            .ascii_8bit
+        else if (std.mem.eql(u8, a, ":utf8"))
+            .utf_8
+        else
+            @compileError(where ++ ": a String takes :bin, :utf8 or :ascii");
+        if (out.enc != .any) @compileError(where ++ ": a String has one encoding");
+        out.enc = .{ .known = enc };
+    }
+    return out;
 }
 
 fn paramSets(comptime params: []const rbs.Leaves) [params.len]TypeSet {
@@ -671,7 +711,7 @@ pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_cou
             var it = block.instructionIter(.{});
             while (it.next()) |insn| {
                 // A pooled literal is frozen or never handed out, so it can't change.
-                const next: StrFact = if (escaped[insn.id] and insn.data != .loadstr) .top else strTransfer(insn, facts, types, bind.sealed);
+                const next: StrFact = if (escaped[insn.id] and insn.data != .loadstr) .top else strTransfer(insn, facts, types, bind);
                 if (!std.meta.eql(next, facts[insn.id])) {
                     facts[insn.id] = next;
                     changed = true;
@@ -682,7 +722,7 @@ pub fn analyzeStrings(mem: std.mem.Allocator, rpo: []const *BasicBlock, insn_cou
     return facts;
 }
 
-fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, sealed: bool) StrFact {
+fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, bind: Binding) StrFact {
     switch (insn.data) {
         .loadstr => |x| return .{ .enc = .{ .known = x.enc }, .ascii = if (encoding.coderange.searchNonAscii(x.val) == null) .yes else .no },
         .dup => |x| return if (x.layout == .string) facts[x.in.resolve().id] else .top,
@@ -698,17 +738,27 @@ fn strTransfer(insn: *Insn, facts: []const StrFact, types: []const TypeSet, seal
         .anytostring => |x| {
             const plain: object.Atoms = .initMany(&.{ .fixnum, .bignum, .flonum, .heap_float, .nil, .true_, .false_ });
             const recv = types[x.recv.resolve().id];
-            if (sealed and !recv.isBottom() and recv.atoms.subsetOf(plain)) return .{ .enc = .{ .known = .utf_8 }, .ascii = .yes };
+            if (bind.sealed and !recv.isBottom() and recv.atoms.subsetOf(plain)) return .{ .enc = .{ .known = .utf_8 }, .ascii = .yes };
             return .top;
         },
         // `String#b` keeps the bytes and makes them binary.
-        .call => |x| if (sealed and isStringB(x)) {
+        .call => |x| if (bind.sealed and isStringB(x)) {
             const recv = facts[x.recv.resolve().id];
             if (recv.isBottom()) return .{};
             return .{ .enc = .{ .known = .ascii_8bit }, .ascii = recv.ascii };
-        } else return .top,
+        } else return callStr(x, types, bind),
+        .callself => |x| return callStr(x, types, bind),
         else => return .top,
     }
+}
+
+/// The `String[...]` a builtin call's annotation promises.
+fn callStr(call: anytype, types: []const TypeSet, bind: Binding) StrFact {
+    if (call.block != null) return .top;
+    const recv = recvType(call, types, bind.self);
+    const class = bindsTo(call, recv, bind) orelse return .top;
+    if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) return .top;
+    return builtin_return_types.getStr(class, call.name, call.params.len);
 }
 
 fn isStringB(call: anytype) bool {

@@ -350,6 +350,14 @@ end
 String literals default to frozen.
 If you want them to not be frozen, you need to opt in by adding `# frozen_string_literal: false` to the top of your scripts.
 
+`Integer#to_s` and `Float#to_s` (and their `inspect` aliases) also return frozen strings, so ZRuby can hand out cached strings for small integers:
+
+```ruby
+3.to_s << "x"         # boom: FrozenError
+3.to_s.dup << "x"     # => "3x"
+3.to_s.equal?(3.to_s) # => true
+```
+
 ### Immutable `Time` objects
 
 `Time` objects are frozen by default (and Ractor-shareable unless attached to a non-shareable custom timezone object).

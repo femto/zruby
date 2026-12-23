@@ -62,7 +62,7 @@ class String
   end
 
   # @frozen
-  #: () -> String
+  #: () -> String[:bin]
   def b
     out = Primitive.rb_str_new_capa(bytesize)
     Primitive.rb_str_append_raw(out, self)
