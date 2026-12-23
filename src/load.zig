@@ -87,6 +87,8 @@ pub fn builtinRequireFile(rt: *Runtime, path_arg: Value) Error!Value {
 /// lazily, so it can't tell; mkmf asks this to learn whether a link test would run.
 pub fn builtinDlopenNowError(rt: *Runtime, path_arg: Value) Error!Value {
     if (!path_arg.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
+    // Only macOS's `TRY_LINK` asks, and there is no `dlopen` to call on Windows.
+    if (builtin.os.tag == .windows) return rt.newString("dlopen is not available on this platform");
     const path_z = try rt.mem.dupeSentinel(u8, path_arg.cast(RString).slice(), 0);
     defer rt.mem.free(path_z);
     if (std.c.dlopen(path_z, .{ .NOW = true, .LOCAL = true })) |h| {

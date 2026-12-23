@@ -170,7 +170,8 @@ module ObjectSpace
     # @frozen
     #: () -> String
     def inspect
-      out = "#<ObjectSpace::WeakMap:0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self))
+      cls = ::Kernel.instance_method(:class).bind_call(self)
+      out = "#<" + (cls.name || cls.to_s) + ":0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self))
       sep = ": "
       each do |k, v|
         out << sep << __inspect_entry(k) << " => " << __inspect_entry(v)
