@@ -68,7 +68,6 @@ combined_error	spec/ruby/core/process/setpriority_spec.rb
 combined_error	spec/ruby/core/process/status/wait_spec.rb
 combined_error	spec/ruby/core/process/uid_spec.rb
 combined_error	spec/ruby/core/process/wait_spec.rb
-combined_error	spec/ruby/core/process/waitall_spec.rb
 combined_error	spec/ruby/core/unboundmethod/equal_value_spec.rb
 combined_error	spec/ruby/core/kernel/require_spec.rb
 combined_error	spec/ruby/core/kernel/require_relative_spec.rb

@@ -414,3 +414,6 @@ class Struct
     raise IndexError, "offset #{key} too large for struct(size:#{len})"
   end
 end
+
+# Here and not in process.rb, which loads before `Struct`.
+Process::Tms = Struct.new(:utime, :stime, :cutime, :cstime)

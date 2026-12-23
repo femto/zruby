@@ -184,6 +184,62 @@ module Process
     wait2 pid, flags
   end
 
+  # Waits for every child, and returns each one's pid and status.
+  # @frozen
+  #: () -> Array[[Integer, Process::Status]]
+  def self.waitall
+    result = []
+    begin
+      while true
+        result << wait2
+      end
+    rescue Errno::ECHILD
+    end
+    result
+  end
+
+  # @frozen
+  #: (untyped) -> Integer
+  def self.getpgid pid
+    Primitive.rb_process_getpgid(Primitive.coerce_to(pid, :long))
+  end
+
+  # @frozen
+  #: () -> Integer
+  def self.getpgrp
+    Primitive.rb_process_getpgid(0)
+  end
+
+  # @frozen
+  #: (untyped, untyped) -> Integer
+  def self.setpgid pid, pgid
+    Primitive.rb_process_setpgid(Primitive.coerce_to(pid, :long), Primitive.coerce_to(pgid, :long))
+  end
+
+  # @frozen
+  #: () -> Integer
+  def self.setpgrp
+    Primitive.rb_process_setpgid(0, 0)
+  end
+
+  # @frozen
+  #: (?untyped) -> Integer
+  def self.getsid pid = 0
+    Primitive.rb_process_getsid(Primitive.coerce_to(pid, :long))
+  end
+
+  # @frozen
+  #: () -> Integer
+  def self.setsid
+    Primitive.rb_process_setsid
+  end
+
+  # @frozen
+  #: () -> Process::Tms
+  def self.times
+    Tms.new(*Primitive.rb_process_times)
+  end
+
   # @frozen
   #: (Integer) -> Thread
   def self.detach pid
