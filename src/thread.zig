@@ -760,7 +760,8 @@ pub const RProcess = struct {
 
         var ts: std.c.timespec = undefined;
         switch (clk) {
-            .emulated => |c| ts = c.now(),
+            .emulated => |c| ts = c.now() orelse
+                return errno.raisef(rt, std.c.errno(@as(c_int, -1)), null, "clock_gettime(:{s})", .{@tagName(c)}),
             .id => |id| {
                 const rc = std.c.clock_gettime(id, &ts);
                 if (rc != 0) {
@@ -806,11 +807,12 @@ pub const RProcess = struct {
         TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID,
         CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID,
 
-        fn now(self: EmulatedClock) std.c.timespec {
+        /// Null when the call behind it failed, with the reason in errno.
+        fn now(self: EmulatedClock) ?std.c.timespec {
             switch (self) {
                 .GETTIMEOFDAY_BASED_CLOCK_REALTIME, .TIME_BASED_CLOCK_REALTIME => {
                     var tv: std.c.timeval = undefined;
-                    _ = std.c.gettimeofday(&tv, null);
+                    if (std.c.gettimeofday(&tv, null) != 0) return null;
                     const us: i128 = if (self == .TIME_BASED_CLOCK_REALTIME) 0 else tv.usec;
                     return fromTicks(@as(i128, tv.sec) * std.time.us_per_s + us, std.time.us_per_s);
                 },
@@ -822,14 +824,19 @@ pub const RProcess = struct {
                 },
                 .TIMES_BASED_CLOCK_MONOTONIC => {
                     var tms: Tms = undefined;
-                    return fromTicks(times(&tms), ticksPerSecond());
+                    const elapsed = times(&tms);
+                    if (failed(elapsed)) return null;
+                    return fromTicks(elapsed, ticksPerSecond());
                 },
                 .TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID => {
                     var tms: Tms = undefined;
-                    _ = times(&tms);
+                    if (failed(times(&tms))) return null;
                     return fromTicks(@as(i128, tms.utime) + tms.stime, ticksPerSecond());
                 },
-                .CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID => return fromTicks(clock(), clocks_per_sec),
+                .CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID => {
+                    const used = clock();
+                    return if (failed(used)) null else fromTicks(used, clocks_per_sec);
+                },
             }
         }
 
@@ -840,6 +847,11 @@ pub const RProcess = struct {
                 .GETTIMEOFDAY_BASED_CLOCK_REALTIME, .GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID => std.time.us_per_s,
                 .CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID => clocks_per_sec,
             });
+        }
+
+        /// `clock_t` is unsigned on macOS, so its -1 is the largest value there.
+        fn failed(ticks: std.c.clock_t) bool {
+            return @as(isize, @bitCast(ticks)) == -1;
         }
 
         fn ticksPerSecond() i128 {

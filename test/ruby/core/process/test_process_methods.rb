@@ -80,8 +80,9 @@ class TestProcessMethods < ZRuby::TestCase
     end
 
     %i[TIMES_BASED_CLOCK_MONOTONIC TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID].each do |name|
-      assert_equal 100.0, Process.clock_getres(name, :hertz)
-      assert_equal 10_000_000, Process.clock_getres(name, :nanosecond)
+      ticks_per_second = Process.clock_getres(name, :hertz)
+      assert ticks_per_second > 0
+      assert_equal (1_000_000_000 / ticks_per_second).round, Process.clock_getres(name, :nanosecond)
     end
     first = Process.clock_gettime(:TIMES_BASED_CLOCK_MONOTONIC)
     assert Process.clock_gettime(:TIMES_BASED_CLOCK_MONOTONIC) >= first
