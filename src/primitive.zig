@@ -421,6 +421,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_exc_rescuable_p", excRescuable, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_gvar_alias", @import("runtime.zig").Runtime.primitiveGvarAlias, .initOne(.nil)).leaf(),
     Builtin.of("rb_gvar_check", @import("runtime.zig").Runtime.primitiveGvarCheck, .top),
+    Builtin.of("rb_argf_set_filename", Runtime.primitiveArgfSetFilename, .initOne(.nil)),
     Builtin.of("rb_errat_get", @import("runtime.zig").Runtime.primitiveErratGet, .top),
     Builtin.of("rb_errat_set", @import("runtime.zig").Runtime.primitiveErratSet, .top),
     Builtin.of("rb_errinfo_visible", errinfoVisible, .top).leaf(),

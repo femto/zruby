@@ -54,6 +54,7 @@ pub const eager_features = [_]Feature{
     .{ .name = "range", .file = "<internal:range>", .source = @embedFile("builtin/range.rb") },
     .{ .name = "io", .file = "<internal:io>", .source = @embedFile("builtin/io.rb") },
     .{ .name = "file", .file = "<internal:file>", .source = @embedFile("builtin/file.rb") },
+    .{ .name = "argf", .file = "<internal:argf>", .source = @embedFile("builtin/argf.rb") },
     .{ .name = "dir", .file = "<internal:dir>", .source = @embedFile("builtin/dir.rb") },
     .{ .name = "require", .file = "<internal:require>", .source = @embedFile("builtin/require.rb") },
     .{ .name = "ruby_vm/instruction_sequence", .file = "<internal:ruby_vm>", .source = @embedFile("builtin/ruby_vm/instruction_sequence.rb") },

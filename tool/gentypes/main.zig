@@ -169,6 +169,23 @@ const Builtin = struct {
                     return self.children(node, path);
                 }
             },
+            // `Class.new do ... end` is a class RBS can't name either.
+            pm.PM_CALL_NODE => {
+                const call: *const pm.pm_call_node_t = @ptrCast(@alignCast(node));
+                const recv = call.receiver;
+                const constant = pm.pm_parser_constant(self.parser, call.name);
+                const method = pm.pm_constant_start(constant)[0..pm.pm_constant_length(constant)];
+                if (call.block != null and call.block.*.type == pm.PM_BLOCK_NODE and recv != null and
+                    recv.*.type == pm.PM_CONSTANT_READ_NODE and std.mem.eql(u8, method, "new"))
+                {
+                    const name = self.slice(recv.*.location);
+                    if (std.mem.eql(u8, name, "Class") or std.mem.eql(u8, name, "Module")) {
+                        self.untyped_depth += 1;
+                        defer self.untyped_depth -= 1;
+                        return self.children(node, path);
+                    }
+                }
+            },
             pm.PM_DEF_NODE => {
                 const def: *const pm.pm_def_node_t = @ptrCast(@alignCast(node));
                 const at = self.line(node.location.start);

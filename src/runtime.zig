@@ -789,6 +789,8 @@ pub const Runtime = struct {
             defer scope.release();
             const argv = scope.holdRef(try self.defineConst("ARGV", try RArray.init(self, 0, self.cArray)));
             try self.globalSet(.@"$*", argv.get());
+            const filename = scope.holdRef(try self.newString("-"));
+            try self.globalSet(.@"$FILENAME", filename.get());
             inline for (builtin_global_aliases) |pair| {
                 try self.setGlobalAlias(try self.intern(pair[0]), try self.intern(pair[1]));
             }
@@ -1699,6 +1701,12 @@ pub const Runtime = struct {
             },
         }
         return held.get();
+    }
+
+    /// `Primitive.rb_argf_set_filename(name)`: update read-only `$FILENAME` from `ARGF`.
+    pub fn primitiveArgfSetFilename(self: *Runtime, name: Value) Error!Value {
+        try self.globalSet(.@"$FILENAME", name);
+        return Value.qnil;
     }
 
     /// `Primitive.rb_gvar_check(name, val)`: what assigning `val` to the special
