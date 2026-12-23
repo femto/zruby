@@ -420,11 +420,20 @@ const Lifter = struct {
         in_set[pad] = true;
         var i: usize = 0;
         while (i < subtree.items.len) : (i += 1) {
-            const succs = try self.blocks.successorsOf(self.insns, subtree.items[i]);
+            const b = subtree.items[i];
+            const succs = try self.blocks.successorsOf(self.insns, b);
             for (succs.slice()) |succ| {
                 if (in_set[succ]) continue;
                 in_set[succ] = true;
                 try subtree.append(self.arena, succ);
+            }
+            // Inner landing pads anchored at `b` read their inherited values at
+            // `b`'s entry, so `pad` has to supply whatever those pads need too.
+            for (self.inherit, 0..) |from, h| {
+                if (from == b and !in_set[h]) {
+                    in_set[h] = true;
+                    try subtree.append(self.arena, @intCast(h));
+                }
             }
         }
 
@@ -459,6 +468,15 @@ const Lifter = struct {
                     while (writes.next()) |loc| want[self.indexOf(loc)] = false;
                     var reads = locationsRead(insn);
                     while (reads.next()) |loc| want[self.indexOf(loc)] = true;
+                }
+
+                // Anything an inner pad anchored at `b` needs is live on entry to `b`.
+                for (self.inherit, 0..) |from, h| {
+                    if (from == b) {
+                        for (live[h * width ..][0..width], 0..) |v, loc| {
+                            if (v) want[loc] = true;
+                        }
+                    }
                 }
 
                 for (live[b * width ..][0..width], want) |*dst, src| {

@@ -6,8 +6,6 @@ incompatible(utf8-only):Predefined global $' sets an empty result to the encodin
 incompatible(utf8-only):Predefined global $+ sets the encoding to the encoding of the source String
 incompatible(utf8-only):Predefined globals $1..N sets the encoding to the encoding of the source String
 fails:Predefined global $! remains nil after a failed core class "checked" coercion against a class that defines method_missing
-fails:Predefined global $! should be set to the value of $! before the begin after a rescue which returns
-fails:Predefined global $! in bodies without ensure should be cleared when an exception is rescued even when a non-local return is present
 fails:Predefined global $/ makes a new frozen String from the assigned String
 fails:Predefined global $/ makes a new frozen String if it's not frozen
 fails:Predefined global $/ warns if assigned non-nil

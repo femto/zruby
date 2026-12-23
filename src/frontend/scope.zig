@@ -100,6 +100,9 @@ pub const Scope = struct {
         /// The height of `loop_stack` when the region opened, so a `break` or `next`
         /// can tell which regions lie between it and the loop it jumps to.
         loop_floor: usize,
+        /// The height of `rescue_saved` when the region opened, so each `ensure` body
+        /// sees the `$!` that was in flight outside the `begin..rescue` it belongs to.
+        rescue_floor: usize,
     };
 
     insn_id: usize = 0,

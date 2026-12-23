@@ -1517,7 +1517,11 @@ pub const Runtime = struct {
     /// Filter an exception value the way Ruby's `$!` sees it (internal control-flow
     /// markers hidden, fatal errors unwrapped).
     pub fn visibleErrinfo(self: *Runtime, exc: Value) Value {
-        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext or exc.classOf() == self.cClassReturn)) return .qnil;
+        if (exc.isHeapObject()) {
+            const cls = exc.classOf();
+            if (cls == self.cThrowData) return self.visibleErrinfo(exc.cast(RException).backtrace);
+            if (cls == self.cThreadKill or cls == self.cClassBreak or cls == self.cClassNext or cls == self.cClassReturn) return .qnil;
+        }
         return self.unwrapFatal(exc);
     }
 

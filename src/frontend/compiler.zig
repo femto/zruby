@@ -720,6 +720,22 @@ pub const Compiler = struct {
         try scope.pushSetException(scope.rescue_saved.items[floor]);
     }
 
+    /// Landing pad for a `rescue` arm: if control unwinds out of the arm via a
+    /// `ThrowData` (`throw`, non-local `return` or `break`), update its saved `$!`
+    /// to `saved` before re-raising to `outer_handler`.
+    fn rescueArmPad(_: *Compiler, scope: *Scope, outer_handler: ?*BasicBlock, saved: *Insn) !*BasicBlock {
+        const arm_pad = try scope.newBlock();
+        arm_pad.landing_pad = true;
+        arm_pad.is_ensure_pad = true;
+        arm_pad.handler = outer_handler;
+        try scope.sealBlock(arm_pad);
+        scope.setCurrentBlock(arm_pad);
+        const arm_exc = try scope.pushGetException();
+        const reraise = comptime primitive.indexOf(&primitive.table, "rb_exc_restore_and_reraise").?;
+        _ = try scope.pushLeave(try scope.pushInvokeBuiltin(reraise, "rb_exc_restore_and_reraise", &.{ arm_exc, saved }));
+        return arm_pad;
+    }
+
     const RescueArm = struct {
         block: *BasicBlock,
         clause: *const c.pm_rescue_node_t,
@@ -857,6 +873,8 @@ pub const Compiler = struct {
 
         try scope.retry_stack.append(cc.allocator, .{ .body = region.body_entry, .saved = saved });
 
+        const arm_pad = try cc.rescueArmPad(scope, region.outer, saved);
+
         // One value per path that reaches `exit`, in the order those paths jump to
         // it, which is the order `exit` recorded its predecessors in.
         var phi_params: std.ArrayList(*Insn) = .empty;
@@ -864,6 +882,8 @@ pub const Compiler = struct {
         if (!normal_terminated) try phi_params.append(cc.allocator, normal_val);
 
         for (arms.items) |arm| {
+            arm.block.handler = arm_pad;
+            scope.handler = arm_pad;
             try scope.sealBlock(arm.block);
             scope.setCurrentBlock(arm.block);
             if (arm.clause.*.reference) |ref| try cc.bindRescueRef(scope, ref, exc);
@@ -881,6 +901,7 @@ pub const Compiler = struct {
                 try phi_params.append(cc.allocator, val);
             }
         }
+        scope.handler = region.outer;
 
         // All `retry` back-edges have been emitted; `body_entry` can seal now.
         _ = scope.retry_stack.pop();
@@ -959,10 +980,14 @@ pub const Compiler = struct {
 
         try scope.retry_stack.append(cc.allocator, .{ .body = region.body_entry, .saved = saved });
 
+        const arm_pad = try cc.rescueArmPad(scope, region.outer, saved);
+
         var phi_params: std.ArrayList(*Insn) = .empty;
         errdefer phi_params.deinit(cc.allocator);
         if (!normal_terminated) try phi_params.append(cc.allocator, normal_val);
 
+        arm.handler = arm_pad;
+        scope.handler = arm_pad;
         try scope.sealBlock(arm);
         scope.setCurrentBlock(arm);
 
@@ -973,6 +998,7 @@ pub const Compiler = struct {
             try scope.pushJump(exit);
             try phi_params.append(cc.allocator, val);
         }
+        scope.handler = region.outer;
 
         _ = scope.retry_stack.pop();
         try scope.sealBlock(region.body_entry);
@@ -1016,6 +1042,7 @@ pub const Compiler = struct {
             .node = ensure,
             .outer_handler = region.outer,
             .loop_floor = scope.loop_stack.items.len,
+            .rescue_floor = scope.rescue_saved.items.len,
         });
 
         region.pad.is_ensure_pad = true;
@@ -1069,22 +1096,29 @@ pub const Compiler = struct {
         return body_val;
     }
 
-    fn runPendingEnsures(cc: *Compiler, scope: *Scope, floor: usize) !bool {
+    fn runPendingEnsures(cc: *Compiler, scope: *Scope, floor: usize, rescue_floor: usize) !bool {
         const saved_len = scope.ensure_stack.items.len;
-        if (saved_len <= floor) return false;
+        if (saved_len <= floor) {
+            try cc.restoreErrinfo(scope, rescue_floor);
+            return false;
+        }
 
         // Taken by value: a body of its own can push and pop the live stack (a nested
         // `ensure` inside it), so the frames still owed are read from this copy.
         const pending = try cc.allocator.dupe(Scope.EnsureFrame, scope.ensure_stack.items[floor..]);
         defer cc.allocator.free(pending);
+        const saved_rescues = try cc.allocator.dupe(*Insn, scope.rescue_saved.items);
+        defer cc.allocator.free(saved_rescues);
 
-        // The restore below never grows the array past where it already was, so the
-        // capacity for it is still there however the nested compiles left things.
+        // The restore below never grows either array past where it already was, so the
+        // capacity is still there however the nested compiles left things.
         const saved_handler = scope.handler;
         defer {
             scope.handler = saved_handler;
             scope.ensure_stack.shrinkRetainingCapacity(floor);
             scope.ensure_stack.appendSliceAssumeCapacity(pending);
+            scope.rescue_saved.shrinkRetainingCapacity(0);
+            scope.rescue_saved.appendSliceAssumeCapacity(saved_rescues);
         }
 
         // Truncated as we go, so an exit taken from inside body N owes only the
@@ -1103,12 +1137,21 @@ pub const Compiler = struct {
                 scope.setCurrentBlock(cont);
             }
 
+            // Restore `$!` to what was in flight outside the `begin..rescue` this
+            // `ensure` belongs to before running its body.
+            try cc.restoreErrinfo(scope, frame.rescue_floor);
+            if (scope.rescue_saved.items.len > frame.rescue_floor) {
+                scope.rescue_saved.shrinkRetainingCapacity(frame.rescue_floor);
+            }
+
             if (frame.node.*.statements) |stmt| _ = try cc.compileNode(scope, @ptrCast(stmt));
 
             // The body left by itself, so the jump that asked for this never runs and
             // the outer bodies are that new exit's business, not ours.
             if (scope.currentBlock().isTerminated()) return true;
         }
+
+        try cc.restoreErrinfo(scope, rescue_floor);
         return false;
     }
 
@@ -6531,13 +6574,10 @@ pub const Compiler = struct {
     }
 
     fn emitReturn(cc: *Compiler, scope: *Scope, target: ReturnTarget, val: *Insn) !*Insn {
-        // Before the bodies run, not after: on a return out of a `rescue` arm, the
-        // caught exception is no longer in flight by the time `ensure` sees `$!`.
-        try cc.restoreErrinfo(scope, 0);
-
         // `leave` walks straight out of the frame, so every `ensure` body between
-        // here and the top of this scope has to be emitted before it.
-        if (try cc.runPendingEnsures(scope, 0)) return val;
+        // here and the top of this scope has to be emitted before it, restoring `$!`
+        // step-by-step for each enclosing `begin..rescue..ensure`.
+        if (try cc.runPendingEnsures(scope, 0, 0)) return val;
 
         // `class << x` inside a method: the method returns, so the body hands the
         // value out for `handleClassJump` to return with.
@@ -6622,14 +6662,12 @@ pub const Compiler = struct {
             .loop => |l| {
                 if (l.scope == scope) {
                     l.frame.value_break = true;
-                    try cc.restoreErrinfo(scope, l.frame.rescue_floor);
-                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) {
+                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), l.frame.rescue_floor)) {
                         try scope.writeVariable(l.frame.break_var, scope.currentBlock(), jump_val);
                         try scope.pushJump(l.frame.break_target);
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6637,13 +6675,11 @@ pub const Compiler = struct {
             },
             .block => |b| {
                 if (b.scope == scope) {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = if (scope.is_lambda) try scope.pushLeave(jump_val) else try scope.pushThrow(jump_val, .@"break");
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6656,14 +6692,12 @@ pub const Compiler = struct {
         switch (enclosing) {
             .loop => |l| {
                 if (l.scope == scope) {
-                    try cc.restoreErrinfo(scope, l.frame.rescue_floor);
-                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) {
+                    if (!try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), l.frame.rescue_floor)) {
                         try cc.reloadCapturedForBackEdge(scope);
                         try scope.pushJump(l.frame.next_target);
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6671,13 +6705,11 @@ pub const Compiler = struct {
             },
             .block => |b| {
                 if (b.scope == scope) {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(jump_val);
                     }
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (!try cc.runPendingEnsures(scope, 0)) {
+                    if (!try cc.runPendingEnsures(scope, 0, 0)) {
                         _ = try scope.pushLeave(def_insn);
                         scope.has_class_jump = true;
                     }
@@ -6723,15 +6755,13 @@ pub const Compiler = struct {
                 if (l.scope == scope) {
                     const frame = l.frame;
                     if (node.*.arguments != null) frame.value_break = true;
-                    try cc.restoreErrinfo(scope, frame.rescue_floor);
-                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) return val;
+                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), frame.rescue_floor)) return val;
                     try scope.writeVariable(frame.break_var, scope.currentBlock(), val);
                     try scope.pushJump(frame.break_target);
                     return val;
                 } else {
                     l.frame.value_break = true;
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_break_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_break_new", &.{val});
                     scope.has_class_jump = true;
@@ -6740,12 +6770,10 @@ pub const Compiler = struct {
             },
             .block => |b| {
                 if (b.scope == scope) {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     return if (scope.is_lambda) try scope.pushLeave(val) else try scope.pushThrow(val, .@"break");
                 } else {
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_break_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_break_new", &.{val});
                     scope.has_class_jump = true;
@@ -7483,10 +7511,8 @@ pub const Compiler = struct {
         // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b], and that is the block's value here.
         const val = try cc.jumpValue(scope, node.*.arguments);
 
-        try cc.restoreErrinfo(scope, 0);
-
         // Same as `return`: `leave` skips every pending `ensure` body, so they run here.
-        if (try cc.runPendingEnsures(scope, 0)) return val;
+        if (try cc.runPendingEnsures(scope, 0, 0)) return val;
 
         return try scope.pushLeave(val);
     }
@@ -7518,15 +7544,13 @@ pub const Compiler = struct {
                         }
                     }
 
-                    try cc.restoreErrinfo(scope, frame.rescue_floor);
-
                     // pushJump fills the block, so any sentinel to hand back must be
                     // pushed BEFORE the jump.
                     const sentinel = try scope.pushLoadNil();
 
                     // Every `ensure` region opened inside this loop is left without passing its
                     // normal exit, so their bodies are emitted here, on the way out.
-                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) return sentinel;
+                    if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), frame.rescue_floor)) return sentinel;
 
                     try cc.reloadCapturedForBackEdge(scope);
                     try scope.pushJump(frame.next_target);
@@ -7534,8 +7558,7 @@ pub const Compiler = struct {
                 } else {
                     const val = try cc.jumpValue(scope, node.*.arguments);
 
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_next_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_next_new", &.{val});
                     scope.has_class_jump = true;
@@ -7548,8 +7571,7 @@ pub const Compiler = struct {
                 } else {
                     const val = try cc.jumpValue(scope, node.*.arguments);
 
-                    try cc.restoreErrinfo(scope, 0);
-                    if (try cc.runPendingEnsures(scope, 0)) return val;
+                    if (try cc.runPendingEnsures(scope, 0, 0)) return val;
                     const idx = primitive.indexOf(&primitive.table, "rb_class_next_new").?;
                     const jump_obj = try scope.pushInvokeBuiltin(idx, "rb_class_next_new", &.{val});
                     scope.has_class_jump = true;
@@ -7561,10 +7583,8 @@ pub const Compiler = struct {
 
     fn compileRedoNode(cc: *Compiler, scope: *Scope, node: *const c.pm_redo_node_t) !*Insn {
         if (scope.currentLoopFrame()) |frame| {
-            try cc.restoreErrinfo(scope, frame.rescue_floor);
-
             const sentinel = try scope.pushLoadNil();
-            if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope))) return sentinel;
+            if (try cc.runPendingEnsures(scope, cc.ensureFloorForLoop(scope), frame.rescue_floor)) return sentinel;
 
             try cc.reloadCapturedForBackEdge(scope);
             try scope.pushJump(frame.redo_target);
@@ -7574,10 +7594,8 @@ pub const Compiler = struct {
         const redo_target = scope.block_redo_target orelse
             return cc.notImplemented(@ptrCast(node), "`redo` outside a loop or block");
 
-        try cc.restoreErrinfo(scope, 0);
-
         const sentinel = try scope.pushLoadNil();
-        if (try cc.runPendingEnsures(scope, 0)) return sentinel;
+        if (try cc.runPendingEnsures(scope, 0, 0)) return sentinel;
 
         try cc.reloadCapturedForBackEdge(scope);
         try scope.pushJump(redo_target);
