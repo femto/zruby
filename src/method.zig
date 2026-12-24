@@ -67,7 +67,6 @@ pub const RMethodType = struct {
         }
         return out.items;
     }
-
 };
 
 /// A builtin's overloads as `RMethodDef.method_type` holds them: its rows in
