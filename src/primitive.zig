@@ -336,6 +336,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_hash_set_default", hash.primHashSetDefault, .top),
     Builtin.of("rb_hash_delete", hash.RHash.primHashDelete, .top),
     Builtin.of("rb_hash_aref_raw", hash.RHash.primHashArefRaw, .top),
+    Builtin.of("rb_hash_aset_raw", hash.RHash.primHashAsetRaw, .top),
     Builtin.of("rb_hash_rehash", hash.primHashRehash, .initOne(.hash)),
     Builtin.of("rb_getiv", RObject.objInstanceVariableGet, .top),
     Builtin.of("rb_setiv", RObject.objInstanceVariableSet, .top),

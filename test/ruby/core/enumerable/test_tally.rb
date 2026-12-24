@@ -20,6 +20,22 @@ class TestEnumerableTally < ZRuby::TestCase
     assert_equal({ 1 => 2 }, [1, 1].tally(Hash.new { raise "called" }))
   end
 
+  def test_ignores_a_block
+    assert_equal({ 1 => 2 }, [1, 1].tally { raise "called the block" })
+  end
+
+  class Overrides < Hash
+    def []=(key, _count)
+      super(key, 99)
+    end
+    def frozen? = false
+  end
+
+  def test_ignores_overridden_hash_methods
+    assert_equal 2, [1, 1].tally(Overrides.new).fetch(1)
+    assert_raise(FrozenError) { [].tally(Overrides.new.freeze) }
+  end
+
   def test_compares_keys_as_the_hash_does
     a = "a"
     assert_equal [2, 1], [a, a, "a".dup].tally({}.compare_by_identity).values
