@@ -168,6 +168,27 @@ module RubyVM
   end
 end
 
+module RubyVM::FeatureLoader
+  # `$LOAD_PATH`'s own methods.
+  module LoadPath
+    # What `require feature` would load, as [:rb or :so, path], without loading
+    # it; nil when nothing would. A feature built into the interpreter has an
+    # "<internal:...>" path.
+    # @frozen
+    #: (untyped) -> [Symbol, String]?
+    def resolve_feature_path feature
+      feature = File.path(feature)
+      path = RubyVM::FeatureLoader.find_feature_or_file(feature)
+      if path.nil?
+        builtin = RubyVM::FeatureLoader::LAZY_BUILTINS.key?(feature) || RubyVM::FeatureLoader::PROVIDED.include?(feature)
+        return builtin ? [:rb, "<internal:#{feature.delete_suffix(".rb")}>"] : nil
+      end
+      [path.end_with?(".rb") ? :rb : :so, path]
+    end
+  end
+end
+$LOAD_PATH.extend(RubyVM::FeatureLoader::LoadPath)
+
 module Kernel
   #: (String) -> bool
   def require feature
