@@ -12,6 +12,7 @@ class Method
   #   def source_location: () -> Array?
   #   def ==: (untyped) -> bool
   #   def eql?: (untyped) -> bool
+  #   def hash: () -> Integer
   #   def unbind: () -> UnboundMethod
 
   # @frozen
@@ -70,6 +71,7 @@ class Proc
   #   def lambda?: () -> bool
   #   def ==: (untyped) -> bool
   #   def eql?: (untyped) -> bool
+  #   def hash: () -> Integer
   #   def refined: (*Module) -> Proc
 
   # @frozen
@@ -166,6 +168,7 @@ class UnboundMethod
   #   def bind_call: (untyped, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
   #   def ==: (untyped) -> bool
   #   def eql?: (untyped) -> bool
+  #   def hash: () -> Integer
 
   # @frozen
   #: () -> String
