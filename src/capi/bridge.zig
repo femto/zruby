@@ -195,7 +195,7 @@ pub export var rb_mEnumerable: usize = 0;
 pub export var rb_mErrno: usize = 0;
 pub export var rb_mWaitReadable: usize = 0;
 pub export var rb_mWaitWritable: usize = 0;
-pub export var ruby_verbose: usize = Value.qfalse.raw();
+pub export var ruby_verbose: usize = hp.c_qfalse;
 
 pub export var rb_eException: usize = 0;
 pub export var rb_eStandardError: usize = 0;
@@ -1342,7 +1342,7 @@ pub export fn rb_range_beg_len(c_range: usize, begp: *c_long, lenp: *c_long, len
     var b: usize = 0;
     var e: usize = 0;
     var excl: c_int = 0;
-    if (rb_range_values(c_range, &b, &e, &excl) == 0) return Value.qfalse.raw();
+    if (rb_range_values(c_range, &b, &e, &excl) == 0) return hp.c_qfalse;
     const b_nil = toVal(rt, b).isNil();
     const e_nil = toVal(rt, e).isNil();
     var beg: c_long = if (b_nil) 0 else rb_num2long(b);
@@ -1985,7 +1985,7 @@ pub export fn rb_class2name(c_klass: usize) callconv(.c) [*:0]const u8 {
 /// Qtrue or Qfalse. ZRuby's Qfalse isn't 0, so C code comparing with Qfalse
 /// needs the real one.
 inline fn cBool(b: bool) usize {
-    return if (b) Value.qtrue.raw() else Value.qfalse.raw();
+    return if (b) Value.qtrue.raw() else hp.c_qfalse;
 }
 
 pub export fn rb_obj_is_kind_of(c_obj: usize, c_klass: usize) callconv(.c) usize {
@@ -4359,8 +4359,8 @@ test "GC scans C stacks of suspended fibers and keeps their C handles alive" {
             const c_str = rb_str_new_cstr("kept_on_suspended_fiber_cstack");
             const c_cls = rb_cString;
             _ = rb_yield(Value.qnil.raw());
-            if (rb_obj_is_kind_of(c_str, c_cls) != Value.qtrue.raw()) return Value.qfalse.raw();
-            if (rb_obj_is_kind_of(recv, rb_cObject) != Value.qtrue.raw()) return Value.qfalse.raw();
+            if (rb_obj_is_kind_of(c_str, c_cls) != Value.qtrue.raw()) return hp.c_qfalse;
+            if (rb_obj_is_kind_of(recv, rb_cObject) != Value.qtrue.raw()) return hp.c_qfalse;
             return rb_str_dup(c_str);
         }
     };
@@ -4435,17 +4435,17 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
             _ = rb_str_cat_cstr(s, "bar");
             const p2 = rb_rstring_ptr(s) orelse return Value.qnil.raw();
             const len2: usize = @intCast(rb_rstring_len(s));
-            if (len2 != 9 or !std.mem.eql(u8, p2[0..len2], "foofoobar")) return Value.qfalse.raw();
+            if (len2 != 9 or !std.mem.eql(u8, p2[0..len2], "foofoobar")) return hp.c_qfalse;
             return s;
         }
 
         fn readThenRubyReplace(_: usize, c_str: usize) callconv(.c) usize {
             const p = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
-            if (p[0] != 'h') return Value.qfalse.raw();
+            if (p[0] != 'h') return hp.c_qfalse;
             _ = rb_yield(c_str);
             const p2 = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
             const len2: usize = @intCast(rb_rstring_len(c_str));
-            if (len2 != 5 or !std.mem.eql(u8, p2[0..len2], "world")) return Value.qfalse.raw();
+            if (len2 != 5 or !std.mem.eql(u8, p2[0..len2], "world")) return hp.c_qfalse;
             return c_str;
         }
 
@@ -4475,25 +4475,25 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
             const np = rb_rstring_ptr(non_ascii) orelse return Value.qnil.raw();
             np[0] = 0xc3;
             np[1] = 0xa9; // "é"
-            if (rb_enc_str_asciionly_p(non_ascii) != 0) return Value.qfalse.raw();
-            if (rb_enc_str_coderange(non_ascii) == 0) return Value.qfalse.raw();
+            if (rb_enc_str_asciionly_p(non_ascii) != 0) return hp.c_qfalse;
+            if (rb_enc_str_coderange(non_ascii) == 0) return hp.c_qfalse;
 
             const h = rb_hash_new();
             _ = rb_hash_aset(h, k, non_ascii);
             const got = rb_hash_aref(h, rb_str_new_cstr("key"));
             const id = rb_intern_str(k);
             const sym_eq = rb_intern("key") == id;
-            if (!sym_eq) return Value.qfalse.raw();
+            if (!sym_eq) return hp.c_qfalse;
             return got;
         }
 
         fn frozenPtrStability(_: usize, c_str: usize) callconv(.c) usize {
             var s = c_str;
-            const p1 = rb_rstring_ptr(s) orelse return Value.qfalse.raw();
-            const cstr = rb_string_value_cstr(&s) orelse return Value.qfalse.raw();
+            const p1 = rb_rstring_ptr(s) orelse return hp.c_qfalse;
+            const cstr = rb_string_value_cstr(&s) orelse return hp.c_qfalse;
             // Must reuse the same immutable buffer without freeing p1.
-            if (@intFromPtr(p1) != @intFromPtr(cstr)) return Value.qfalse.raw();
-            return if (std.mem.eql(u8, std.mem.span(cstr), "frozen_val")) Value.qtrue.raw() else Value.qfalse.raw();
+            if (@intFromPtr(p1) != @intFromPtr(cstr)) return hp.c_qfalse;
+            return if (std.mem.eql(u8, std.mem.span(cstr), "frozen_val")) Value.qtrue.raw() else hp.c_qfalse;
         }
 
         fn allocDirty(_: usize) callconv(.c) usize {
@@ -4513,8 +4513,8 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
             // which runs Ruby and dirties `s2`. `cextAllocAdapter` exit must flush `s2`.
             const a1 = rb_str_new_cstr("one");
             const a2 = rb_str_new_cstr("two");
-            const p1 = rb_rstring_ptr(a1) orelse return Value.qfalse.raw();
-            const p2 = rb_rstring_ptr(a2) orelse return Value.qfalse.raw();
+            const p1 = rb_rstring_ptr(a1) orelse return hp.c_qfalse;
+            const p2 = rb_rstring_ptr(a2) orelse return hp.c_qfalse;
             p1[0] = '1';
             p2[0] = '2';
             const s2 = rb_obj_alloc(c_cls);
@@ -4522,7 +4522,7 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
             // (do not call `syncStringRead` here — read live `RString.slice()` directly).
             const rt = getActiveRuntime();
             const live = toVal(rt, s2).cast(RString).slice();
-            return if (std.mem.eql(u8, live, "Yef")) s2 else Value.qfalse.raw();
+            return if (std.mem.eql(u8, live, "Yef")) s2 else hp.c_qfalse;
         }
 
         fn blockDirty(yielded: usize, _: usize, _: c_int, _: ?[*]const usize, _: usize) callconv(.c) usize {
@@ -4841,14 +4841,14 @@ test "RARRAY_CONST_PTR is aligned, roots element handles across GC, and stays co
     {
         const Helpers = struct {
             fn checkShared(_: usize, c_ary: usize) callconv(.c) usize {
-                const first = rb_rarray_const_ptr(c_ary) orelse return Value.qfalse.raw();
-                if (@intFromPtr(first) % @alignOf(usize) != 0) return Value.qfalse.raw();
+                const first = rb_rarray_const_ptr(c_ary) orelse return hp.c_qfalse;
+                if (@intFromPtr(first) % @alignOf(usize) != 0) return hp.c_qfalse;
                 for (0..200) |_| {
-                    const again = rb_rarray_const_ptr(c_ary) orelse return Value.qfalse.raw();
-                    if (again != first) return Value.qfalse.raw();
-                    if (rb_rstring_len(again[0]) != 2) return Value.qfalse.raw();
-                    if (rb_rstring_len(again[1]) != 2) return Value.qfalse.raw();
-                    if (rb_rstring_len(again[2]) != 2) return Value.qfalse.raw();
+                    const again = rb_rarray_const_ptr(c_ary) orelse return hp.c_qfalse;
+                    if (again != first) return hp.c_qfalse;
+                    if (rb_rstring_len(again[0]) != 2) return hp.c_qfalse;
+                    if (rb_rstring_len(again[1]) != 2) return hp.c_qfalse;
+                    if (rb_rstring_len(again[2]) != 2) return hp.c_qfalse;
                 }
                 return rb_uint2inum(@intFromPtr(first));
             }
@@ -4910,7 +4910,7 @@ test "rb_str_new_frozen, rb_obj_is_proc, rb_proc_arity and rb_proc_call" {
 
         fn notProcIsQfalse(recv: usize, obj: usize) callconv(.c) usize {
             _ = recv;
-            return Value.fromBool(rb_obj_is_proc(obj) == Value.qfalse.raw()).raw();
+            return Value.fromBool(rb_obj_is_proc(obj) == hp.c_qfalse).raw();
         }
     };
 

@@ -149,9 +149,10 @@ static inline int rb_tolower(int c) { return rb_isupper(c) ? (c | 0x20) : c; }
 #define TOUPPER rb_toupper
 #define TOLOWER rb_tolower
 
-/* Special constants matching ZRuby's Value tags */
+/* Special constants matching ZRuby's Value tags, except false: C sees it as 0,
+   so `if (v)` on a returned VALUE tests truthiness the way extensions expect. */
 enum ruby_special_consts {
-    RUBY_Qfalse = 0x04,
+    RUBY_Qfalse = 0x00,
     RUBY_Qtrue  = 0x14,
     RUBY_Qnil   = 0x24,
 
@@ -235,7 +236,7 @@ enum ruby_value_type {
 #define T_MASK   RUBY_T_MASK
 
 /* Immediate and type predicates */
-#define RB_TEST(v) ((VALUE)(v) != 0 && (VALUE)(v) != RUBY_Qfalse && (VALUE)(v) != RUBY_Qnil && (VALUE)(v) != RUBY_Qundef)
+#define RB_TEST(v) ((VALUE)(v) != RUBY_Qfalse && (VALUE)(v) != RUBY_Qnil && (VALUE)(v) != RUBY_Qundef)
 #define RTEST(v) RB_TEST(v)
 #define RB_NIL_P(v) ((VALUE)(v) == RUBY_Qnil)
 #define NIL_P(v) RB_NIL_P(v)
