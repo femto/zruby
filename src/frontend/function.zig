@@ -1595,7 +1595,7 @@ pub const Function = struct {
                     },
                     inline .call, .callself => |c| if (c.flags.super or c.flags.has_forward) return false,
                     // Frame reads the splice replaces, and ordinary instructions.
-                    .alen, .aset, .aget, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
+                    .alen, .aset, .aget, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
                 }
             }
         }
@@ -3268,7 +3268,7 @@ test "a value the instruction builds itself has an exact class" {
 
     const cfg = try compileScope(allocator, "<exact:test>",
         \\ def f(x)
-        \\   [[1], {}, "s", "#{x}", 1..x, /r/, [*x]]
+        \\   [[1], {}, "s", "#{x}", 1..x, 1..2, /r/, [*x]]
         \\ end
     );
     defer cfg.deinit();
@@ -3283,7 +3283,7 @@ test "a value the instruction builds itself has an exact class" {
         while (it.next()) |insn| {
             const name = types[insn.id].exactClassName();
             switch (insn.data) {
-                .new_array, .loadarray, .new_hash, .loadstr, .concatstring, .newrange, .loadregexp, .loadfrozencore => {
+                .new_array, .loadarray, .new_hash, .loadstr, .concatstring, .newrange, .loadrange, .loadregexp, .loadfrozencore => {
                     try std.testing.expect(name != null);
                     exact += 1;
                 },
@@ -3296,7 +3296,7 @@ test "a value the instruction builds itself has an exact class" {
             }
         }
     }
-    try std.testing.expect(exact >= 7);
+    try std.testing.expect(exact >= 8);
 }
 
 test "user code binds its FrozenCore helper calls and nothing else" {

@@ -429,7 +429,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
         .escape_block => |x| types[x.block.resolve().id],
         .loadcref => .initOne(.cref),
         .loadfrozencore => TypeSet.initOne(.object).withExactClass(frozen_core),
-        .newrange => TypeSet.top.withExactClass("Range"),
+        .newrange, .loadrange => TypeSet.top.withExactClass("Range"),
         .loadrootcbase => .initOne(.class),
         // The interpreter dispatches on this same table.
         .invokebuiltin => |x| primitive.all_table[x.index].returns,
@@ -856,7 +856,7 @@ fn frozenTransfer(insn: *Insn, facts: []const Frozen, types: []const TypeSet, bi
     const t = types[insn.id];
     if (!t.isBottom() and t.atoms.subsetOf(always_frozen)) return .yes;
     switch (insn.data) {
-        .loadstr, .loadarray, .loadregexp => return .yes,
+        .loadstr, .loadarray, .loadrange, .loadregexp => return .yes,
         .checkenc => |x| return facts[x.in.resolve().id],
         .guardtype => |x| return facts[x.in.resolve().id],
         .phi => |x| {

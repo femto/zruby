@@ -1021,9 +1021,15 @@ pub const RCRef = struct {
     }
 };
 
-pub fn primitiveSetEndProc(rt: *Runtime, blk: Value) Error!Value {
+pub fn primitiveSetEndProc(rt: *Runtime, blk: Value, once: Value) Error!Value {
     if (!blk.isLayout(.block)) {
         return rt.raisef(rt.eTypeError, "wrong argument type {s} (expected Proc)", .{rt.nameOfClassOf(blk)});
+    }
+    // An `END` block registers once, however many times its site runs.
+    if (once.isTruthy()) {
+        const seq = blk.cast(RBlock).iseq.cast(RISeq);
+        if (seq.end_registered) return blk;
+        seq.end_registered = true;
     }
     return rt.setEndProc(blk);
 }

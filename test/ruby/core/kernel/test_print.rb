@@ -10,14 +10,6 @@ class TestKernelPrint < ZRuby::TestCase
     $stdout = orig
   end
 
-  def quietly
-    orig = $VERBOSE
-    $VERBOSE = nil
-    yield
-  ensure
-    $VERBOSE = orig
-  end
-
   def test_kernel_print_calls_write_directly_on_stdout
     # String inherits private Kernel#print; Kernel#print must call $stdout.write, not $stdout.print.
     s = +""
@@ -42,37 +34,8 @@ class TestKernelPrint < ZRuby::TestCase
     assert_equal [[:write, Integer, 123], [:write, NilClass, nil], [:write, Symbol, :sym]], seen
   end
 
-  def test_kernel_print_separators_and_stdout_capture
-    orig_fs = $,
-    orig_rs = $\
-    seen = []
-    out = Object.new
-    out.define_singleton_method(:write) do |a|
-      seen << a
-      if a == "first"
-        $, = ";"
-        $\ = "?"
-      end
-    end
-    begin
-      with_stdout(out) do
-        print
-        quietly do
-          $, = ","
-          $\ = "!"
-          print "a", "b"
-          print "first", "second", "third"
-        end
-      end
-    ensure
-      quietly do
-        $, = orig_fs
-        $\ = orig_rs
-      end
-    end
-    assert_equal ["a", ",", "b", "!", "first", ";", "second", ";", "third", "?"], seen
-
-    # $stdout is captured once per print call, and private #write is still invoked.
+  def test_kernel_print_captures_stdout_once
+    # Private #write is still invoked.
     first_seen = []
     second_seen = []
     second = Object.new
@@ -90,31 +53,18 @@ class TestKernelPrint < ZRuby::TestCase
     assert_equal [], second_seen
   end
 
-  def test_io_print_raw_args_separators_and_non_string_to_s
+  def test_io_print_passes_raw_args_to_write
     r, w = IO.pipe
-    orig_fs = $,
-    orig_rs = $\
     begin
       seen = []
       w.define_singleton_method(:write) do |arg|
         seen << [arg.class, arg]
         arg.to_s.bytesize
       end
-      quietly do
-        $, = ","
-        $\ = "!"
-        assert_nil w.print
-        assert_nil w.print(123, nil, :sym)
-      end
-      assert_equal [
-        [String, "!"],
-        [Integer, 123], [String, ","], [NilClass, nil], [String, ","], [Symbol, :sym], [String, "!"]
-      ], seen
+      assert_nil w.print
+      assert_nil w.print(123, nil, :sym)
+      assert_equal [[Integer, 123], [NilClass, nil], [Symbol, :sym]], seen
     ensure
-      quietly do
-        $, = orig_fs
-        $\ = orig_rs
-      end
       r.close
       w.close
     end

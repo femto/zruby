@@ -1,0 +1,6 @@
+incompatible(no-separator-globals):English aliases $FS to $;
+incompatible(no-separator-globals):English aliases $FIELD_SEPARATOR to $;
+incompatible(no-separator-globals):English aliases $OFS to $,
+incompatible(no-separator-globals):English aliases $OUTPUT_FIELD_SEPARATOR to $,
+incompatible(no-separator-globals):English aliases $ORS to $\
+incompatible(no-separator-globals):English aliases $OUTPUT_RECORD_SEPARATOR to $\

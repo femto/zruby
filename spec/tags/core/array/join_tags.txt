@@ -1,0 +1,3 @@
+incompatible(no-separator-globals):Array#join with default separator returns a string formed by concatenating each String element separated by $,
+incompatible(no-separator-globals):Array#join with default separator when $, is not nil warns
+incompatible(no-separator-globals):Array#join with $, separates elements with default separator when the passed separator is nil

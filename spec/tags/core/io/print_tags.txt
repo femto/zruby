@@ -1,1 +1,5 @@
 incompatible(no-dollar-underscore):IO#print writes $_.to_s followed by $\ (if any) to the stream if no arguments given
+incompatible(no-separator-globals):IO#print returns nil
+incompatible(no-separator-globals):IO#print calls obj.to_s and not obj.to_str then writes the record separator
+incompatible(no-separator-globals):IO#print writes each obj.to_s to the stream separated by $, (if any) and appends $\ (if any) given multiple objects
+incompatible(no-separator-globals):IO#print raises IOError on closed stream

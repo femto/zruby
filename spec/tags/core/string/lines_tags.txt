@@ -1,2 +1,3 @@
 incompatible(utf8-only):String#lines does not split lines for dummy UTF-16
 incompatible(utf8-only):String#lines raises Encoding::ConverterNotFoundError for dummy UTF-7
+incompatible(no-separator-globals):String#lines uses $/ as the separator when none is given

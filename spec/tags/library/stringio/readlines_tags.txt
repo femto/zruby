@@ -1,2 +1,3 @@
 incompatible(no-dollar-underscore):StringIO#readlines when passed [separator] does not change $_
 incompatible(no-dollar-underscore):StringIO#readlines when passed no argument does not change $_
+incompatible(no-separator-globals):StringIO#readlines when passed no argument returns an Array containing lines based on $/

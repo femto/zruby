@@ -203,6 +203,8 @@ pub const RISeq = extern struct {
     sealed: bool,
     lock: Lock,
     leaf: Leaf,
+    /// Set once an `END` block's body is registered.
+    end_registered: bool = false,
 
     const Self = @This();
 

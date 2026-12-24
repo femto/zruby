@@ -1,1 +1,1 @@
-fails:Regexps with modifiers supports /o (once)
+incompatible(no-regexp-once):Regexps with modifiers supports /o (once)
