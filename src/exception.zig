@@ -194,6 +194,11 @@ pub const RException = struct {
         return out.get();
     }
 
+    /// `Primitive.rb_exc_stored_message(exc)`: the message `exc` was given, or nil.
+    pub fn primStoredMessage(_: *Runtime, recv: Value) Error!Value {
+        return recv.cast(RException).message;
+    }
+
     pub fn primSetBacktrace(rt: *Runtime, recv: Value, bt: Value, locs: Value) Error!Value {
         if (!bt.isFalse()) rt.heap.writeRef(recv, &recv.cast(RException).backtrace, bt);
         if (!locs.isFalse()) rt.heap.writeRef(recv, &recv.cast(RException).backtrace_locations, locs);
