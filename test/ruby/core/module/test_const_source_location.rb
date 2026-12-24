@@ -53,7 +53,7 @@ class TestConstSourceLocation < ZRuby::TestCase
     Struct.new("ConstSourceLocation", :a)
     assert_equal [__FILE__, __LINE__ - 1], Struct.const_source_location(:ConstSourceLocation)
   ensure
-    Struct.send(:remove_const, :ConstSourceLocation)
+    Struct.send(:remove_const, :ConstSourceLocation) if Struct.const_defined?(:ConstSourceLocation, false)
   end
 
   def test_removing_and_setting_again
