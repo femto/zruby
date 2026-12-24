@@ -1,0 +1,3 @@
+incompatible(no-separator-globals):StringIO#puts when passed an Array does not honor the global output record separator $\
+incompatible(no-separator-globals):StringIO#puts when passed 1 or more objects does not honor the global output record separator $\
+incompatible(no-separator-globals):StringIO#puts when passed no arguments does not honor the global output record separator $\

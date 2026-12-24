@@ -1,0 +1,1 @@
+incompatible(no-separator-globals):Kernel#p is not affected by setting $\, $/ or $,
