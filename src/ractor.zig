@@ -920,7 +920,8 @@ fn kind(rt: *Runtime, v: Value) Kind {
     return switch (v.header().bits.layout) {
         .class, .module, .iclass, .ractor, .port => .always,
         .block => .proc,
-        // A WeakMap's entries are whatever was put in, shareable or not.
+        // A WeakMap changes even when frozen: collection drops entries whose key or
+        // value died.
         .io, .data, .thread, .fiber, .bound_method, .weak_map => .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
         .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .cref, .ivar_type, .method_type => .never,
