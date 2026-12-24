@@ -626,7 +626,7 @@ pub const RMethod = struct {
         const bm = b.entry.cast(RMethod);
         if (am.def == bm.def) return Value.qtrue;
         if (am.body().kind == .missing and bm.body().kind == .missing) {
-            return Value.fromBool(am.name == bm.name);
+            return Value.fromBool(am.body().original_id == bm.body().original_id);
         }
         return Value.qfalse;
     }
@@ -636,7 +636,7 @@ pub const RMethod = struct {
         const m = recv.cast(RMethodObj);
         const entry = m.entry.cast(RMethod);
         const body_hash = switch (entry.body().kind) {
-            .missing => object.immediateHash(entry.name.toValue().raw()),
+            .missing => object.immediateHash(entry.body().original_id.toValue().raw()),
             .native => object.immediateHash(entry.body().func()),
             else => referenceHash(entry.def),
         };

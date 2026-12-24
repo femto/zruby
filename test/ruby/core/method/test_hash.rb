@@ -37,6 +37,17 @@ class TestMethodHash < ZRuby::TestCase
     obj = Anything.new
     assert_equal obj.method(:a).hash, obj.method(:a).hash
     refute_equal obj.method(:a).hash, obj.method(:b).hash
+
+    # Compared by the name they were looked up by, not the one they're defined as.
+    klass = Class.new(Anything)
+    obj = klass.new
+    missing = obj.method(:a)
+    klass.define_method(:x, missing)
+    klass.define_method(:y, missing)
+    assert_equal obj.method(:x), obj.method(:y)
+    assert_equal obj.method(:x), missing
+    assert_equal 1, [obj.method(:x), obj.method(:y), missing].map(&:hash).uniq.size
+    refute_equal obj.method(:x), obj.method(:b)
   end
 
   def test_methods_as_hash_keys
