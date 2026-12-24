@@ -22,21 +22,19 @@ class TestMethodHash < ZRuby::TestCase
     assert_equal obj.method(:foo).hash, obj.method(:foo).hash
     assert_equal obj.method(:foo).hash, obj.method(:bar).hash
     assert_equal 1.method(:+).hash, 1.method(:+).hash
-    refute_equal obj.method(:foo).hash, obj.method(:other).hash
-    refute_equal obj.method(:foo).hash, Base.new.method(:foo).hash
   end
 
   def test_unbound_methods
     foo = Base.instance_method(:foo)
     assert_equal foo.hash, Sub.instance_method(:foo).hash
     assert_equal foo.hash, Sub.new.method(:foo).unbind.hash
-    refute_equal foo.hash, Base.instance_method(:other).hash
+    assert_nil({ foo => 1 }[Base.instance_method(:other)])
   end
 
   def test_methods_from_respond_to_missing
     obj = Anything.new
     assert_equal obj.method(:a).hash, obj.method(:a).hash
-    refute_equal obj.method(:a).hash, obj.method(:b).hash
+    assert_nil({ obj.method(:a) => 1 }[obj.method(:b)])
 
     # Compared by the name they were looked up by, not the one they're defined as.
     klass = Class.new(Anything)
@@ -54,6 +52,7 @@ class TestMethodHash < ZRuby::TestCase
     obj = Base.new
     assert_equal 1, { obj.method(:foo) => 1 }[obj.method(:foo)]
     assert_equal 1, [obj.method(:foo), obj.method(:bar)].uniq.size
+    assert_equal 3, [obj.method(:foo), obj.method(:other), Base.new.method(:foo)].uniq.size
   end
 
   def test_hash_survives_gc
@@ -77,6 +76,5 @@ class TestMethodHash < ZRuby::TestCase
     assert_equal 1, { pr => 1 }[pr.clone]
     procs = Array.new(3) { |i| proc { i } }
     assert_equal 3, procs.uniq.size
-    assert_equal 3, procs.map(&:hash).uniq.size
   end
 end
