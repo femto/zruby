@@ -84,6 +84,35 @@ pub const ReturnRule = struct {
 /// The most arguments `get` reads the types of. Past it an argument is ⊤.
 const max_typed_args = 8;
 
+pub const exact_ancestors = std.StaticStringMap([]const []const u8).initComptime(.{
+    .{ "Integer", &.{ "Integer", "Numeric", "Comparable", "Object", "Kernel", "BasicObject" } },
+    .{ "Float", &.{ "Float", "Numeric", "Comparable", "Object", "Kernel", "BasicObject" } },
+    .{ "Symbol", &.{ "Symbol", "Comparable", "Object", "Kernel", "BasicObject" } },
+    .{ "NilClass", &.{ "NilClass", "Object", "Kernel", "BasicObject" } },
+    .{ "TrueClass", &.{ "TrueClass", "Object", "Kernel", "BasicObject" } },
+    .{ "FalseClass", &.{ "FalseClass", "Object", "Kernel", "BasicObject" } },
+    .{ "String", &.{ "String", "Comparable", "Object", "Kernel", "BasicObject" } },
+    .{ "Array", &.{ "Array", "Enumerable", "Object", "Kernel", "BasicObject" } },
+    .{ "Hash", &.{ "Hash", "Enumerable", "Object", "Kernel", "BasicObject" } },
+    .{ "Regexp", &.{ "Regexp", "Object", "Kernel", "BasicObject" } },
+    .{ "Range", &.{ "Range", "Enumerable", "Object", "Kernel", "BasicObject" } },
+    .{ frozen_core, &.{ frozen_core, "Object", "Kernel", "BasicObject" } },
+});
+
+fn methodOwner(class: []const u8, name: []const u8) []const u8 {
+    const chain = exact_ancestors.get(class) orelse return class;
+    for (chain) |a| {
+        const key: signature.Key = .{ .class = a, .method = name, .singleton = false };
+        const start, const end = std.sort.equalRange(signature.Signature, &rbs.signatures, key, orderKey);
+        if (start != end) return a;
+    }
+    return class;
+}
+
+fn orderKey(key: signature.Key, row: signature.Signature) std.math.Order {
+    return key.order(row.key());
+}
+
 pub const ReturnTable = struct {
     /// Sorted by name, so each name's overloads are one run.
     rules: []const ReturnRule,
@@ -131,12 +160,13 @@ pub const ReturnTable = struct {
     /// (a `coerce`, an implicit conversion), and every overload at the arity is met.
     pub fn get(self: ReturnTable, class: []const u8, name: []const u8, recv: TypeSet, argc: usize, args: []const TypeSet) ?TypeSet {
         std.debug.assert(args.len <= argc);
+        const owner = methodOwner(class, name);
         const typed = args[0..@min(args.len, max_typed_args)];
         var all: ?TypeSet = null;
         var picked: ?TypeSet = null;
         var covered: [max_typed_args]Atoms = @splat(.empty);
         for (self.named(name)) |r| {
-            if (!std.mem.eql(u8, r.class, class)) continue;
+            if (!std.mem.eql(u8, r.class, owner)) continue;
             if (!r.accepts(argc)) continue;
             all = (all orelse TypeSet.bottom).meet(r.resultFor(recv));
 
@@ -157,8 +187,9 @@ pub const ReturnTable = struct {
 
     pub fn getStr(self: ReturnTable, class: []const u8, name: []const u8, argc: usize) StrFact {
         var out: StrFact = .{};
+        const owner = methodOwner(class, name);
         for (self.named(name)) |r| {
-            if (!std.mem.eql(u8, r.class, class) or !r.accepts(argc)) continue;
+            if (!std.mem.eql(u8, r.class, owner) or !r.accepts(argc)) continue;
             out = .merge(out, r.str);
         }
         return if (out.isBottom()) .top else out;
@@ -166,8 +197,9 @@ pub const ReturnTable = struct {
 
     pub fn getFrozen(self: ReturnTable, class: []const u8, name: []const u8, argc: usize) bool {
         var any = false;
+        const owner = methodOwner(class, name);
         for (self.named(name)) |r| {
-            if (!std.mem.eql(u8, r.class, class) or !r.accepts(argc)) continue;
+            if (!std.mem.eql(u8, r.class, owner) or !r.accepts(argc)) continue;
             if (!r.frozen) return false;
             any = true;
         }
@@ -1459,6 +1491,18 @@ test "an argument binds to the parameter its position reaches" {
     try std.testing.expect(rule.param(5, 2).isOnly(.symbol));
     try std.testing.expect(rule.param(5, 3).isOnly(.symbol));
     try std.testing.expect(rule.param(5, 4).isOnly(.array));
+}
+
+test "a call takes the signature of the ancestor that defines the method" {
+    const t = builtin_return_types;
+    const fixnum = TypeSet.initOne(.fixnum);
+    const bools = TypeSet.initMany(&.{ .true_, .false_ });
+    // `Kernel#itself`, `Comparable#between?`, `Kernel#frozen?`.
+    try std.testing.expect(t.get("Integer", "itself", fixnum, 0, &.{}).?.eql(fixnum));
+    try std.testing.expect(t.get("String", "between?", .initOne(.string), 2, &.{}).?.eql(bools));
+    try std.testing.expect(t.get("Array", "frozen?", .initOne(.array), 0, &.{}).?.eql(bools));
+    // `String#to_s` is the String's own, not `Kernel#to_s`.
+    try std.testing.expect(t.get("String", "to_s", .initOne(.string), 0, &.{}).?.isOnly(.string));
 }
 
 test "a return type the lattice has no element for is dropped, not widened" {

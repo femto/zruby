@@ -21,6 +21,7 @@ const primitiveDefineMethod = @import("method.zig").primitiveDefineMethod;
 const RISeq = @import("iseq.zig").RISeq;
 const WeakList = @import("weak_list.zig").WeakList;
 const Arity = @import("frontend/function.zig").Arity;
+const type_lattice = @import("frontend/type_lattice.zig");
 const Lock = @import("frontend/function.zig").Lock;
 const object = @import("object.zig");
 const env = @import("env.zig");
@@ -2323,6 +2324,25 @@ pub const Runtime = struct {
         if (self.unsigned_builtins.items.len == 0) return;
         for (self.unsigned_builtins.items) |m| std.debug.print("no RBS signature: {s}\n", .{m});
         std.debug.panic("{d} builtin methods have no RBS signature", .{self.unsigned_builtins.items.len});
+    }
+
+    /// The compiler finds a builtin call's signature through the ancestors it was
+    /// built with, `type_lattice.exact_ancestors`. Run when booting ends.
+    pub fn checkExactAncestors(self: *Runtime) !void {
+        const fields = .{ "cInteger", "cFloat", "cSymbol", "cNilClass", "cTrueClass", "cFalseClass", "cString", "cArray", "cHash", "cRegexp", "cRange", "cFrozenCore" };
+        inline for (fields) |field| {
+            const ancestors = try RClass.modAncestors(self, @field(self, field));
+            const class = @field(self, field).cast(RClass).permanentName().?;
+            const want = type_lattice.exact_ancestors.get(class) orelse std.debug.panic("type_lattice.exact_ancestors has no {s}", .{class});
+            const got = ancestors.cast(RArray).slice();
+            const same = got.len == want.len and for (got, want) |m, w| {
+                if (!std.mem.eql(u8, m.cast(RClass).permanentName() orelse "", w)) break false;
+            } else true;
+            if (!same) {
+                for (got) |m| std.debug.print("  {s}\n", .{m.cast(RClass).permanentName() orelse "(anonymous)"});
+                std.debug.panic("{s}'s ancestors aren't the ones type_lattice.exact_ancestors lists", .{class});
+            }
+        }
     }
 
     const MethodHook = enum { added, removed, undefined };
