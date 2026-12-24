@@ -717,13 +717,14 @@ pub const RClass = extern struct {
     pub fn constRemove(self: *RClass, heap: *Heap, name: SymbolId) void {
         if (!self.constTable().isHeapObject()) return;
         _ = self.constTable().cast(IdTable).remove(heap, name);
+        self.clearConstLocation(heap, name);
     }
 
     pub fn removeAutoloadPlaceholder(self: *RClass, heap: *Heap, name: SymbolId) void {
         std.debug.assert(self.constTable().isHeapObject());
 
         if (self.isAutoload(name)) {
-            _ = self.constTable().cast(IdTable).remove(heap, name);
+            self.constRemove(heap, name);
         }
     }
 
@@ -800,13 +801,15 @@ pub const RClass = extern struct {
 
     /// Null clears what an earlier value of the constant left.
     pub fn setConstLocation(self: *RClass, rt: *Runtime, name: SymbolId, location: ?ConstLocation) !void {
-        const loc = location orelse {
-            if (self.constLocationTable().isHeapObject()) _ = self.constLocationTable().cast(IdTable).remove(rt.heap, name);
-            return;
-        };
+        const loc = location orelse return self.clearConstLocation(rt.heap, name);
         const scope = rt.newScope();
         defer scope.release();
         try tablePut(rt, scope.hold(RClass, Value.fromHeapPtr(self)), "const_locations", name, loc.toValue());
+    }
+
+    fn clearConstLocation(self: *RClass, heap: *Heap, name: SymbolId) void {
+        if (!self.constLocationTable().isHeapObject()) return;
+        _ = self.constLocationTable().cast(IdTable).remove(heap, name);
     }
 
     fn constLocation(self: *RClass, name: SymbolId) ?ConstLocation {
@@ -3180,6 +3183,24 @@ test "Module#constants lists public constants, an ancestor's too unless inherit 
         \\ mod.singleton_class.constants].inspect
     );
     try testing.expectEqualStrings("[[:X], [:Z], true, true, false, true, [:Const]]", v.cast(RString).slice());
+}
+
+test "a removed constant leaves no location behind" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const mod = try vm.evalString(mem,
+        \\module Removed; KEPT = 1; GONE = 2; end
+        \\Removed.autoload(:Unloaded, "/not/there.rb")
+        \\Removed.send(:remove_const, :GONE)
+        \\Removed.send(:remove_const, :Unloaded)
+        \\Removed
+    );
+    const cls = mod.cast(RClass);
+    try testing.expect(cls.constLocation(try vm.vm.rt.intern("KEPT")) != null);
+    try testing.expect(cls.constLocation(try vm.vm.rt.intern("GONE")) == null);
+    try testing.expect(cls.constLocation(try vm.vm.rt.intern("Unloaded")) == null);
 }
 
 test "remove_const takes a constant out of its own module and returns its value" {
