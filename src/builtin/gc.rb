@@ -72,15 +72,6 @@ module ObjectSpace
 
     Primitive.rb_weakmap_setup(self)
 
-    # A copy starts with the same entries; the two maps change independently.
-    # @frozen
-    #: (untyped) -> self
-    def initialize_copy orig
-      super
-      orig.each { |k, v| Primitive.rb_weakmap_aset(self, k, v) }
-      self
-    end
-
     # @frozen
     #: (untyped) -> untyped
     def [] key
