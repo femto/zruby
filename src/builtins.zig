@@ -88,6 +88,7 @@ pub const lazy_features = [_]Feature{
     .{ .name = "zruby/prism", .file = "<internal:zruby/prism>", .source = @embedFile("builtin/zruby/prism.rb") },
     .{ .name = "zruby/io_console", .file = "<internal:zruby/io_console>", .source = @embedFile("builtin/zruby/io_console.rb") },
     .{ .name = "zruby/etc", .file = "<internal:zruby/etc>", .source = @embedFile("builtin/zruby/etc.rb") },
+    .{ .name = "zruby/syslog", .file = "<internal:zruby/syslog>", .source = @embedFile("builtin/zruby/syslog.rb") },
     .{ .name = "zruby/psych", .file = "<internal:zruby/psych>", .source = @embedFile("builtin/zruby/psych.rb") },
     .{ .name = "zruby/mkmf", .file = "<internal:zruby/mkmf>", .source = @embedFile("builtin/zruby/mkmf.rb") },
     .{ .name = "zruby/types", .file = "<internal:zruby/types>", .source = @embedFile("builtin/zruby/types.rb") },

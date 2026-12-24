@@ -19,26 +19,6 @@ load_error	spec/ruby/library/objectspace/reachable_objects_from_spec.rb
 load_error	spec/ruby/library/objectspace/trace_object_allocations_spec.rb
 load_error	spec/ruby/library/ripper/lex_spec.rb
 load_error	spec/ruby/library/ripper/sexp_spec.rb
-load_error	spec/ruby/library/syslog/alert_spec.rb
-load_error	spec/ruby/library/syslog/close_spec.rb
-load_error	spec/ruby/library/syslog/constants_spec.rb
-load_error	spec/ruby/library/syslog/crit_spec.rb
-load_error	spec/ruby/library/syslog/debug_spec.rb
-load_error	spec/ruby/library/syslog/emerg_spec.rb
-load_error	spec/ruby/library/syslog/err_spec.rb
-load_error	spec/ruby/library/syslog/facility_spec.rb
-load_error	spec/ruby/library/syslog/ident_spec.rb
-load_error	spec/ruby/library/syslog/info_spec.rb
-load_error	spec/ruby/library/syslog/inspect_spec.rb
-load_error	spec/ruby/library/syslog/instance_spec.rb
-load_error	spec/ruby/library/syslog/log_spec.rb
-load_error	spec/ruby/library/syslog/mask_spec.rb
-load_error	spec/ruby/library/syslog/notice_spec.rb
-load_error	spec/ruby/library/syslog/open_spec.rb
-load_error	spec/ruby/library/syslog/opened_spec.rb
-load_error	spec/ruby/library/syslog/options_spec.rb
-load_error	spec/ruby/library/syslog/reopen_spec.rb
-load_error	spec/ruby/library/syslog/warning_spec.rb
 no_finish ()	spec/ruby/core/kernel/require_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb

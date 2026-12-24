@@ -289,5 +289,6 @@ module ZRuby
   Primitive.rb_autoload(self, :IOConsole, Primitive.rb_lazy_builtin_index(:"zruby/io_console"))
   Primitive.rb_autoload(self, :Etc, Primitive.rb_lazy_builtin_index(:"zruby/etc"))
   Primitive.rb_autoload(self, :MkMf, Primitive.rb_lazy_builtin_index(:"zruby/mkmf"))
+  Primitive.rb_autoload(self, :Syslog, Primitive.rb_lazy_builtin_index(:"zruby/syslog"))
   Primitive.rb_autoload(self, :Types, Primitive.rb_lazy_builtin_index(:"zruby/types"))
 end
