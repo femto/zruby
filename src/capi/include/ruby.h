@@ -528,6 +528,7 @@ const VALUE *rb_rarray_const_ptr(VALUE ary);
 VALUE rb_ary_entry(VALUE ary, long offset);
 
 #define RARRAY_LEN(a) rb_rarray_len(a)
+static inline long rb_array_len(VALUE ary) { return RARRAY_LEN(ary); }
 #define RARRAY_LENINT(a) ((int)RARRAY_LEN(a))
 #define RARRAY_CONST_PTR(a) rb_rarray_const_ptr(a)
 #define RARRAY_AREF(a, i) rb_ary_entry((a), (i))
@@ -790,6 +791,8 @@ VALUE rb_obj_alloc(VALUE klass);
 VALUE rb_obj_class(VALUE obj);
 VALUE rb_class_of(VALUE obj);
 VALUE rb_ary_subseq(VALUE ary, long beg, long len);
+VALUE rb_ary_includes(VALUE ary, VALUE item);
+VALUE rb_hash_clear(VALUE hash);
 VALUE rb_str_split(VALUE str, const char *sep);
 int rb_range_values(VALUE range, VALUE *begp, VALUE *endp, int *exclp);
 VALUE rb_range_beg_len(VALUE range, long *begp, long *lenp, long len, int err);

@@ -2134,6 +2134,12 @@ pub export fn rb_intern(name: [*:0]const u8) callconv(.c) usize {
     return symIdToCId(rt, sym_id);
 }
 
+/// Symbols are UTF-8 or binary, so the encoding adds nothing to the name.
+pub export fn rb_intern3(name: [*]const u8, len: c_long, enc: ?*anyopaque) callconv(.c) usize {
+    _ = enc;
+    return rb_intern2(name, len);
+}
+
 pub export fn rb_intern2(name: [*]const u8, len: c_long) callconv(.c) usize {
     const rt = getActiveRuntime();
     const sym_id = rt.intern(name[0..@intCast(len)]) catch |err| raiseErr(rt, err);
@@ -3965,6 +3971,34 @@ pub export fn rb_throw_obj(c_tag: usize, c_val: usize) callconv(.c) noreturn {
 pub export fn rb_throw(tag: [*:0]const u8, c_val: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
     rb_throw_obj(Value.fromSymbolId(unwrapIntern(rt, std.mem.span(tag))).raw(), c_val);
+}
+
+pub export fn rb_hash_clear(c_hash: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_hash), "clear", &.{})));
+}
+
+pub export fn rb_reg_new_str(c_src: usize, opts: c_int) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const regexp = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{Value.fromSymbolId(unwrapIntern(rt, "Regexp"))}));
+    return toC(rt, unwrap(rt, rt.callRuby(regexp, "new", &.{ toVal(rt, c_src), Value.fromInt(opts) })));
+}
+
+pub export fn rb_reg_new(src: [*]const u8, len: c_long, opts: c_int) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const str = unwrap(rt, rt.newString(src[0..@intCast(len)]));
+    return rb_reg_new_str(toC(rt, str), opts);
+}
+
+/// `re =~ str`
+pub export fn rb_reg_match(c_re: usize, c_str: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_re), "=~", &.{toVal(rt, c_str)})));
+}
+
+pub export fn rb_ary_includes(c_ary: usize, c_val: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_ary), "include?", &.{toVal(rt, c_val)})));
 }
 
 pub export fn rb_ary_subseq(c_ary: usize, beg: c_long, len: c_long) callconv(.c) usize {

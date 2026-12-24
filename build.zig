@@ -150,6 +150,9 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["CPP"] = {[cpp]s}
         \\  CONFIG["CXX"] = {[cxx]s}
         \\  CONFIG["CFLAGS"] = ""
+        \\  # Empty, but there: an extconf may read or append to them.
+        \\  %w[optflags debugflags cflags cxxflags cppflags].each {{ |k| CONFIG[k] = "" }}
+        \\  CONFIG["ARFLAGS"] = "rcu "
         \\  CONFIG["CCDLFLAGS"] = "-fPIC"
         \\  CONFIG["CXXFLAGS"] = ""
         \\  CONFIG["ARCH_FLAG"] = ""
@@ -768,6 +771,9 @@ fn builtinsDataSource(
     run.addFileArg(b.path("test/cruby/ext/pty/lib/expect.rb"));
     run.addArgs(&.{ "--embed-files", "headers", ".h" });
     run.addDirectoryArg(b.path("src/capi/include"));
+    // A directory argument is hashed by its path, so edits to a header would
+    // otherwise leave the embedded copy stale.
+    addDirectoryInputs(b, run, "src/capi/include");
     // Bundler reads these relative to its own source, which isn't on disk.
     run.addArgs(&.{ "--embed-files", "bundler_templates", "" });
     run.addDirectoryArg(b.path("test/cruby/lib/bundler/templates"));

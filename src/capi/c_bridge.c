@@ -754,6 +754,12 @@ extern void rb_num2short(void);
 extern void rb_num2ushort(void);
 extern void rb_must_asciicompat(void);
 extern void rb_class_of(void);
+extern void rb_ary_includes(void);
+extern void rb_intern3(void);
+extern void rb_hash_clear(void);
+extern void rb_reg_new_str(void);
+extern void rb_reg_new(void);
+extern void rb_reg_match(void);
 extern void rb_need_block(void);
 extern void rb_memerror(void);
 extern void rb_str_split(void);
@@ -917,7 +923,23 @@ void ruby_each_words(const char *str, void (*func)(const char *, int, void *), v
     }
 }
 
+/* ruby/vm.h: hooks for when the VM goes away, run from libc's atexit. */
+typedef struct rb_vm_struct ruby_vm_t;
+static void (*zruby_vm_exit_hooks[64])(ruby_vm_t *);
+static int zruby_vm_exit_hook_count;
+
+static void zruby_run_vm_exit_hooks(void) {
+    while (zruby_vm_exit_hook_count > 0) zruby_vm_exit_hooks[--zruby_vm_exit_hook_count](NULL);
+}
+
+void ruby_vm_at_exit(void (*func)(ruby_vm_t *)) {
+    if (zruby_vm_exit_hook_count == 0) atexit(zruby_run_vm_exit_hooks);
+    if (zruby_vm_exit_hook_count < (int)(sizeof(zruby_vm_exit_hooks) / sizeof(zruby_vm_exit_hooks[0])))
+        zruby_vm_exit_hooks[zruby_vm_exit_hook_count++] = func;
+}
+
 __attribute__((used)) void * const zruby_keep_symbols[] = {
+    (void *)ruby_vm_at_exit,
     (void *)rb_num_coerce_bin,
     (void *)rb_num_coerce_cmp,
     (void *)rb_num_coerce_relop,
@@ -936,6 +958,12 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_num2ushort,
     (void *)rb_must_asciicompat,
     (void *)rb_class_of,
+    (void *)rb_ary_includes,
+    (void *)rb_intern3,
+    (void *)rb_hash_clear,
+    (void *)rb_reg_new_str,
+    (void *)rb_reg_new,
+    (void *)rb_reg_match,
     (void *)rb_need_block,
     (void *)rb_memerror,
     (void *)rb_str_split,
