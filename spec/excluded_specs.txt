@@ -1,11 +1,8 @@
 load_error	spec/ruby/core/kernel/eval_spec.rb
-timeout	spec/ruby/core/kernel/exit_spec.rb
-timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
 timeout	spec/ruby/core/module/alias_method_spec.rb
 timeout	spec/ruby/core/process/exit_spec.rb
 timeout	spec/ruby/core/thread/raise_spec.rb
-timeout	spec/ruby/core/thread/report_on_exception_spec.rb
 crash	spec/ruby/core/thread/status_spec.rb
 crash	spec/ruby/core/thread/to_s_spec.rb
 load_error	spec/ruby/library/coverage/peek_result_spec.rb
@@ -48,18 +45,12 @@ load_error	spec/ruby/library/weakref/allocate_spec.rb
 load_error	spec/ruby/library/weakref/new_spec.rb
 load_error	spec/ruby/library/weakref/send_spec.rb
 load_error	spec/ruby/library/weakref/weakref_alive_spec.rb
-no_finish ()	spec/ruby/core/kernel/exit_spec.rb
-no_finish ()	spec/ruby/core/kernel/printf_spec.rb
 no_finish ()	spec/ruby/core/kernel/require_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
-no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
 combined_error	spec/ruby/core/kernel/warn_spec.rb
 combined_error	spec/ruby/core/module/autoload_spec.rb
-combined_error	spec/ruby/core/module/private_class_method_spec.rb
-combined_error	spec/ruby/core/module/public_class_method_spec.rb
-combined_error	spec/ruby/core/process/clock_gettime_spec.rb
 combined_error	spec/ruby/core/process/egid_spec.rb
 combined_error	spec/ruby/core/process/euid_spec.rb
 combined_error	spec/ruby/core/process/groups_spec.rb
@@ -68,7 +59,6 @@ combined_error	spec/ruby/core/process/setpriority_spec.rb
 combined_error	spec/ruby/core/process/status/wait_spec.rb
 combined_error	spec/ruby/core/process/uid_spec.rb
 combined_error	spec/ruby/core/process/wait_spec.rb
-combined_error	spec/ruby/core/unboundmethod/equal_value_spec.rb
 combined_error	spec/ruby/core/kernel/require_spec.rb
 combined_error	spec/ruby/core/kernel/require_relative_spec.rb
 combined_error	spec/ruby/core/kernel/load_spec.rb
