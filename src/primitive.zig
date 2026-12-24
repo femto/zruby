@@ -618,6 +618,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_openssl_kdf_pbkdf2_hmac", @import("openssl.zig").primKdfPbkdf2Hmac, .initOne(.string)),
     Builtin.of("rb_openssl_kdf_scrypt", @import("openssl.zig").primKdfScrypt, .initOne(.string)),
     Builtin.of("rb_openssl_cipher_aes", @import("openssl.zig").primCipherAes, .initOne(.string)),
+    Builtin.of("rb_openssl_cipher_aes_gcm", @import("openssl.zig").primCipherAesGcm, .initMany(&.{ .string, .nil })),
     Builtin.of("rb_openssl_random_bytes", @import("openssl.zig").primRandomBytes, .initOne(.string)),
     Builtin.of("rb_openssl_fixed_length_secure_compare", @import("openssl.zig").primFixedLengthSecureCompare, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_openssl_hex_encode", @import("openssl.zig").primHexEncode, .initOne(.string)),

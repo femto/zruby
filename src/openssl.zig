@@ -404,6 +404,52 @@ pub fn primCipherAes(rt: *Runtime, mode_v: Value, key_v: Value, iv_v: Value, dat
     return rt.newStringIn(out, .ascii_8bit);
 }
 
+// AES-GCM, whole message at once: std's AEAD has no streaming form, so the Ruby
+// side buffers until `final`. Encrypting returns the ciphertext then the 16-byte
+// tag; decrypting returns the plaintext, or nil when the tag doesn't verify.
+pub fn primCipherAesGcm(rt: *Runtime, key_v: Value, iv_v: Value, aad_v: Value, data_v: Value, encrypt_v: Value, tag_v: Value) Error!Value {
+    const key = key_v.cast(RString).slice();
+    const iv = iv_v.cast(RString).slice();
+    const aad = aad_v.cast(RString).slice();
+    const data = data_v.cast(RString).slice();
+    if (iv.len != 12) return rt.raiseWith(rt.eArgumentError, "only a 12-byte GCM IV is supported");
+    return switch (key.len) {
+        16 => gcmRun(crypto.aead.aes_gcm.Aes128Gcm, rt, key[0..16].*, iv[0..12].*, aad, data, encrypt_v.isTruthy(), tag_v),
+        32 => gcmRun(crypto.aead.aes_gcm.Aes256Gcm, rt, key[0..32].*, iv[0..12].*, aad, data, encrypt_v.isTruthy(), tag_v),
+        else => rt.raiseWith(rt.eArgumentError, "unsupported AES key length"),
+    };
+}
+
+fn gcmRun(comptime Gcm: type, rt: *Runtime, key: [Gcm.key_length]u8, iv: [Gcm.nonce_length]u8, aad: []const u8, data: []const u8, encrypt: bool, tag_v: Value) Error!Value {
+    if (encrypt) {
+        const out = try rt.mem.alloc(u8, data.len + Gcm.tag_length);
+        defer rt.mem.free(out);
+        Gcm.encrypt(out[0..data.len], out[data.len..][0..Gcm.tag_length], data, aad, iv, key);
+        return rt.newStringIn(out, .ascii_8bit);
+    }
+    const tag = tag_v.cast(RString).slice();
+    if (tag.len == 0 or tag.len > Gcm.tag_length) return rt.raiseWith(rt.eArgumentError, "invalid GCM tag length");
+    const out = try rt.mem.alloc(u8, data.len);
+    defer rt.mem.free(out);
+    if (tag.len == Gcm.tag_length) {
+        Gcm.decrypt(out, data, tag[0..Gcm.tag_length].*, aad, iv, key) catch return Value.qnil;
+        return rt.newStringIn(out, .ascii_8bit);
+    }
+    // std verifies only a full tag. Encrypting runs the same CTR keystream, so it
+    // recovers the plaintext; encrypting that recomputes the full tag, whose
+    // prefix the truncated one must match.
+    var unused: [Gcm.tag_length]u8 = undefined;
+    Gcm.encrypt(out, &unused, data, aad, iv, key);
+    const again = try rt.mem.alloc(u8, data.len);
+    defer rt.mem.free(again);
+    var full: [Gcm.tag_length]u8 = undefined;
+    Gcm.encrypt(again, &full, out, aad, iv, key);
+    var diff: u8 = 0;
+    for (tag, full[0..tag.len]) |a, b| diff |= crypto.timing_safe.valueBarrier(a ^ b);
+    if (diff != 0) return Value.qnil;
+    return rt.newStringIn(out, .ascii_8bit);
+}
+
 // std has no CBC mode, so the chaining is written here over std's block cipher.
 fn aesRun(comptime Aes: type, mode: []const u8, key: [Aes.key_bits / 8]u8, iv: []const u8, src: []const u8, dst: []u8, encrypt: bool) void {
     if (std.mem.eql(u8, mode, "CTR")) {

@@ -530,7 +530,9 @@ module ZRuby
       module_function :pseudo_bytes
     end
 
-    # Only the AES modes Zig's std can back: ECB, CBC, and CTR with 128 or 256 bit keys.
+    # Only the AES modes Zig's std can back: ECB, CBC, CTR and GCM with 128 or 256 bit
+    # keys. GCM takes a 12-byte IV and a 16-byte tag, and all its output comes from
+    # `final`, once the tag is computed or verified.
     class Cipher
       class CipherError < OpenSSLError; end
 
@@ -538,19 +540,19 @@ module ZRuby
 
       #: () -> Array[String]
       def self.ciphers
-        %w[128 256].flat_map { |bits| %w[ecb cbc ctr].map { |mode| "aes-#{bits}-#{mode}" } }
+        %w[128 256].flat_map { |bits| %w[ecb cbc ctr gcm].map { |mode| "aes-#{bits}-#{mode}" } }
       end
 
       #: (untyped) -> void
       def initialize name
         name = OpenSSL.__coerce_str(name)
         @name = name.upcase
-        m = /\AAES-(128|256)-(ECB|CBC|CTR)\z/.match(@name)
+        m = /\AAES-(128|256)-(ECB|CBC|CTR|GCM)\z/.match(@name)
         raise CipherError, "unsupported cipher algorithm: #{name}" unless m
         @key_len = m[1].to_i / 8
         @mode = m[2]
         @encrypt = false
-        @padding = @mode != "CTR"
+        @padding = @mode != "CTR" && @mode != "GCM"
         @key = nil
         @initial_iv = "\0".b * iv_len
         reset
@@ -568,17 +570,50 @@ module ZRuby
 
       #: () -> Integer
       def iv_len
-        @mode == "ECB" ? 0 : 16
+        case @mode
+        when "ECB" then 0
+        when "GCM" then 12
+        else 16
+        end
       end
 
       #: () -> Integer
       def block_size
-        @mode == "CTR" ? 1 : 16
+        @mode == "CTR" || @mode == "GCM" ? 1 : 16
       end
 
-      #: () -> false
+      #: () -> bool
       def authenticated?
-        false
+        @mode == "GCM"
+      end
+
+      # Additional data the GCM tag covers but that isn't encrypted. Each
+      # assignment adds to what earlier ones gave; all of it comes before +update+.
+      #: (untyped) -> String
+      def auth_data= data
+        raise CipherError, "AEAD not supported by this cipher" unless authenticated?
+        raise CipherError, "couldn't set additional authenticated data" if @gcm_started
+        @auth_data << OpenSSL.__coerce_str(data).b
+        data
+      end
+
+      # The tag an encryption produced, after `final`.
+      #: (?Integer?) -> String
+      def auth_tag tag_len = 16
+        tag_len = 16 if tag_len.nil?
+        raise CipherError, "authentication tag not supported by this cipher" unless authenticated?
+        raise CipherError, "retrieving the authentication tag failed" unless @encrypt && @auth_tag && tag_len.between?(1, 16)
+        @auth_tag.byteslice(0, tag_len)
+      end
+
+      # The tag a decryption must verify, before `final`.
+      #: (untyped) -> String
+      def auth_tag= tag
+        raise CipherError, "authentication tag not supported by this cipher" unless authenticated?
+        tag = OpenSSL.__coerce_str(tag).b
+        # Only a decryption verifies a tag.
+        raise CipherError, "unable to set AEAD tag" if @encrypt || !tag.bytesize.between?(1, 16)
+        @auth_tag = tag
       end
 
       #: () -> self
@@ -630,6 +665,9 @@ module ZRuby
         @iv = @initial_iv
         @pending = "".b
         @ctr_offset = 0
+        @auth_data = "".b
+        @auth_tag = nil
+        @gcm_started = false
         self
       end
 
@@ -637,7 +675,13 @@ module ZRuby
       def update data, buffer = nil
         data = OpenSSL.__coerce_str(data).b
         raise CipherError, "key not set" unless @key
-        out = @mode == "CTR" ? __ctr(data) : __blocks(data)
+        if @mode == "GCM"
+          @gcm_started = true
+          @pending << data
+          out = "".b
+        else
+          out = @mode == "CTR" ? __ctr(data) : __blocks(data)
+        end
         return out unless buffer
         buffer.replace(out)
       end
@@ -645,6 +689,7 @@ module ZRuby
       #: () -> String
       def final
         raise CipherError, "cipher final failed: no key set" unless @key
+        return __gcm_final if @mode == "GCM"
         return "".b if @mode == "CTR"
         pending = @pending
         @pending = "".b
@@ -666,6 +711,20 @@ module ZRuby
       end
 
       private
+
+      #: () -> String
+      def __gcm_final
+        data = @pending
+        @pending = "".b
+        if @encrypt
+          out = Primitive.rb_openssl_cipher_aes_gcm(@key, @iv, @auth_data, data, true, nil)
+          @auth_tag = out.byteslice(-16, 16)
+          return out.byteslice(0, out.bytesize - 16)
+        end
+        raise CipherError, "cipher final failed: no authentication tag set" unless @auth_tag
+        Primitive.rb_openssl_cipher_aes_gcm(@key, @iv, @auth_data, data, false, @auth_tag) or
+          raise CipherError, "cipher final failed: authentication failed"
+      end
 
       # Encrypts whole blocks, holding back the rest. Decrypting with padding also
       # holds back the last whole block, since `final` strips the padding from it.
