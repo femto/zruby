@@ -709,8 +709,12 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     {
         const scope = vm.newScope();
         defer scope.release();
-        const name = scope.holdRef(try vm.newString(label));
+        const name = scope.holdRef(try vm.runtime().newFrozenString(label));
         try vm.globalSet(try vm.intern("$0"), name.get());
+        // `Process.argv0` keeps the original when `$0` is reassigned.
+        const argv0 = try vm.intern("@argv0");
+        const process = vm.runtime().constGet(try vm.intern("Process")).?;
+        try process.writeIvar(vm.runtime(), argv0, name.get());
         if (inplace) |ext| {
             const ext_s = scope.holdRef(try vm.newString(ext));
             try vm.globalSet(.@"$-i", ext_s.get());

@@ -80,6 +80,13 @@ module Process
     end
   end
 
+  # nil only when ZRuby is embedded without a program.
+  # @frozen
+  #: () -> String?
+  def self.argv0
+    @argv0
+  end
+
   # @frozen
   #: () -> Integer
   def self.uid
