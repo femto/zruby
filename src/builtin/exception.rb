@@ -606,9 +606,10 @@ module Kernel
   end
 
   # @frozen
-  #: (?String) -> bot
-  def abort msg = nil
-    if msg.nil?
+  #: (?string) -> bot
+  def abort msg = no_msg = true
+    if no_msg
+      $stderr.write($!.full_message) unless $!.nil?
       raise SystemExit.new(1, "exit")
     end
     msg = Primitive.coerce_to(msg, :str)
