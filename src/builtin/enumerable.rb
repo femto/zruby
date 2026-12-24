@@ -135,8 +135,8 @@ module Enumerable
     each do |item, argc|
       Primitive.pack_args
       result = (argc.equal?(1) ? yield(item) : yield(*item))
-      if result.is_a? Array
-        result.each { |elem| out << elem }
+      if (ary = Array.try_convert(result))
+        ary.each { |elem| out << elem }
       else
         out << result
       end

@@ -1971,6 +1971,9 @@ pub const VM = struct {
     }
 
     fn blockAutosplats(ar: Arity) bool {
+        // A `|value, argc|` block that packs takes what was yielded as it is: an
+        // object with `to_ary` must reach the method that yields, not its elements.
+        if (ar.packs) return false;
         const wants_many = ar.minPositional() > 0 or ar.optional > 1;
         const ambiguous = ar.required == 1 and ar.optional == 0 and
             ar.post == 0 and !ar.has_rest and !ar.implicit_rest and ar.keywords() == 0;
