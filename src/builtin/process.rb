@@ -187,9 +187,9 @@ module Process
   end
 
   # @frozen
-  #: (*untyped) -> bot
-  def self.abort *msg
-    Kernel.abort(*msg)
+  #: (?string) -> bot
+  def self.abort msg = no_msg = true
+    no_msg ? Kernel.abort : Kernel.abort(msg)
   end
 
   # @frozen
