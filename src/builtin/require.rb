@@ -230,7 +230,8 @@ module Kernel
 
   #: (String) -> bool
   def require_relative feature
-    require Primitive.rb_expand_relative(feature)
+    # `self` can define its own `require`, as Bundler does.
+    ::Kernel.require(Primitive.rb_expand_relative(feature))
   end
 
   # @frozen

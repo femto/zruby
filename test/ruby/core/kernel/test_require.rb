@@ -27,6 +27,25 @@ class TestKernelRequire < ZRuby::TestCase
     end
   end
 
+  def test_require_relative_ignores_a_require_defined_on_self
+    Dir.mktmpdir do |dir|
+      File.write File.join(dir, "own_sibling.rb"), "TestKernelRequire::LOADED << :own_sibling\n"
+      caller_file = File.join(dir, "own_caller.rb")
+      File.write caller_file, <<~RUBY
+        mod = Module.new do
+          def self.require(*) = raise("called")
+          def self.go = require_relative("own_sibling")
+        end
+        TestKernelRequire::LOADED.replace [mod.go]
+      RUBY
+
+      LOADED.clear
+      load caller_file
+      assert_equal [true], LOADED
+      assert $LOADED_FEATURES.any? { |f| f.end_with?("/own_sibling.rb") }
+    end
+  end
+
   def test_require_load_and_require_relative_are_module_functions
     assert_equal "constant", defined?(Gem)
     obj = Object.new
