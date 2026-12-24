@@ -1475,6 +1475,10 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
         const ct = try om.ptr().constTable().cast(IdTable).clone(rt);
         rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().constants, ct);
     }
+    if (om.ptr().constLocationTable().isHeapObject()) {
+        const lt = try om.ptr().constLocationTable().cast(IdTable).clone(rt);
+        rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().const_locations, lt);
+    }
 
     // Modules mixed into the singleton class, nearest first; prepends sit above its
     // origin iclass.

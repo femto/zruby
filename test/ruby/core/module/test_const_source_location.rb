@@ -71,6 +71,14 @@ class TestConstSourceLocation < ZRuby::TestCase
     assert_equal expected, Outer.clone.const_source_location(:PLAIN)
   end
 
+  def test_a_cloned_singleton_class_keeps_locations
+    o = Object.new
+    class << o; HERE = 1; end
+    expected = [__FILE__, __LINE__ - 1]
+    assert_equal expected, o.singleton_class.const_source_location(:HERE)
+    assert_equal expected, o.clone.singleton_class.const_source_location(:HERE)
+  end
+
   def test_many_constants
     m = Module.new
     m.module_eval((1..100).map { |i| "C#{i} = #{i}" }.join("\n"), "many.rb")
