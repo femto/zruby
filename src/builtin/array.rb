@@ -1939,8 +1939,6 @@ class Array
   end
 
   # @frozen
-  #: (*(Integer | Range[Integer])) -> Array[untyped]
-  # @frozen
   #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
   public def max n = nil, &block
     super
