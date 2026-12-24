@@ -1,7 +1,7 @@
-//! `ObjectSpace::WeakMap`. The map is a plain object of that class; its entries live
-//! in a `WeakMapTable` it holds in the hidden `__weakmap__` ivar, so nothing in Ruby
-//! can reach the table itself. Both halves of an entry are weak, and an entry is gone
-//! once either half's object dies.
+//! `ObjectSpace::WeakMap`. The map is an `RWeakMap`, whose entries live in a
+//! `WeakMapTable` only it points at, so nothing in Ruby can reach the table itself.
+//! Both halves of an entry are weak, and an entry is gone once either half's object
+//! dies.
 const std = @import("std");
 const Value = @import("value.zig").Value;
 const object = @import("object.zig");
@@ -10,6 +10,32 @@ const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const Error = runtime.Error;
 const RArray = @import("array.zig").RArray;
+
+pub const RWeakMap = struct {
+    header: ObjectHeader,
+    fields: Value = Value.qundef,
+    /// The `WeakMapTable`, or nil until the first entry. Held strongly: the table
+    /// holds the entries weakly.
+    table: Value = Value.qnil,
+
+    /// `ObjectSpace::WeakMap.allocate`
+    fn alloc(rt: *Runtime, class: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+
+        const words = try rt.heap.allocCell(@sizeOf(RWeakMap));
+        const m: *RWeakMap = @ptrCast(words.ptr);
+        m.* = .{ .header = .{ .bits = .embedded(.weak_map, cls.get()), .class = cls.get() } };
+        return Value.fromHeapPtr(m);
+    }
+};
+
+/// `Primitive.rb_weakmap_setup(klass)`: `ObjectSpace::WeakMap` allocates `RWeakMap`s.
+pub fn primSetup(rt: *Runtime, klass: Value) Error!Value {
+    try rt.defineAllocFunc(klass, RWeakMap.alloc);
+    return Value.qnil;
+}
 
 pub const WeakMapTable = struct {
     header: ObjectHeader,
@@ -52,7 +78,7 @@ pub const WeakMapTable = struct {
         std.debug.assert(std.math.isPowerOfTwo(cap));
         const words = try rt.heap.allocCell(cellSize(cap));
         const t: *WeakMapTable = @ptrCast(words.ptr);
-        t.* = .{ .header = .{ .bits = .{ .layout = .weak_map } }, .cap = cap, .used = 0 };
+        t.* = .{ .header = .{ .bits = .{ .layout = .weak_map_table } }, .cap = cap, .used = 0 };
         // All zero: `meta` says empty, and both slots are `absent`, which no
         // collector visits.
         @memset(std.mem.sliceAsBytes(t.entries()), 0);
@@ -122,30 +148,30 @@ fn heapFlags(key: Value, value: Value) u64 {
     return (if (key.isHeapObject()) WeakMapTable.Entry.key_heap else 0) | (if (value.isHeapObject()) WeakMapTable.Entry.value_heap else 0);
 }
 
-fn tableOf(rt: *Runtime, map: Value) ?*WeakMapTable {
-    const t = map.readIvarInternal(rt, rt.intern("__weakmap__") catch return null);
-    if (!t.isHeapObject() or t.header().bits.layout != .weak_map) return null;
-    return t.cast(WeakMapTable);
+fn tableOf(map: Value) ?*WeakMapTable {
+    if (!map.isHeapObject() or map.header().bits.layout != .weak_map) return null;
+    const t = map.cast(RWeakMap).table;
+    return if (t.isHeapObject()) t.cast(WeakMapTable) else null;
 }
 
 /// Makes room for one more entry in `map`'s table, creating it or rebuilding it when
 /// it is three-quarters full. The rebuild drops deleted and dead entries, so it can
 /// come out the same size or smaller.
 fn ensureRoom(rt: *Runtime, map: anytype) !*WeakMapTable {
-    if (tableOf(rt, map.get())) |t| {
+    if (tableOf(map.get())) |t| {
         if (@as(u64, t.used + 1) * 4 <= @as(u64, t.cap) * 3) return t;
     }
 
     const scope = rt.newScope();
     defer scope.release();
-    const live = if (tableOf(rt, map.get())) |t| t.liveCount() else 0;
+    const live = if (tableOf(map.get())) |t| t.liveCount() else 0;
     const cap = std.math.ceilPowerOfTwo(u32, @max(WeakMapTable.min_cap, (live + 1) * 2)) catch return error.OutOfMemory;
     const fresh = scope.holdRef(try WeakMapTable.init(rt, cap));
 
     // A collection during `init` may have cleared or moved entries, so read the old
-    // table only now. Nothing allocates until the ivar write.
+    // table only now. Nothing allocates from here on.
     const to = fresh.get().cast(WeakMapTable);
-    if (tableOf(rt, map.get())) |from| {
+    if (tableOf(map.get())) |from| {
         for (from.entries()) |*e| {
             if (!e.isLive()) continue;
             const slot = to.freeEntry(e.meta);
@@ -155,20 +181,20 @@ fn ensureRoom(rt: *Runtime, map: anytype) !*WeakMapTable {
             to.used += 1;
         }
     }
-    try map.get().writeIvarInternal(rt, try rt.intern("__weakmap__"), fresh.get());
+    rt.heap.writeRef(map.get(), &map.get().cast(RWeakMap).table, fresh.get());
     return fresh.get().cast(WeakMapTable);
 }
 
 /// `Primitive.rb_weakmap_aref(map, key)`: the value stored for `key`, or nil.
-pub fn primAref(rt: *Runtime, map: Value, key: Value) Error!Value {
-    const t = tableOf(rt, map) orelse return Value.qnil;
+pub fn primAref(_: *Runtime, map: Value, key: Value) Error!Value {
+    const t = tableOf(map) orelse return Value.qnil;
     const e = t.find(key, hashOf(key)) orelse return Value.qnil;
     return e.value;
 }
 
 /// `Primitive.rb_weakmap_key_p(map, key)`
-pub fn primKeyP(rt: *Runtime, map: Value, key: Value) Error!Value {
-    const t = tableOf(rt, map) orelse return Value.qfalse;
+pub fn primKeyP(_: *Runtime, map: Value, key: Value) Error!Value {
+    const t = tableOf(map) orelse return Value.qfalse;
     return Value.fromBool(t.find(key, hashOf(key)) != null);
 }
 
@@ -183,7 +209,7 @@ pub fn primAset(rt: *Runtime, map_arg: Value, key_arg: Value, value_arg: Value) 
     // Before anything allocates: a key that moves keeps the hash it had.
     const hash = hashOf(key.get());
 
-    if (tableOf(rt, map.get())) |t| {
+    if (tableOf(map.get())) |t| {
         if (t.find(key.get(), hash)) |e| {
             e.meta = (e.meta & ~WeakMapTable.Entry.value_heap) | heapFlags(Value.qnil, value.get());
             rt.heap.writeRef(Value.fromHeapPtr(t), &e.value, value.get());
@@ -203,7 +229,7 @@ pub fn primAset(rt: *Runtime, map_arg: Value, key_arg: Value, value_arg: Value) 
 /// `Primitive.rb_weakmap_delete(map, key)` -> the value that was stored, or nil.
 pub fn primDelete(rt: *Runtime, map: Value, key: Value) Error!Value {
     if (map.isFrozen()) return rt.raiseFrozen(map);
-    const t = tableOf(rt, map) orelse return Value.qnil;
+    const t = tableOf(map) orelse return Value.qnil;
     const e = t.find(key, hashOf(key)) orelse return Value.qnil;
     const value = e.value;
     e.meta |= WeakMapTable.Entry.deleted;
@@ -214,8 +240,8 @@ pub fn primDelete(rt: *Runtime, map: Value, key: Value) Error!Value {
 }
 
 /// `Primitive.rb_weakmap_size(map)`
-pub fn primSize(rt: *Runtime, map: Value) Error!Value {
-    const t = tableOf(rt, map) orelse return Value.fromInt(0);
+pub fn primSize(_: *Runtime, map: Value) Error!Value {
+    const t = tableOf(map) orelse return Value.fromInt(0);
     return Value.fromInt(t.liveCount());
 }
 
@@ -225,34 +251,17 @@ pub fn primEntries(rt: *Runtime, map_arg: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const map = scope.holdRef(map_arg);
-    const live = if (tableOf(rt, map.get())) |t| t.liveCount() else 0;
+    const live = if (tableOf(map.get())) |t| t.liveCount() else 0;
     const out = scope.hold(RArray, try RArray.init(rt, @as(usize, live) * 2, rt.cArray));
     // The allocation may have collected, which only ever removes entries, so what is
     // live now still fits.
-    const t = tableOf(rt, map.get()) orelse return out.get();
+    const t = tableOf(map.get()) orelse return out.get();
     for (t.entries()) |*e| {
         if (!e.isLive()) continue;
         out.ptr().pushPresized(rt.heap, e.key);
         out.ptr().pushPresized(rt.heap, e.value);
     }
     return out.get();
-}
-
-/// `Primitive.rb_weakmap_init(map)`: give `map` a fresh, empty table. `initialize_copy`
-/// needs one too, since `dup` copied the original's hidden ivar and so its table.
-pub fn primInit(rt: *Runtime, map_arg: Value) Error!Value {
-    const scope = rt.newScope();
-    defer scope.release();
-    const map = scope.holdRef(map_arg);
-    const table = scope.holdRef(try WeakMapTable.init(rt, WeakMapTable.min_cap));
-    try map.get().writeIvarInternal(rt, try rt.intern("__weakmap__"), table.get());
-    return Value.qnil;
-}
-
-/// Whether `v` is a WeakMap, which no Ractor can share: its entries are whatever
-/// objects were put in, shareable or not.
-pub fn holdsTable(rt: *Runtime, v: Value) bool {
-    return tableOf(rt, v) != null;
 }
 
 const testing = std.testing;

@@ -529,7 +529,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_weakmap_delete", weak_map.primDelete, .top),
     Builtin.of("rb_weakmap_size", weak_map.primSize, .initOne(.fixnum)).leaf(),
     Builtin.of("rb_weakmap_entries", weak_map.primEntries, .initOne(.array)),
-    Builtin.of("rb_weakmap_init", weak_map.primInit, .initOne(.nil)),
+    Builtin.of("rb_weakmap_setup", weak_map.primSetup, .initOne(.nil)),
     Builtin.of("rb_undefine_finalizer", @import("heap.zig").primUndefineFinalizer, .top),
     Builtin.of("rb_time_fields", @import("time.zig").builtinTimeFields, .initMany(&.{ .array, .nil })),
     Builtin.of("rb_random_urandom", @import("random.zig").builtinRandomUrandom, .top),

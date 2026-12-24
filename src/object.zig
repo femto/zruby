@@ -51,6 +51,7 @@ const RFiber = @import("fiber.zig").RFiber;
 const IdTable = @import("id_table.zig").IdTable;
 const WeakList = @import("weak_list.zig").WeakList;
 const WeakMapTable = @import("weak_map.zig").WeakMapTable;
+const RWeakMap = @import("weak_map.zig").RWeakMap;
 const FstringTable = @import("fstring.zig").FstringTable;
 
 pub const Layout = enum(u8) {
@@ -84,6 +85,7 @@ pub const Layout = enum(u8) {
     bignum,
     weak_list,
     fstring_table,
+    weak_map_table,
     weak_map,
     float,
     struct_,
@@ -1709,7 +1711,8 @@ fn baseSizeOf(v: Value) usize {
         .port => @sizeOf(RPort),
         .weak_list => WeakList.cellSize(v.cast(WeakList).cap),
         .fstring_table => FstringTable.cellSize(v.cast(FstringTable).cap),
-        .weak_map => WeakMapTable.cellSize(v.cast(WeakMapTable).cap),
+        .weak_map_table => WeakMapTable.cellSize(v.cast(WeakMapTable).cap),
+        .weak_map => @sizeOf(RWeakMap),
         .iseq => RISeq.cellSize(
             v.cast(RISeq).insn_len,
             v.cast(RISeq).catch_len,
@@ -1858,7 +1861,12 @@ fn forEachReferenceEx(
         // Keys are `SymbolId`s; only the values are references.
         .id_table => v.cast(IdTable).forEachRef(ctx, visit),
         // Only through `forEachWeakReference`.
-        .weak_list, .fstring_table, .weak_map => {},
+        .weak_list, .fstring_table, .weak_map_table => {},
+        .weak_map => {
+            const m = v.cast(RWeakMap);
+            if (m.fields.isHeapObject()) visit(ctx, &m.fields);
+            if (m.table.isHeapObject()) visit(ctx, &m.table);
+        },
         .array => {
             // The elements live in, and are scanned by, the buffer.
             const a = v.cast(RArray);
@@ -2038,14 +2046,14 @@ pub fn forEachWeakReference(
     switch (v.header().bits.layout) {
         .weak_list => v.cast(WeakList).forEachWeakRef(ctx, visit),
         .fstring_table => v.cast(FstringTable).forEachWeakRef(ctx, visit),
-        .weak_map => v.cast(WeakMapTable).forEachWeakRef(ctx, visit),
+        .weak_map_table => v.cast(WeakMapTable).forEachWeakRef(ctx, visit),
         else => {},
     }
 }
 
 pub fn finalize(v: Value) void {
     switch (v.header().bits.layout) {
-        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
+        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
         .fiber => RFiber.finalize(v),
         .io => io.finalizeIO(v),
         .regexp => RRegexp.finalize(v),

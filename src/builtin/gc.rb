@@ -65,23 +65,18 @@ module ObjectSpace
 end
 
 module ObjectSpace
-  # Keys and values are both held weakly, and keys compare by identity. The entries
-  # live in a table only `Primitive.rb_weakmap_*` can see (`src/weak_map.zig`).
+  # A map whose keys and values are both held weakly: an entry goes away once
+  # either its key or its value is garbage collected. Keys compare by identity.
   class WeakMap
     include Enumerable
 
-    # @frozen
-    #: () -> void
-    def initialize
-      Primitive.rb_weakmap_init(self)
-    end
+    Primitive.rb_weakmap_setup(self)
 
-    # `dup` copied the original's table along with the rest of it.
+    # A copy starts with the same entries; the two maps change independently.
     # @frozen
     #: (untyped) -> self
     def initialize_copy orig
       super
-      Primitive.rb_weakmap_init(self)
       orig.each { |k, v| Primitive.rb_weakmap_aset(self, k, v) }
       self
     end
@@ -165,7 +160,7 @@ module ObjectSpace
       out
     end
 
-    # Like CRuby, an object shows only its class and address: a key or value need not
+    # Each key and value shows only its class and address, so neither needs to
     # respond to `inspect` (a BasicObject does not).
     # @frozen
     #: () -> String
