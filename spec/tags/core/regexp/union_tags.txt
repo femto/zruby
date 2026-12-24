@@ -18,5 +18,3 @@ fails:Regexp.union raises ArgumentError if the arguments include an ASCII-incomp
 fails:Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and a String containing non-ASCII-compatible characters in a different encoding
 fails:Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible String and a Regexp containing non-ASCII-compatible characters in a different encoding
 fails:Regexp.union raises ArgumentError if the arguments include an ASCII-incompatible Regexp and a Regexp containing non-ASCII-compatible characters in a different encoding
-fails:Regexp.union uses to_regexp to convert argument
-fails:Regexp.union accepts a Symbol as argument

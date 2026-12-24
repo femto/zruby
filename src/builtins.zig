@@ -996,22 +996,19 @@ test "Method#inspect names the receiver's class, and the body's owner when it di
         \\  private :foo
         \\end
         \\module M
-        \\  def hi
-        \\    1
-        \\  end
+        \\  def hi = 1
         \\end
         \\class D
         \\  include M
         \\end
     );
 
-    // CRuby appends `(params) path:line`, which is out of scope here.
-    try testing.expectEqualStrings("#<Method: A#foo>", (try vm.evalString(mem, "A.new.method(:foo).inspect")).cast(RString).slice());
-    try testing.expectEqualStrings("#<Method: B(A)#foo>", (try vm.evalString(mem, "B.new.method(:foo).inspect")).cast(RString).slice());
+    try testing.expectEqualStrings("#<Method: A#foo(x) -e:2>", (try vm.evalString(mem, "A.new.method(:foo).inspect")).cast(RString).slice());
+    try testing.expectEqualStrings("#<Method: B(A)#foo(x) -e:2>", (try vm.evalString(mem, "B.new.method(:foo).inspect")).cast(RString).slice());
     // The paren is the *resolved* owner, so a retagged entry still points at `A`.
-    try testing.expectEqualStrings("#<Method: C(A)#foo>", (try vm.evalString(mem, "C.new.method(:foo).inspect")).cast(RString).slice());
-    try testing.expectEqualStrings("#<Method: D(M)#hi>", (try vm.evalString(mem, "D.new.method(:hi).inspect")).cast(RString).slice());
-    try testing.expectEqualStrings("#<Method: Array#length>", (try vm.evalString(mem, "[].method(:length).inspect")).cast(RString).slice());
+    try testing.expectEqualStrings("#<Method: C(A)#foo(x) -e:2>", (try vm.evalString(mem, "C.new.method(:foo).inspect")).cast(RString).slice());
+    try testing.expectEqualStrings("#<Method: D(M)#hi() -e:12>", (try vm.evalString(mem, "D.new.method(:hi).inspect")).cast(RString).slice());
+    try testing.expectEqualStrings("#<Method: Array#length()>", (try vm.evalString(mem, "[].method(:length).inspect")).cast(RString).slice());
 }
 
 test "a bound method keeps its receiver, class, owner and body alive across collections" {
@@ -1028,7 +1025,7 @@ test "a bound method keeps its receiver, class, owner and body alive across coll
         \\m = B.new.method(:bump)
         \\x = 0
         \\while x < 20; x = x + 1; end
-        \\m.call == 42 && m.to_s == "#<Method: B(A)#bump>" && m.owner.equal?(A)
+        \\m.call == 42 && m.to_s == "#<Method: B(A)#bump() -e:3>" && m.owner.equal?(A)
     ));
 }
 

@@ -578,13 +578,23 @@ module Enumerable
   end
 
   # @frozen
-  #: () -> Hash
-  def tally
-    out = {}
+  #: (?untyped) -> Hash
+  def tally hash = no_hash = true
+    if no_hash
+      out = {}
+    else
+      out = Primitive.coerce_to(hash, :hash)
+      raise FrozenError.new("can't modify frozen #{out.class}: #{out.inspect}", receiver: out) if Primitive.rb_obj_frozen_p(out)
+    end
     each do |item, argc|
       Primitive.pack_args
-      out[item] ||= 0
-      out[item] = out[item].succ
+      # Not `out[item]`, which would count from the Hash's default. A subclass's own
+      # `[]=` isn't called either.
+      count = Primitive.rb_hash_aref_raw(out, item, 0)
+      unless ::Integer === count
+        raise TypeError, "wrong argument type #{count.nil? ? "nil" : count.class} (expected Integer)"
+      end
+      Primitive.rb_hash_aset_raw(out, item, count.succ)
     end
     out
   end

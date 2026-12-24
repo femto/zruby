@@ -116,6 +116,30 @@ class Exception
     str
   end
 
+  # Whether the class and the stored message and backtrace are the same, whatever
+  # a subclass overrides. Another kind of object is converted with `exception`.
+  # @frozen
+  #: (untyped) -> bool
+  def == other
+    return true if equal?(other)
+    klass = Primitive.rb_obj_class(self)
+    if klass.equal?(Primitive.rb_obj_class(other))
+      message = Primitive.rb_exc_stored_message(other)
+      backtrace = Primitive.rb_exc_stored_backtrace(other)
+    else
+      begin
+        return false unless Primitive.rb_respond_to(other, :exception)
+        other = other.exception
+      rescue ::Exception
+        return false
+      end
+      return false unless klass.equal?(Primitive.rb_obj_class(other))
+      message = other.message
+      backtrace = other.backtrace
+    end
+    Primitive.rb_exc_stored_message(self) == message && Primitive.rb_exc_stored_backtrace(self) == backtrace
+  end
+
   # The message and backtrace of this exception and its causes, laid out as an
   # uncaught exception is. `order: :bottom` puts the message last.
   #: (?highlight: bool?, ?order: untyped, **untyped) -> String
@@ -293,15 +317,23 @@ class Interrupt
 end
 
 class SystemCallError
-  # Given a number with an `Errno` class, builds that class instead.
+  # Given a number with an `Errno` class, builds that class instead. A lone Integer
+  # is the number, not the message.
   # @frozen
   #: (*untyped) -> SystemCallError
   def self.new *args
-    if equal?(SystemCallError) && !args[1].nil?
-      klass = Primitive.rb_errno_class(Primitive.coerce_to(args[1], :int))
-      return klass.new(args[0], *args[2..]) if klass
+    return super unless equal?(SystemCallError)
+    unless args.size.between?(1, 3)
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)"
     end
-    super
+    mesg, errno, func = args
+    mesg, errno = nil, mesg if args.size == 1 && Integer === mesg
+    unless errno.nil?
+      errno = Primitive.coerce_to(errno, :long)
+      klass = Primitive.rb_errno_class(errno)
+      return klass.new(mesg, func) if klass
+    end
+    super(mesg, errno, func)
   end
 
   # @frozen
@@ -574,9 +606,10 @@ module Kernel
   end
 
   # @frozen
-  #: (?String) -> bot
-  def abort msg = nil
-    if msg.nil?
+  #: (?string) -> bot
+  def abort msg = no_msg = true
+    if no_msg
+      $stderr.write($!.full_message) unless $!.nil?
       raise SystemExit.new(1, "exit")
     end
     msg = Primitive.coerce_to(msg, :str)

@@ -24,7 +24,7 @@ class Module
   #   def public_instance_methods: (?boolish) -> Array
   #   def private_instance_methods: (?boolish) -> Array
   #   def protected_instance_methods: (?boolish) -> Array
-  #   def method_defined?: (interned, ?boolish) -> bool
+  #   def method_defined?: (interned, ?boolish, ?boolish) -> bool
   #   def public_method_defined?: (interned, ?boolish) -> bool
   #   def private_method_defined?: (interned, ?boolish) -> bool
   #   def protected_method_defined?: (interned, ?boolish) -> bool
@@ -303,6 +303,12 @@ class Module
   # @frozen
   #: (Symbol | String, *(Symbol | String)) -> nil
   def ruby2_keywords name, *names
+    nil
+  end
+
+  # Not `@frozen`: Zeitwerk prepends a module to `Module` that overrides it.
+  #: (Symbol) -> nil
+  def const_added name
     nil
   end
 

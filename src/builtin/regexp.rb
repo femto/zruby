@@ -15,6 +15,13 @@ class Regexp
   # @frozen
   #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
   def self.new pattern, options = nil, kcode = nil, timeout: nil
+    if ::Regexp === pattern
+      warn "flags ignored", uplevel: 0 unless nil.equal?(options)
+      options = nil
+    else
+      pattern = to_str(pattern)
+      options = __options(options)
+    end
     re = Primitive.rb_reg_new(pattern, options, kcode, self)
     Primitive.rb_reg_set_timeout(re, __timeout(timeout)) unless timeout.nil?
     re
@@ -32,9 +39,22 @@ class Regexp
     if re.is_a?(Regexp)
       warn "flags ignored", uplevel: 0 unless options.nil?
     else
-      re = Primitive.rb_reg_new(re, options, nil, Regexp)
+      re = Primitive.rb_reg_new(to_str(re), __options(options), nil, Regexp)
     end
     Primitive.rb_reg_linear_time_p(re)
+  end
+
+  # `obj`, or what its `to_regexp` returns, or nil if it isn't a Regexp.
+  # @frozen
+  #: (untyped) -> Regexp?
+  def self.try_convert obj
+    return obj if ::Regexp === obj
+    return nil unless Primitive.rb_respond_to(obj, :to_regexp)
+    re = obj.to_regexp
+    unless nil.equal?(re) || ::Regexp === re
+      raise TypeError, "can't convert #{obj.class} into Regexp (#{obj.class}#to_regexp gives #{re.class})"
+    end
+    re
   end
 
   # @frozen
@@ -74,6 +94,12 @@ class Regexp
   #: () -> Integer
   def hash
     [source, options & (IGNORECASE | EXTENDED | MULTILINE)].hash
+  end
+
+  # @frozen
+  #: () -> bool
+  def casefold?
+    (options & IGNORECASE) != 0
   end
 
   # @frozen
@@ -168,23 +194,46 @@ class Regexp
     when 0
       /(?!)/
     when 1
-      arg = args[0]
-      return arg if arg.is_a?(Regexp)
-      Regexp.new(Regexp.escape(to_str(arg)))
+      Regexp.try_convert(args[0]) || Regexp.new(Regexp.quote(args[0]))
     else
       patterns = args.map do |arg|
-        if arg.is_a?(Regexp)
-          arg.to_s
-        else
-          Regexp.escape(to_str(arg))
-        end
+        re = Regexp.try_convert(arg)
+        re ? re.to_s : Regexp.quote(to_str(arg))
       end
       Regexp.new(patterns.join("|"))
     end
   end
 
   class << self
+    alias escape quote
+
     private
+
+    # `Regexp.new`'s second argument as an Integer, or nil: flags, a String of
+    # their letters, or whether to ignore case.
+    # @frozen
+    #: (untyped) -> Integer?
+    def __options options
+      return options if nil.equal?(options) || Primitive.rb_builtin_is_fixnum(options)
+      str = String.try_convert(options)
+      if str
+        flags = 0
+        # A plain String, since a subclass can override `each_char`.
+        String.new(str).each_char do |c|
+          case c
+          when "i" then flags |= IGNORECASE
+          when "m" then flags |= MULTILINE
+          when "x" then flags |= EXTENDED
+          else raise ArgumentError, "unknown regexp option: #{str}"
+          end
+        end
+        return flags
+      end
+      if $VERBOSE && !(true.equal?(options) || false.equal?(options))
+        warn "expected true or false as ignorecase: #{options.inspect}", uplevel: 0
+      end
+      options ? IGNORECASE : 0
+    end
 
     # A timeout in seconds as a positive Float, or nil.
     # @frozen

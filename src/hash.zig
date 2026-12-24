@@ -790,6 +790,12 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             return v.get();
         }
 
+        /// `Primitive.rb_hash_aset_raw(hash, key, value)`: `Hash#[]=`, even when a
+        /// subclass overrides it.
+        pub fn primHashAsetRaw(rt: *Runtime, recv: Value, key: Value, value: Value) Error!Value {
+            return hashAset(rt, try expectHash(rt, recv), key, value);
+        }
+
         pub fn compareByIdentity(self: *Self, rt: *Runtime) Error!void {
             comptime std.debug.assert(dispatches);
             if (self.by_identity) return;

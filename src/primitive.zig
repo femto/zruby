@@ -337,7 +337,9 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_hash_set_default", hash.primHashSetDefault, .top),
     Builtin.of("rb_hash_delete", hash.RHash.primHashDelete, .top),
     Builtin.of("rb_hash_aref_raw", hash.RHash.primHashArefRaw, .top),
+    Builtin.of("rb_hash_aset_raw", hash.RHash.primHashAsetRaw, .top),
     Builtin.of("rb_hash_rehash", hash.primHashRehash, .initOne(.hash)),
+    Builtin.of("rb_obj_frozen_p", RObject.objFrozenP, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_getiv", RObject.objInstanceVariableGet, .top),
     Builtin.of("rb_setiv", RObject.objInstanceVariableSet, .top),
     Builtin.of("rb_ivar_defined_p", RObject.objInstanceVariableDefinedP, .initMany(&.{ .true_, .false_ })),
@@ -356,11 +358,14 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_method_klass", methodKlass, .top),
     Builtin.of("rb_method_body_owner", methodBodyOwner, .top),
     Builtin.of("rb_builtin_method_p", builtinMethodP, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_obj_class", objClass, .initOne(.class)).leaf(),
     Builtin.of("rb_class_superclass", classSuperclass, .top).leaf(),
     Builtin.of("rb_class_alloc", @import("class.zig").RClass.classAllocate, .top).leaf(),
     Builtin.of("rb_new_load_error", @import("exception.zig").RException.newLoadErrorPrimitive, .top),
     Builtin.of("rb_raise_exc", @import("exception.zig").RException.primRaiseExc, .top),
     Builtin.of("rb_exc_backtrace_locations", @import("exception.zig").RException.primBacktraceLocationsRaw, .initMany(&.{ .array, .nil })),
+    Builtin.of("rb_exc_stored_message", @import("exception.zig").RException.primStoredMessage, .top).leaf(),
+    Builtin.of("rb_exc_stored_backtrace", @import("exception.zig").RException.excBacktrace, .top),
     Builtin.of("rb_exc_set_backtrace", @import("exception.zig").RException.primSetBacktrace, .initOne(.nil)),
     Builtin.of("rb_require_file", load.builtinRequireFile, .top),
     Builtin.of("rb_lazy_builtin_index", load.builtinLazyBuiltinIndex, .top),
@@ -503,6 +508,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_block_inherit_refinements", @import("refinement.zig").primitiveBlockInheritRefinements, .top),
     Builtin.of("rb_respond_to_with_cref", @import("refinement.zig").primitiveRespondToWithCref, .top),
     Builtin.of("rb_call_with_cref", @import("refinement.zig").primitiveCallWithCref, .top),
+    Builtin.of("rb_symbol_proc_name", @import("refinement.zig").primitiveSymbolProcName, .top).leaf(),
     Builtin.of("rb_is_symbol_proc", @import("refinement.zig").primitiveIsSymbolProc, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_instance_exec", method.primitiveInstanceExec, .initOne(.block)),
     Builtin.of("rb_module_exec", method.primitiveModuleExec, .initOne(.block)),
@@ -929,6 +935,12 @@ fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Val
     const found = rt.findMethod(recv, mid.toSymbolId()) orelse return Value.qfalse;
     const m = found.cast(method.RMethod);
     return Value.fromBool(m.builtin and m.owner == owner);
+}
+
+/// `Primitive.rb_obj_class(obj)`: what `Kernel#class` returns, even for an object
+/// that overrides it or doesn't have it.
+fn objClass(rt: *Runtime, obj: Value) Error!Value {
+    return rt.realClassOf(obj);
 }
 
 /// `Primitive.rb_class_superclass(cls)` — the next *real* class up, skipping the

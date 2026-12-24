@@ -425,12 +425,14 @@ pub const RMethod = struct {
         }
         try rt.defineFrozenMethod(rt.cMethod, "arity", getArity);
         try rt.defineFrozenMethod(rt.cMethod, "name", getName);
+        try rt.defineFrozenMethod(rt.cMethod, "original_name", getOriginalName);
         try rt.defineFrozenMethod(rt.cMethod, "owner", getOwner);
         try rt.defineFrozenMethod(rt.cMethod, "receiver", getReceiver);
         try rt.defineFrozenMethod(rt.cMethod, "parameters", getParameters);
         try rt.defineFrozenMethod(rt.cMethod, "source_location", getSourceLocation);
         try rt.defineFrozenMethod(rt.cMethod, "==", methodEqual);
         try rt.defineFrozenMethod(rt.cMethod, "eql?", methodEqual);
+        try rt.defineFrozenMethod(rt.cMethod, "hash", methodHash);
         try rt.defineFrozenMethod(rt.cMethod, "unbind", methodUnbind);
         try rt.defineFrozenMethod(rt.mKernel, "method", objMethod);
         try rt.defineFrozenMethod(rt.mKernel, "public_method", objPublicMethod);
@@ -440,6 +442,7 @@ pub const RMethod = struct {
         try rt.undefAllocFunc(rt.cUnboundMethod);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "arity", getArity);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "name", getName);
+        try rt.defineFrozenMethod(rt.cUnboundMethod, "original_name", getOriginalName);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "owner", getOwner);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "parameters", getParameters);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "source_location", getSourceLocation);
@@ -447,6 +450,7 @@ pub const RMethod = struct {
         try rt.defineEntry(rt.cUnboundMethod, try rt.intern("bind_call"), .{ .frame_special = .{ .kind = .bind_call, .arity = -1, .lock = .frozen } }, .public);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "==", methodEqual);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "eql?", methodEqual);
+        try rt.defineFrozenMethod(rt.cUnboundMethod, "hash", methodHash);
         try rt.defineFrozenMethod(rt.cModule, "instance_method", modInstanceMethod);
         try rt.defineFrozenMethod(rt.cModule, "public_instance_method", modPublicInstanceMethod);
     }
@@ -459,6 +463,11 @@ pub const RMethod = struct {
 
     fn getName(_: *Runtime, recv: Value) runtime.Error!Value {
         return Value.fromSymbolId(recv.cast(RMethodObj).entry.cast(RMethod).name);
+    }
+
+    /// The name the body was defined under, whatever it has been aliased to since.
+    fn getOriginalName(_: *Runtime, recv: Value) runtime.Error!Value {
+        return Value.fromSymbolId(recv.cast(RMethodObj).entry.cast(RMethod).body().original_id);
     }
 
     fn getOwner(_: *Runtime, recv: Value) runtime.Error!Value {
@@ -623,10 +632,26 @@ pub const RMethod = struct {
         const am = a.entry.cast(RMethod);
         const bm = b.entry.cast(RMethod);
         if (am.def == bm.def) return Value.qtrue;
+        // One function defined under two names, as `is_a?` and `kind_of?` are.
+        if (am.body().kind == .native and bm.body().kind == .native) {
+            return Value.fromBool(am.owner == bm.owner and am.body().func() == bm.body().func());
+        }
         if (am.body().kind == .missing and bm.body().kind == .missing) {
-            return Value.fromBool(am.name == bm.name);
+            return Value.fromBool(am.body().original_id == bm.body().original_id);
         }
         return Value.qfalse;
+    }
+
+    /// The same for any two `methodEqual` calls equal.
+    fn methodHash(_: *Runtime, recv: Value) runtime.Error!Value {
+        const m = recv.cast(RMethodObj);
+        const entry = m.entry.cast(RMethod);
+        const body_hash = switch (entry.body().kind) {
+            .missing => object.immediateHash(entry.body().original_id.toValue().raw()),
+            .native => object.immediateHash(entry.body().func()),
+            else => referenceHash(entry.def),
+        };
+        return object.hashToFixnum(object.memHash(std.mem.asBytes(&[_]u64{ referenceHash(m.recv), body_hash })));
     }
 
     fn unboundBind(rt: *Runtime, recv: Value, obj: Value) runtime.Error!Value {
@@ -710,18 +735,11 @@ pub const RMethod = struct {
         const sym_block = Value.fromSymbolId(try rt.intern("block"));
 
         const arity = seq.get().cast(RISeq).arity;
-        if (arity.forwards) {
-            try pushParam(rt, out.get(), sym_rest, Value.fromSymbolId(try rt.intern("*")));
-            try pushParam(rt, out.get(), sym_keyrest, Value.fromSymbolId(try rt.intern("**")));
-            try pushParam(rt, out.get(), sym_block, Value.fromSymbolId(try rt.intern("&")));
-            return;
-        }
-
         var local_idx: usize = 0;
         const positional = [_]struct { count: usize, tag: Value }{
             .{ .count = arity.required, .tag = sym_req },
             .{ .count = arity.optional, .tag = sym_opt },
-            .{ .count = @intFromBool(arity.has_rest), .tag = sym_rest },
+            .{ .count = @intFromBool(arity.has_rest and !arity.forwards), .tag = sym_rest },
             .{ .count = arity.post, .tag = sym_req },
         };
         for (positional) |group| {
@@ -730,6 +748,13 @@ pub const RMethod = struct {
                 local_idx += 1;
                 try pushParam(rt, out.get(), group.tag, name);
             }
+        }
+
+        if (arity.forwards) {
+            try pushParam(rt, out.get(), sym_rest, Value.fromSymbolId(try rt.intern("*")));
+            try pushParam(rt, out.get(), sym_keyrest, Value.fromSymbolId(try rt.intern("**")));
+            try pushParam(rt, out.get(), sym_block, Value.fromSymbolId(try rt.intern("&")));
+            return;
         }
 
         // The locals keep declaration order; the keyword table is sorted by name.
@@ -1081,6 +1106,11 @@ pub fn primitiveCallerCref(rt: *Runtime) Error!Value {
     return rt.vm.callerScopeCref() orelse rt.top_cref;
 }
 
+/// Hashes which object `v` is, not what it contains.
+fn referenceHash(v: Value) u64 {
+    return if (v.isHeapObject()) object.identityHash(v) else object.immediateHash(v.raw());
+}
+
 pub const RBlock = struct {
     header: ObjectHeader,
     fields: Value = .qnil,
@@ -1187,6 +1217,14 @@ pub const RBlock = struct {
         );
     }
 
+    /// The same for any two `procEqual` calls equal. `ep` can be hashed because a
+    /// block that became a value has its env on the heap, where it stays.
+    fn procHash(_: *Runtime, self: Value) Error!Value {
+        const b = self.cast(RBlock);
+        const words = [_]u64{ referenceHash(b.iseq), referenceHash(b.self), referenceHash(b.ep) };
+        return object.hashToFixnum(object.memHash(std.mem.asBytes(&words)));
+    }
+
     pub fn procArity(_: *Runtime, self: Value) Error!Value {
         const blk = self.cast(RBlock);
         const ar = blk.arity();
@@ -1201,6 +1239,7 @@ pub const RBlock = struct {
         try rt.defineFrozenMethod(rt.cProc, "lambda?", procLambdaP);
         try rt.defineFrozenMethod(rt.cProc, "==", procEqual);
         try rt.defineFrozenMethod(rt.cProc, "eql?", procEqual);
+        try rt.defineFrozenMethod(rt.cProc, "hash", procHash);
         try rt.undefAllocFunc(rt.cProc);
         // Frame-special, public, variadic (the receiver block's own arity governs;
         // see the `.block_call` arm of the `.call` opcode). Public because a call

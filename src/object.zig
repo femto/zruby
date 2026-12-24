@@ -1005,7 +1005,7 @@ pub const RObject = struct {
         return id_val.get();
     }
 
-    fn objFrozenP(_: *Runtime, recv: Value) Error!Value {
+    pub fn objFrozenP(_: *Runtime, recv: Value) Error!Value {
         return if (recv.isFrozen()) Value.qtrue else Value.qfalse;
     }
 
@@ -1330,7 +1330,8 @@ pub const RObject = struct {
         try rt.defineFrozenMethod(rt.mKernel, "object_id", objObjectId);
         try rt.defineFrozenMethod(rt.mKernel, "eql?", objEqual);
         try rt.defineFinalMethod(rt.mKernel, "is_a?", objIsA);
-        try rt.aliasMethod(rt.mKernel, try rt.intern("kind_of?"), try rt.intern("is_a?"));
+        // Defined again rather than aliased, so `Method#inspect` doesn't show it as an alias.
+        try rt.defineFinalMethod(rt.mKernel, "kind_of?", objIsA);
         try rt.defineFrozenMethod(rt.mKernel, "frozen?", objFrozenP);
         try rt.defineFrozenMethod(rt.mKernel, "freeze", objFreeze);
         try rt.defineFrozenMethod(rt.mKernel, "respond_to?", objRespondToRuby);

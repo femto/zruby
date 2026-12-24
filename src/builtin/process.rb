@@ -2,8 +2,8 @@ module Process
   # @rbs!
   #   def self.pid: () -> Integer
   #   def self.ppid: () -> Integer
-  #   def self.clock_gettime: (untyped, ?Symbol) -> (Float | Integer)
-  #   def self.clock_getres: (untyped, ?Symbol) -> (Float | Integer)
+  #   def self.clock_gettime: (untyped, ?Symbol?) -> (Float | Integer)
+  #   def self.clock_getres: (untyped, ?Symbol?) -> (Float | Integer)
 
   class Status
     # @rbs!
@@ -176,8 +176,20 @@ module Process
 
   # @frozen
   #: (?untyped) -> bot
+  def self.exit status = true
+    Kernel.exit(status)
+  end
+
+  # @frozen
+  #: (?untyped) -> bot
   def self.exit! status = false
     Kernel.exit!(status)
+  end
+
+  # @frozen
+  #: (?string) -> bot
+  def self.abort msg = no_msg = true
+    no_msg ? Kernel.abort : Kernel.abort(msg)
   end
 
   # @frozen
