@@ -1183,7 +1183,7 @@ pub const Runtime = struct {
             const cls = scope.holdRef(try self.classBoot(Value.qnil, sup.get()));
             try self.constSet(under.get(), n, cls.get());
             try self.ensureMetaclass(cls.get());
-            try self.constAdded(under.get(), n);
+            try self.constAdded(under.get(), n, .call);
             return cls.get();
         }
     }
@@ -1216,7 +1216,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const mod = scope.holdRef(try self.moduleBoot());
         try self.constSet(under.get(), n, mod.get());
-        try self.constAdded(under.get(), n);
+        try self.constAdded(under.get(), n, .call);
         return mod.get();
     }
 
@@ -2079,7 +2079,7 @@ pub const Runtime = struct {
         const saved_pc = self.ec().pc;
         if (caller_pc) |pc| self.ec().pc = pc;
         defer self.ec().pc = saved_pc;
-        try self.constAdded(target.get(), id);
+        try self.constAdded(target.get(), id, if (caller_pc == null) .call else .statement);
     }
 
     fn checkConstRebindable(self: *Runtime, target: Value, id: SymbolId) Error!void {
@@ -2366,15 +2366,43 @@ pub const Runtime = struct {
         _ = try self.funcall(recv, hook_id, &.{id.toValue()});
     }
 
-    /// `const_added` on `mod`, for a constant that is already set. The default does
-    /// nothing, so it isn't called.
-    pub fn constAdded(self: *Runtime, mod: Value, id: SymbolId) Error!void {
+    /// What set a constant: code running in the innermost frame, or a method it called,
+    /// whose own internal frames are not the location.
+    pub const ConstSetter = enum { statement, call };
+
+    /// Records where a constant that is already set was set, then calls `const_added` on
+    /// `mod`. The default does nothing, so it isn't called.
+    pub fn constAdded(self: *Runtime, mod_in: Value, id: SymbolId, setter: ConstSetter) Error!void {
         if (self.booting) return;
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.holdRef(mod_in);
+        const at = try self.constLocationHere(setter);
+        try held.get().cast(RClass).setConstLocation(self, id, at);
+        const mod = held.get();
         if (self.findMethod(mod, .const_added)) |m| {
             const entry = m.cast(RMethod);
             if (entry.builtin and entry.owner == self.cModule) return;
         }
         _ = try self.funcall(mod, .const_added, &.{id.toValue()});
+    }
+
+    fn constLocationHere(self: *Runtime, setter: ConstSetter) !?RClass.ConstLocation {
+        const at = switch (setter) {
+            .statement => try interp.innermostFrame(self.mem, self.ec(), self, anyFrame),
+            .call => try interp.innermostFrame(self.mem, self.ec(), self, isUserPath),
+        } orelse return null;
+        const path = at.path orelse return null;
+        if (path == @as(SymbolId, @fromBackingInt(0)) or !isUserPath(self, path)) return null;
+        return .{ .path = path, .line = std.math.lossyCast(u29, at.line orelse 0) };
+    }
+
+    fn anyFrame(_: *Runtime, _: SymbolId) bool {
+        return true;
+    }
+
+    fn isUserPath(self: *Runtime, path: SymbolId) bool {
+        return !std.mem.startsWith(u8, self.id2name(path), "<internal:");
     }
 
     const RedefinitionError = struct {
@@ -2737,7 +2765,10 @@ pub const Runtime = struct {
                 }
             }
         }
+        // Running Ruby code clears the pc, which `constAdded` reads.
+        const pc = self.ec().pc;
         if (base.get().cast(RClass).isAutoload(id)) _ = try self.autoloadConst(base.get(), id);
+        self.ec().pc = pc;
         const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
             if (!existing.isModule()) {
                 return self.raisef(self.eTypeError, "{s} is not a module", .{self.shared.symbols.nameOf(id)});
@@ -2747,7 +2778,7 @@ pub const Runtime = struct {
             const created = scope.holdRef(try self.moduleBoot());
             // Set the class constant, which names it, before executing the class body.
             try self.constSet(base.get(), id, created.get());
-            try self.constAdded(base.get(), id);
+            try self.constAdded(base.get(), id, .statement);
             break :create created;
         };
 
@@ -2790,7 +2821,10 @@ pub const Runtime = struct {
                 }
             }
         }
+        // Running Ruby code clears the pc, which `constAdded` reads.
+        const pc = self.ec().pc;
         if (base.get().cast(RClass).isAutoload(id)) _ = try self.autoloadConst(base.get(), id);
+        self.ec().pc = pc;
         const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
             if (!existing.isClass()) {
                 return self.raisef(self.eTypeError, "{s} is not a class", .{self.shared.symbols.nameOf(id)});
@@ -2812,7 +2846,7 @@ pub const Runtime = struct {
             // Set the class constant, which names it, before executing the class body.
             try self.constSet(base.get(), id, created.get());
             try self.ensureMetaclass(created.get());
-            try self.constAdded(base.get(), id);
+            try self.constAdded(base.get(), id, .statement);
             if (!self.booting) {
                 const inherited = try self.intern("inherited");
                 _ = try self.funcall(created.get().superclassOf(), inherited, &.{created.get()});

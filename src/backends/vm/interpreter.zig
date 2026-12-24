@@ -327,6 +327,22 @@ pub fn resolveStack(mem: std.mem.Allocator, ec: *const ExecutionContext) ![]Fram
     }
 }
 
+/// The innermost Ruby frame whose path `accept` takes. Only that frame's line is looked
+/// up, so this is cheaper than `resolveStack`.
+pub fn innermostFrame(mem: std.mem.Allocator, ec: *const ExecutionContext, ctx: anytype, comptime accept: fn (@TypeOf(ctx), SymbolId) bool) !?FrameInfo {
+    var cap: usize = 32;
+    while (true) : (cap *= 2) {
+        const frames = try mem.alloc(StackFrame, cap);
+        defer mem.free(frames);
+        const rec = ec.recordStack(frames);
+        for (frames[0..rec.len]) |f| {
+            if (frameKind(f.code) == .native) continue;
+            if (accept(ctx, method_mod.codeIseq(f.code).cast(RISeq).origin_path)) return frameInfo(f);
+        }
+        if (rec.status != .truncated) return null;
+    }
+}
+
 pub const BacktraceFrame = struct {
     path: ?SymbolId,
     line: ?u32,

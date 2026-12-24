@@ -1823,6 +1823,7 @@ fn forEachReferenceEx(
             // The constant table keeps its values alive: a class holds its constants,
             // so tracing here is why a class-only constant is not swept.
             if (cls.constTable().isHeapObject()) visit(ctx, &cls.constants);
+            if (cls.constLocationTable().isHeapObject()) visit(ctx, &cls.const_locations);
             // The method table keeps its methods (and, later, their bytecode) alive.
             if (cls.methodTable().isHeapObject()) visit(ctx, &cls.method_table);
             if (cls.attached.isHeapObject()) visit(ctx, &cls.attached);
