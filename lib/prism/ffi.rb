@@ -58,14 +58,16 @@ module Prism # :nodoc:
         yield new(string)
       end
 
-      # Coerce the positional path and encode it for the filesystem.
+      # Encode the positional path for the filesystem.
       def self.encode_filepath(filepath)
-        filepath = String.new(File.path(filepath))
         raise ArgumentError, "path name contains null byte" if filepath.include?("\0")
 
-        if PLATFORM_EXPECTS_UTF8 && (encoding = filepath.encoding) != Encoding::ASCII_8BIT && encoding != Encoding::UTF_8
-          filepath = filepath.encode(Encoding::UTF_8)
-        end
+        return filepath unless PLATFORM_EXPECTS_UTF8
+        return filepath if filepath.encoding == Encoding::ASCII_8BIT || filepath.encoding == Encoding::UTF_8
+
+        filepath.encode(Encoding::UTF_8)
+      rescue Encoding::InvalidByteSequenceError, Encoding::UndefinedConversionError, Encoding::ConverterNotFoundError
+        # rb_str_encode_ospath uses the original bytes when conversion fails.
         filepath
       end
 
@@ -151,6 +153,8 @@ module Prism # :nodoc:
   private_constant :LibRubyParser
 
   VERSION = ZRuby::Prism.version.freeze
+
+  AST_VERSION = ZRuby::Prism.ast_version
 
   class << self
     # Mirror the Prism.dump API by using the serialization API.
@@ -293,9 +297,10 @@ module Prism # :nodoc:
     end
 
     def with_file_options(path, options)
-      filepath = LibRubyParser::PrismSource.encode_filepath(path)
+      filepath = String.new(File.path(path))
+      ospath = LibRubyParser::PrismSource.encode_filepath(filepath)
       serialized = serialize_options(options, filepath)
-      LibRubyParser::PrismSource.with_file(serialized.filepath) { |string| yield string, serialized }
+      LibRubyParser::PrismSource.with_file(ospath) { |string| yield string, serialized }
     end
 
     def profile_common(string, serialized) # :nodoc:
@@ -583,7 +588,10 @@ module Prism # :nodoc:
           if false.equal?(value)
             encoding_locked = 1
           elsif !nil.equal?(value)
-            encoding = Encoding.find(value)&.name || ""
+            encoding = Encoding.find(value)
+            raise ArgumentError, "unknown encoding name - #{value}" unless encoding
+            raise ArgumentError, "invalid source encoding" unless encoding.ascii_compatible?
+            encoding = encoding.name
           end
         when :frozen_string_literal
           frozen_string_literal = value ? 1 : -1 unless nil.equal?(value)
@@ -612,10 +620,17 @@ module Prism # :nodoc:
       # Option conversions may have changed the filepath. Snapshot it now with
       # String.new so packing uses the built-in bytesize even if the caller's
       # String subclass overrides it.
-      filepath = filepath ? String.new(filepath) : ""
-      bytes = [
-        filepath.bytesize,
-        filepath,
+      bytes =
+        if filepath
+          filepath = String.new(filepath)
+          filepath_encoding = filepath.encoding
+          name = filepath_encoding.name
+          [filepath.bytesize, filepath, 1, name.bytesize, name, filepath_encoding.ascii_compatible? ? 1 : 0].pack("L a* C L a* C")
+        else
+          [0, 0].pack("L C")
+        end
+
+      bytes << [
         line,
         encoding.bytesize,
         encoding,
@@ -627,10 +642,10 @@ module Prism # :nodoc:
         partial_script,
         freeze_result ? 1 : 0,
         attach_comments
-      ].pack("L a* l L a* c C7")
+      ].pack("l L a* c C7")
 
       bytes << (scopes || [0].pack("L"))
-      SerializedOptions.new(bytes, format_type, filepath, freeze_result)
+      SerializedOptions.new(bytes, format_type, filepath || "", freeze_result)
     end
   end
 

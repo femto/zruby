@@ -567,6 +567,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_prism_errors_format", @import("prism_backend.zig").primErrorsFormat, .initMany(&.{ .nil, .array })),
     Builtin.of("rb_prism_string_query", @import("prism_backend.zig").primStringQuery, .initOne(.fixnum)),
     Builtin.of("rb_prism_version", @import("prism_backend.zig").primVersion, .initOne(.string)),
+    Builtin.of("rb_prism_ast_version", @import("prism_backend.zig").primAstVersion, .initOne(.fixnum)),
     Builtin.of("rb_prism_version_supported_p", @import("prism_backend.zig").primVersionSupportedP, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_psych_init", @import("psych.zig").primInit, .initOne(.nil)),
     Builtin.of("rb_zlib_adler32", @import("zlib.zig").primAdler32, .initMany(&.{ .fixnum, .bignum })),

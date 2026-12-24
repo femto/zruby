@@ -116,13 +116,18 @@ pub fn primVersion(rt: *Runtime) Error!Value {
     return rt.newString(std.mem.span(c.pm_version()));
 }
 
+/// `Primitive.rb_prism_ast_version`
+pub fn primAstVersion(_: *Runtime) Error!Value {
+    return Value.fromInt(c.pm_ast_version());
+}
+
 test "ZRuby::Prism serializes, checks and formats errors with the linked prism" {
     const testing = std.testing;
     const mem = testing.allocator;
     const proc = try @import("process.zig").Process.init(mem);
     defer proc.deinit(mem);
     const out = try proc.evalString(mem,
-        \\o = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].pack("LlLCCCCCCCCL")
+        \\o = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].pack("LClLCCCCCCCCL")
         \\d = ZRuby::Prism.serialize(:parse, "1 + 2", o)
         \\level, msg = ZRuby::Prism.errors_format("1 +", o, 1)
         \\[d.encoding, d.start_with?("PRISM"), ZRuby::Prism.serialize(:lex, "a", o).empty?,
