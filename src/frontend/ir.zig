@@ -56,6 +56,18 @@ pub const DefinedKind = enum(u8) {
     zsuper,
 };
 
+pub const ConstRange = struct {
+    begin: Value,
+    end: Value,
+    exclude: bool,
+
+    pub fn write(self: ConstRange, w: *std.Io.Writer) !void {
+        try (ConstElem{ .imm = self.begin }).write(w);
+        try w.print("{s}", .{if (self.exclude) "..." else ".."});
+        try (ConstElem{ .imm = self.end }).write(w);
+    }
+};
+
 pub const ConstElem = union(enum) {
     imm: Value,
     sym: []const u8,
@@ -165,6 +177,7 @@ pub const InstructionName = enum {
     loadencoding,
     loadregexp,
     loadarray,
+    loadrange,
     toregexp,
     dup,
     anytostring,
@@ -606,6 +619,10 @@ pub const Instruction = union(InstructionName) {
         elems: []const ConstElem,
     },
 
+    /// A frozen Range whose bounds are Integer literals or nil, materialized once
+    /// in the ISeq's constant pool.
+    loadrange: ConstRange,
+
     /// `/#{x}/` — build a `Regexp` from a String computed at run time. Unlike
     /// `loadregexp` this compiles the pattern on every evaluation, and can raise
     /// `RegexpError` when the interpolated text is not a valid pattern.
@@ -662,9 +679,8 @@ pub const Instruction = union(InstructionName) {
         size: *Insn,
     },
 
-    /// `begin..end` (or `begin...end` when `exclude`). Runtime construction, for
-    /// when a bound is dynamic; constant-bound ranges could later be a pooled
-    /// literal load instead.
+    /// `begin..end` (or `begin...end` when `exclude`), for when a bound isn't a
+    /// literal; see `loadrange`.
     newrange: struct {
         begin: *Insn,
         end: *Insn,
@@ -850,6 +866,7 @@ pub const Instruction = union(InstructionName) {
             .loadencoding => "encconst",
             .loadregexp => "reconst",
             .loadarray => "aconst",
+            .loadrange => "rconst",
             .toregexp => "toregexp",
             .anytostring => "anytostring",
             .concatstring => "concatstring",
@@ -923,6 +940,7 @@ pub const Instruction = union(InstructionName) {
             .loadencoding,
             .loadregexp,
             .loadarray,
+            .loadrange,
             => .Empty,
 
             .add, .sub, .mul => Effect.writeOnly(.Allocator),

@@ -784,7 +784,10 @@ fn symInspect(rt: *Runtime, sym: Value) Error!Value {
         try out.appendSlice(rt.mem, name);
         return rt.newStringIn(out.items, idx);
     }
-    try RString.inspectInto(rt.mem, &out, name, idx);
+    // An ASCII-only symbol is US-ASCII in CRuby, so its control characters
+    // inspect as `\xHH`, not `\uHHHH`.
+    const inspect_enc: encoding.Enc = if (coderange.searchNonAscii(name) == null) .ascii_8bit else idx;
+    try RString.inspectInto(rt.mem, &out, name, inspect_enc);
     return rt.newStringIn(out.items, .utf_8);
 }
 

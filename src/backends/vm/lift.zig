@@ -676,6 +676,7 @@ const Lifter = struct {
                 .encoding => |e| try scope.pushLoadEncoding(e),
                 .regexp => |re| try scope.pushLoadRegexp(re.bytes, re.enc, re.options),
                 .array => |elems| try scope.pushLoadArray(elems),
+                .range => |r| try scope.pushLoadRange(r),
                 // A `callstatic`'s pair, which no `ldrimm` names.
                 .class, .method => unreachable,
             },

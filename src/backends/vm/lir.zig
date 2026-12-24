@@ -77,6 +77,7 @@ pub const Immediate = union(enum) {
     encoding: encoding.Index,
     regexp: Re,
     array: []const ir.ConstElem,
+    range: ir.ConstRange,
     class: []const u8,
     method: []const u8,
 
@@ -99,6 +100,7 @@ pub const Immediate = union(enum) {
                 for (a, other.array) |x, y| if (!x.eql(y)) break :blk false;
                 break :blk true;
             },
+            .range => |r| other == .range and std.meta.eql(other.range, r),
             .class => |n| other == .class and std.mem.eql(u8, other.class, n),
             .method => |n| other == .method and std.mem.eql(u8, other.method, n),
         };
@@ -117,6 +119,11 @@ pub const Immediate = union(enum) {
                 const len: u64 = a.len;
                 h.update(std.mem.asBytes(&len));
                 for (a) |el| el.hash(&h);
+            },
+            .range => |r| {
+                h.update(std.mem.asBytes(&r.begin));
+                h.update(std.mem.asBytes(&r.end));
+                h.update(&.{@intFromBool(r.exclude)});
             },
             .class, .method => |n| h.update(n),
         }
@@ -1044,6 +1051,10 @@ const LirAssembler = struct {
             .loadarray => |x| try self.append(mem, insn, .{ .ldrimm = .{
                 .dst = site.write(insn),
                 .val = .{ .array = x.elems },
+            } }),
+            .loadrange => |x| try self.append(mem, insn, .{ .ldrimm = .{
+                .dst = site.write(insn),
+                .val = .{ .range = x },
             } }),
             .toregexp => |x| try self.append(mem, insn, .{ .toregexp = .{
                 .dst = site.write(insn),
@@ -2730,6 +2741,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
                     }
                     try w.print("]", .{});
                 },
+                .range => |r| try r.write(w),
                 .class, .method => |n| try w.print("{s}", .{n}),
             }
         },

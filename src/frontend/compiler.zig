@@ -1324,7 +1324,7 @@ pub const Compiler = struct {
         const blk = try scope.pushMakeBlock(self_op, cref, ep, post_cfg);
 
         const index = primitive.indexOf(&primitive.table, "rb_set_end_proc").?;
-        _ = try scope.pushInvokeBuiltin(index, "rb_set_end_proc", &.{blk});
+        _ = try scope.pushInvokeBuiltin(index, "rb_set_end_proc", &.{ blk, try scope.pushLoadTrue() });
         return try scope.pushLoadNil();
     }
 
@@ -5834,12 +5834,34 @@ pub const Compiler = struct {
     }
 
     fn compileRangeNode(cc: *Compiler, scope: *Scope, node: *const c.pm_range_node_t) !*Insn {
+        const exclude = (node.*.base.flags & c.PM_RANGE_FLAGS_EXCLUDE_END) != 0;
+        // A Range with literal bounds is one frozen object, like CRuby's `putobject`.
+        if (literalRangeBound(node.*.left)) |b| if (literalRangeBound(node.*.right)) |e| {
+            return try scope.pushLoadRange(.{ .begin = b, .end = e, .exclude = exclude });
+        };
         // An absent bound is nil, which is what `(1..).end` answers.
         const begin = if (node.*.left) |l| try cc.compileNode(scope, l) else try scope.pushLoadNil();
         const end = if (node.*.right) |r| try cc.compileNode(scope, r) else try scope.pushLoadNil();
-        const exclude = (node.*.base.flags & c.PM_RANGE_FLAGS_EXCLUDE_END) != 0;
         if (node.*.left != null and node.*.right != null) try cc.checkRange(scope, begin, end);
         return try scope.pushNewRange(begin, end, exclude);
+    }
+
+    /// nil for an absent or `nil` bound, the Fixnum for an Integer literal that fits
+    /// one, null for anything else.
+    fn literalRangeBound(bound: ?*const c.pm_node_t) ?Value {
+        const n = bound orelse return Value.qnil;
+        switch (c.PM_NODE_TYPE(n)) {
+            c.PM_NIL_NODE => return Value.qnil,
+            c.PM_INTEGER_NODE => {
+                const int = &@as(*const c.pm_integer_node_t, @ptrCast(@alignCast(n))).*.value;
+                if (int.length > 2) return null;
+                const mag = c.pm_integer_uint64_value(int);
+                if (mag > std.math.maxInt(i64)) return null;
+                const signed: i64 = @intCast(mag);
+                return Value.fromIntChecked(if (int.negative) -signed else signed);
+            },
+            else => return null,
+        }
     }
 
     /// Two Fixnums always compare; any other pair goes through the FrozenCore check.

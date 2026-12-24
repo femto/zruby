@@ -96,6 +96,7 @@ const RClass = @import("../../class.zig").RClass;
 const RIvarType = @import("../../class.zig").RIvarType;
 const RHash = @import("../../hash.zig").RHash;
 const RArray = @import("../../array.zig").RArray;
+const RRange = @import("../../range.zig").RRange;
 const RException = @import("../../exception.zig").RException;
 const ArrayBuffer = @import("../../array.zig").ArrayBuffer;
 const RISeq = @import("../../iseq.zig").RISeq;
@@ -6099,7 +6100,7 @@ fn dupeStrings(alloc: std.mem.Allocator, list: []const []const u8) ![]const []co
 
 fn dupeImmediate(alloc: std.mem.Allocator, imm: lir.Immediate) !lir.Immediate {
     return switch (imm) {
-        .imm, .float, .encoding => imm,
+        .imm, .float, .encoding, .range => imm,
         .str => |x| .{ .str = .{ .bytes = try alloc.dupe(u8, x.bytes), .enc = x.enc } },
         .big => |x| .{ .big = .{ .digits = try alloc.dupe(u64, x.digits), .negative = x.negative } },
         .regexp => |x| .{ .regexp = .{ .bytes = try alloc.dupe(u8, x.bytes), .enc = x.enc, .options = x.options } },
@@ -6285,6 +6286,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
                 try object.freeze(rt, arr.get());
                 break :blk arr.get();
             },
+            .range => |r| try rt.newRange(r.begin, r.end, r.exclude),
             .class => |name| Value.fromSymbolId(try rt.intern(name)),
             .method => |name| Value.fromSymbolId(try rt.intern(name)),
         };
@@ -6861,6 +6863,10 @@ fn immediateAt(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, k: u16) !lir.
                 }
             }
             break :blk .{ .array = elems };
+        },
+        .range => blk: {
+            const r = val.cast(RRange);
+            break :blk .{ .range = .{ .begin = r.begin, .end = r.end, .exclude = r.exclude_end } };
         },
         // Encodings are the only `RData` a pool ever holds.
         .data => .{ .encoding = encoding.REncoding.indexOf(val).? },

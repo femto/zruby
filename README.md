@@ -368,6 +368,8 @@ ZRuby doesn't support `ruby2_keywords`.  You can call `ruby2_keywords`, but it d
 
 ZRuby also doesn't support `set_trace_func`, `trace_var`, or `untrace_var`.
 
+The `/o` regexp flag is accepted but ignored, so `/#{x}/o` is rebuilt every time it runs.
+
 ### No `$_` outside of `-n` and `-p`
 
 ZRuby doesn't support `$_` in normal programs.
