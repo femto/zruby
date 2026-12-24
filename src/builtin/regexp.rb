@@ -218,7 +218,8 @@ class Regexp
       str = String.try_convert(options)
       if str
         flags = 0
-        str.each_char do |c|
+        # A plain String, since a subclass can override `each_char`.
+        String.new(str).each_char do |c|
           case c
           when "i" then flags |= IGNORECASE
           when "m" then flags |= MULTILINE

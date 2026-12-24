@@ -17,6 +17,18 @@ class TestRegexpNew < ZRuby::TestCase
     assert_equal M, Regexp.compile("a", "m").options
   end
 
+  class Flags < String
+    def each_char = self
+    def to_s = "x"
+    def to_str = "x"
+  end
+
+  def test_string_subclass_options
+    assert_equal I | M, options("a", Flags.new("mi"))
+    e = assert_raise(ArgumentError) { Regexp.new("a", Flags.new("q")) }
+    assert_match(/\Aunknown regexp option/, e.message)
+  end
+
   def test_unknown_string_option
     e = assert_raise(ArgumentError) { Regexp.new("a", "mjx") }
     assert_equal "unknown regexp option: mjx", e.message
