@@ -3,3 +3,5 @@ incompatible(utf8-only):IO.readlines reads a file when given a path string in a 
 incompatible(no-dollar-underscore):IO#readlines when passed no arguments does not change $_
 incompatible(no-dollar-underscore):IO#readlines when passed a separator does not change $_
 incompatible(no-dollar-underscore):IO.readlines does not change $_
+incompatible(no-separator-globals):IO#readlines when passed no arguments returns an Array containing lines based on $/
+incompatible(no-separator-globals):IO.readlines when passed name, object when the object is an Integer defaults to $/ as the separator

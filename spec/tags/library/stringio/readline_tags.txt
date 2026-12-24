@@ -3,3 +3,4 @@ incompatible(no-dollar-underscore):StringIO#readline when passed [separator] whe
 incompatible(no-dollar-underscore):StringIO#readline when passed [limit] when passed [limit] sets $_ to the read content
 incompatible(no-dollar-underscore):StringIO#readline when passed [separator] and [limit] when passed [separator] and [limit] sets $_ to the read content
 incompatible(no-dollar-underscore):StringIO#readline when passed no argument when passed no argument sets $_ to the read content
+incompatible(no-separator-globals):StringIO#readline when passed no argument when passed no argument returns the data read till the next occurrence of $/ or till eof

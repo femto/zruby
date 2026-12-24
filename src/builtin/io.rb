@@ -1309,15 +1309,9 @@ class IO
   def print *args
     i = 0
     while i < args.length
-      if i > 0
-        sep = $,
-        Primitive.send(self, :write, sep) unless sep.nil?
-      end
       Primitive.send(self, :write, args[i])
       i += 1
     end
-    rs = $\
-    Primitive.send(self, :write, rs) unless rs.nil?
     nil
   end
 end
@@ -1335,15 +1329,9 @@ module Kernel
     out = $stdout
     i = 0
     while i < args.length
-      if i > 0
-        sep = $,
-        Primitive.send(out, :write, sep) unless sep.nil?
-      end
       Primitive.send(out, :write, args[i])
       i += 1
     end
-    rs = $\
-    Primitive.send(out, :write, rs) unless rs.nil?
     nil
   end
 

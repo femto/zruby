@@ -370,6 +370,15 @@ ZRuby also doesn't support `set_trace_func`, `trace_var`, or `untrace_var`.
 
 The `/o` regexp flag is accepted but ignored, so `/#{x}/o` is rebuilt every time it runs.
 
+CRuby deprecates non-nil values for the separator globals, and ZRuby doesn't support them.
+`$,`, `$;`, `$\` and `$=` can only be `nil`, and `$/` (`$-0`) can only be `nil` or `"\n"`.
+Assigning anything else raises `NotImplementedError`:
+
+```ruby
+$, = ", " # boom
+[1, 2].join(", ") # => "1, 2"
+```
+
 ### No `$_` outside of `-n` and `-p`
 
 ZRuby doesn't support `$_` in normal programs.

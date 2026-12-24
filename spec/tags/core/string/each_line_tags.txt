@@ -1,2 +1,3 @@
 incompatible(utf8-only):String#each_line does not split lines for dummy UTF-16
 incompatible(utf8-only):String#each_line raises Encoding::ConverterNotFoundError for dummy UTF-7
+incompatible(no-separator-globals):String#each_line uses $/ as the separator when none is given

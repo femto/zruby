@@ -1,2 +1,3 @@
 incompatible(no-dollar-underscore):IO#each_line with no separator does not change $_
 incompatible(no-dollar-underscore):IO#each_line when passed a String containing one space as a separator does not change $_
+incompatible(no-separator-globals):IO#each_line uses $/ as the default line separator

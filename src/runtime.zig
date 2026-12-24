@@ -175,7 +175,7 @@ const builtin_global_aliases = [_]struct { []const u8, []const u8 }{
 
 /// What `Primitive.rb_gvar_check` does before a global, by its canonical name, is
 /// stored.
-pub const GlobalSetter = enum { read_only, string, string_or_regexp, writer, program_name, inplace, verbose, integer };
+pub const GlobalSetter = enum { read_only, record_separator, nil_string, nil_string_or_regexp, nil_only, writer, program_name, inplace, verbose, integer };
 
 pub fn globalSetter(id: SymbolId) ?GlobalSetter {
     return switch (id) {
@@ -192,8 +192,10 @@ pub fn globalSetter(id: SymbolId) ?GlobalSetter {
         .@"$*",
         .@"$<",
         => .read_only,
-        .@"$/", .@"$,", .@"$\\" => .string,
-        .@"$;" => .string_or_regexp,
+        .@"$/" => .record_separator,
+        .@"$,", .@"$\\" => .nil_string,
+        .@"$;" => .nil_string_or_regexp,
+        .@"$=" => .nil_only,
         .@"$stdout", .@"$stderr" => .writer,
         .@"$0" => .program_name,
         .@"$-i" => .inplace,
@@ -1718,12 +1720,25 @@ pub const Runtime = struct {
         const v = held.get();
         switch (setter) {
             .read_only => return self.raisef(self.eNameError, "{s} is a read-only variable", .{display_name}),
-            .string => if (!v.isNil() and !v.isString()) {
-                return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
+            // Non-nil separators are deprecated in CRuby; ZRuby doesn't support them.
+            .record_separator => if (!v.isNil()) {
+                if (!v.isString()) return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
+                if (!std.mem.eql(u8, v.cast(RString).slice(), "\n")) {
+                    return self.raisef(self.eNotImplementedError, "{s} can only be nil or \"\\n\"", .{display_name});
+                }
+                return self.newFrozenStringIn("\n", .utf_8);
             },
-            .string_or_regexp => if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
-                return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
+            .nil_string => if (!v.isNil()) {
+                if (!v.isString()) return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
+                return self.raisef(self.eNotImplementedError, "{s} can only be nil", .{display_name});
             },
+            .nil_string_or_regexp => if (!v.isNil()) {
+                if (!v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
+                    return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
+                }
+                return self.raisef(self.eNotImplementedError, "{s} can only be nil", .{display_name});
+            },
+            .nil_only => if (!v.isNil()) return self.raisef(self.eNotImplementedError, "{s} can only be nil", .{display_name}),
             .writer => {
                 if (!try RObject.respondTo(self, held.get(), Value.fromSymbolId(.write), false)) {
                     return self.raisef(self.eTypeError, "{s} must have write method, {s} given", .{ display_name, self.nameOfClassOf(held.get()) });

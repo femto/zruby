@@ -126,6 +126,7 @@ pub const SymbolId = enum(u32) {
     @"$,",
     @"$\\",
     @"$;",
+    @"$=",
     @"$stdin",
     @"$stdout",
     @"$>",

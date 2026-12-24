@@ -288,8 +288,6 @@ pub fn initGlobals(rt: *Runtime) !void {
 pub fn onGlobalSet(rt: *Runtime, id: SymbolId, val: Value) void {
     const slot: *usize = switch (id) {
         .@"$/" => &rb_rs,
-        .@"$\\" => &rb_output_rs,
-        .@"$," => &rb_output_fs,
         else => return,
     };
     if (!val.isHeapObject()) {
@@ -3269,20 +3267,10 @@ pub export fn rb_io_print(argc: c_int, argv: ?[*]const usize, c_out: usize) call
     const scope = rt.newScope();
     defer scope.release();
     const held_out = scope.holdRef(out);
-    const fs = rt.globalGet(.@"$,");
-    const rs = rt.globalGet(.@"$\\");
-    const held_fs = scope.holdRef(fs);
-    const held_rs = scope.holdRef(rs);
 
     const uargc: usize = @intCast(@max(argc, 0));
     for (0..uargc) |i| {
-        if (i > 0 and !held_fs.get().isNil()) {
-            _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_fs.get()}));
-        }
         _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{toVal(rt, argv.?[i])}));
-    }
-    if (!held_rs.get().isNil()) {
-        _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_rs.get()}));
     }
     return Value.qnil.raw();
 }

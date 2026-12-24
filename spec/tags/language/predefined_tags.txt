@@ -6,15 +6,15 @@ incompatible(utf8-only):Predefined global $' sets an empty result to the encodin
 incompatible(utf8-only):Predefined global $+ sets the encoding to the encoding of the source String
 incompatible(utf8-only):Predefined globals $1..N sets the encoding to the encoding of the source String
 fails:Predefined global $! remains nil after a failed core class "checked" coercion against a class that defines method_missing
-fails:Predefined global $/ makes a new frozen String from the assigned String
-fails:Predefined global $/ makes a new frozen String if it's not frozen
-fails:Predefined global $/ warns if assigned non-nil
-fails:Predefined global $-0 makes a new frozen String from the assigned String
-fails:Predefined global $-0 makes a new frozen String if it's not frozen
-fails:Predefined global $-0 warns if assigned non-nil
-fails:Predefined global $\ warns if assigned non-nil
-fails:Predefined global $, warns if assigned non-nil
-fails:Predefined global $; warns if assigned non-nil
+incompatible(no-separator-globals):Predefined global $/ makes a new frozen String from the assigned String
+incompatible(no-separator-globals):Predefined global $/ makes a new frozen String if it's not frozen
+incompatible(no-separator-globals):Predefined global $/ warns if assigned non-nil
+incompatible(no-separator-globals):Predefined global $-0 makes a new frozen String from the assigned String
+incompatible(no-separator-globals):Predefined global $-0 makes a new frozen String if it's not frozen
+incompatible(no-separator-globals):Predefined global $-0 warns if assigned non-nil
+incompatible(no-separator-globals):Predefined global $\ warns if assigned non-nil
+incompatible(no-separator-globals):Predefined global $, warns if assigned non-nil
+incompatible(no-separator-globals):Predefined global $; warns if assigned non-nil
 incompatible(no-dollar-underscore):Predefined global $_ is set to the last line read by e.g. StringIO#gets
 incompatible(no-dollar-underscore):Predefined global $_ is set at the method-scoped level rather than block-scoped
 incompatible(no-dollar-underscore):Predefined global $_ is Thread-local
@@ -24,5 +24,14 @@ fails:Global variable $0 actually sets the program name
 fails:$LOAD_PATH.resolve_feature_path returns what will be loaded without actual loading, .rb file
 fails:$LOAD_PATH.resolve_feature_path returns what will be loaded without actual loading, .so file
 fails:$LOAD_PATH.resolve_feature_path return nil if feature cannot be found
-fails:Predefined global $= warns when accessed
-fails:Predefined global $= warns when assigned
+incompatible(no-separator-globals):Predefined global $= warns when accessed
+incompatible(no-separator-globals):Predefined global $= warns when assigned
+incompatible(no-separator-globals):Predefined global $/ assigns the given String if it's frozen and has no instance variables
+incompatible(no-separator-globals):Predefined global $/ returns the value assigned
+incompatible(no-separator-globals):Predefined global $/ changes $-0
+incompatible(no-separator-globals):Predefined global $-0 assigns the given String if it's frozen and has no instance variables
+incompatible(no-separator-globals):Predefined global $-0 returns the value assigned
+incompatible(no-separator-globals):Predefined global $-0 changes $/
+incompatible(no-separator-globals):Predefined global $\ can be assigned a String
+incompatible(no-separator-globals):Predefined global $\ returns the value assigned
+incompatible(no-separator-globals):Predefined global $= returns the value assigned
