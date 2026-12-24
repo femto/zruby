@@ -3268,7 +3268,7 @@ test "a value the instruction builds itself has an exact class" {
 
     const cfg = try compileScope(allocator, "<exact:test>",
         \\ def f(x)
-        \\   [[1], {}, "s", "#{x}", 1..x, /r/, [*x]]
+        \\   [[1], {}, "s", "#{x}", 1..x, 1..2, /r/, [*x]]
         \\ end
     );
     defer cfg.deinit();
@@ -3296,7 +3296,7 @@ test "a value the instruction builds itself has an exact class" {
             }
         }
     }
-    try std.testing.expect(exact >= 7);
+    try std.testing.expect(exact >= 8);
 }
 
 test "user code binds its FrozenCore helper calls and nothing else" {

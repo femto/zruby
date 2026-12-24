@@ -1026,11 +1026,10 @@ pub fn primitiveSetEndProc(rt: *Runtime, blk: Value, once: Value) Error!Value {
         return rt.raisef(rt.eTypeError, "wrong argument type {s} (expected Proc)", .{rt.nameOfClassOf(blk)});
     }
     // An `END` block registers once, however many times its site runs.
-    const seq = blk.cast(RBlock).iseq;
-    if (once.isTruthy() and rt.shared.end_procs.isArray()) {
-        for (rt.shared.end_procs.cast(RArray).slice()) |p| {
-            if (p.isLayout(.block) and p.cast(RBlock).iseq == seq) return blk;
-        }
+    if (once.isTruthy()) {
+        const seq = blk.cast(RBlock).iseq.cast(RISeq);
+        if (seq.end_registered) return blk;
+        seq.end_registered = true;
     }
     return rt.setEndProc(blk);
 }
