@@ -425,6 +425,7 @@ pub const RMethod = struct {
         }
         try rt.defineFrozenMethod(rt.cMethod, "arity", getArity);
         try rt.defineFrozenMethod(rt.cMethod, "name", getName);
+        try rt.defineFrozenMethod(rt.cMethod, "original_name", getOriginalName);
         try rt.defineFrozenMethod(rt.cMethod, "owner", getOwner);
         try rt.defineFrozenMethod(rt.cMethod, "receiver", getReceiver);
         try rt.defineFrozenMethod(rt.cMethod, "parameters", getParameters);
@@ -441,6 +442,7 @@ pub const RMethod = struct {
         try rt.undefAllocFunc(rt.cUnboundMethod);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "arity", getArity);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "name", getName);
+        try rt.defineFrozenMethod(rt.cUnboundMethod, "original_name", getOriginalName);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "owner", getOwner);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "parameters", getParameters);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "source_location", getSourceLocation);
@@ -461,6 +463,11 @@ pub const RMethod = struct {
 
     fn getName(_: *Runtime, recv: Value) runtime.Error!Value {
         return Value.fromSymbolId(recv.cast(RMethodObj).entry.cast(RMethod).name);
+    }
+
+    /// The name the body was defined under, whatever it has been aliased to since.
+    fn getOriginalName(_: *Runtime, recv: Value) runtime.Error!Value {
+        return Value.fromSymbolId(recv.cast(RMethodObj).entry.cast(RMethod).body().original_id);
     }
 
     fn getOwner(_: *Runtime, recv: Value) runtime.Error!Value {
@@ -625,6 +632,10 @@ pub const RMethod = struct {
         const am = a.entry.cast(RMethod);
         const bm = b.entry.cast(RMethod);
         if (am.def == bm.def) return Value.qtrue;
+        // One function defined under two names, as `is_a?` and `kind_of?` are.
+        if (am.body().kind == .native and bm.body().kind == .native) {
+            return Value.fromBool(am.owner == bm.owner and am.body().func() == bm.body().func());
+        }
         if (am.body().kind == .missing and bm.body().kind == .missing) {
             return Value.fromBool(am.body().original_id == bm.body().original_id);
         }
@@ -724,18 +735,11 @@ pub const RMethod = struct {
         const sym_block = Value.fromSymbolId(try rt.intern("block"));
 
         const arity = seq.get().cast(RISeq).arity;
-        if (arity.forwards) {
-            try pushParam(rt, out.get(), sym_rest, Value.fromSymbolId(try rt.intern("*")));
-            try pushParam(rt, out.get(), sym_keyrest, Value.fromSymbolId(try rt.intern("**")));
-            try pushParam(rt, out.get(), sym_block, Value.fromSymbolId(try rt.intern("&")));
-            return;
-        }
-
         var local_idx: usize = 0;
         const positional = [_]struct { count: usize, tag: Value }{
             .{ .count = arity.required, .tag = sym_req },
             .{ .count = arity.optional, .tag = sym_opt },
-            .{ .count = @intFromBool(arity.has_rest), .tag = sym_rest },
+            .{ .count = @intFromBool(arity.has_rest and !arity.forwards), .tag = sym_rest },
             .{ .count = arity.post, .tag = sym_req },
         };
         for (positional) |group| {
@@ -744,6 +748,13 @@ pub const RMethod = struct {
                 local_idx += 1;
                 try pushParam(rt, out.get(), group.tag, name);
             }
+        }
+
+        if (arity.forwards) {
+            try pushParam(rt, out.get(), sym_rest, Value.fromSymbolId(try rt.intern("*")));
+            try pushParam(rt, out.get(), sym_keyrest, Value.fromSymbolId(try rt.intern("**")));
+            try pushParam(rt, out.get(), sym_block, Value.fromSymbolId(try rt.intern("&")));
+            return;
         }
 
         // The locals keep declaration order; the keyword table is sorted by name.

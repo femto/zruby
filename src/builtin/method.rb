@@ -6,6 +6,7 @@ class Method
   #   def ===: (*untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
   #   def arity: () -> Integer
   #   def name: () -> Symbol
+  #   def original_name: () -> Symbol
   #   def owner: () -> Module
   #   def receiver: () -> untyped
   #   def parameters: () -> Array
@@ -45,19 +46,67 @@ class Method
   # @frozen
   #: () -> String
   def to_s
-    klass = Primitive.rb_method_klass(self)
+    obj = receiver
     owner = Primitive.rb_method_body_owner(self)
-    origin = klass.name
-    if !klass.equal?(owner)
-      origin = origin + "(" + owner.name + ")"
+    out = "#<Method: ".b
+    if owner.singleton_class?
+      attached = owner.attached_object
+      out << obj.inspect
+      out << "(" << attached.inspect << ")" unless obj.equal?(attached)
+      out << "."
+    else
+      klass = Primitive.rb_method_klass(self)
+      # A class's own methods come from its singleton class, so name that.
+      out << (::Module === obj ? "#<Class:#{obj.inspect}>" : klass.inspect)
+      out << "(" << owner.to_s << ")" unless klass.equal?(owner) && !(::Module === obj)
+      out << "#"
     end
-    "#<Method: " + origin + "#" + name.to_s + ">"
+    out << Method.__send__(:__signature, self) << ">"
   end
+  alias inspect to_s
 
-  # @frozen
-  #: () -> String
-  def inspect
-    to_s
+  class << self
+    private
+
+    # What `to_s` shows after the owner: the name, the parameters and the location.
+    # @frozen
+    #: (Method | UnboundMethod) -> String
+    def __signature method
+      out = method.name.name.dup
+      out << "(" << method.original_name.name << ")" unless method.name.equal?(method.original_name)
+      out << "(" << __parameters(method.parameters) << ")"
+      loc = method.source_location
+      out << " " << loc[0] << ":" << loc[1].to_s unless loc.nil?
+      out
+    end
+
+    # Like CRuby, shows an anonymous `**` only when nothing comes before it, and an
+    # anonymous `&` as `...`.
+    # @frozen
+    #: (Array) -> String
+    def __parameters params
+      return "..." if params == [[:rest, :*], [:keyrest, :**], [:block, :&]]
+      shown = []
+      params.each do |kind, name|
+        case kind
+        when :req then shown << (name || "_").to_s
+        when :opt then shown << "#{name || "_"}=..."
+        when :rest then shown << (name.nil? || name.equal?(:*) ? "*" : "*#{name}")
+        when :keyreq then shown << "#{name}:"
+        when :key then shown << "#{name}: ..."
+        when :keyrest
+          if !(name.nil? || name.equal?(:**))
+            shown << "**#{name}"
+          elsif shown.empty? || name.nil?
+            shown << "**"
+          end
+        when :nokey then shown << "**nil"
+        when :noblock then shown << "&nil"
+        when :block then shown << (name.equal?(:&) ? "..." : "&#{name || "block"}")
+        end
+      end
+      shown.join(", ")
+    end
   end
 end
 
@@ -161,6 +210,7 @@ class UnboundMethod
   # @rbs!
   #   def arity: () -> Integer
   #   def name: () -> Symbol
+  #   def original_name: () -> Symbol
   #   def owner: () -> Module
   #   def parameters: () -> Array
   #   def source_location: () -> Array?
@@ -173,16 +223,10 @@ class UnboundMethod
   # @frozen
   #: () -> String
   def to_s
-    owner = Primitive.rb_method_body_owner self
-    origin = owner.name || owner.to_s
-    "#<UnboundMethod: " + origin + "#" + name.to_s + ">"
+    owner = Primitive.rb_method_body_owner(self)
+    "#<UnboundMethod: ".b << owner.inspect << "#" << Method.__send__(:__signature, self) << ">"
   end
-
-  # @frozen
-  #: () -> String
-  def inspect
-    to_s
-  end
+  alias inspect to_s
 end
 
 class Proc
@@ -194,6 +238,21 @@ class Proc
     Primitive.send(obj, :initialize, *args)
     obj
   end
+
+  # @frozen
+  #: () -> String
+  def to_s
+    out = "#<#{self.class}:0x#{sprintf("%016x", Primitive.address_of(self))}".b
+    if Primitive.rb_is_symbol_proc(self)
+      out << "(&" << Primitive.rb_symbol_proc_name(self).inspect << ")"
+    else
+      loc = source_location
+      out << " " << loc[0] << ":" << loc[1].to_s unless loc.nil?
+    end
+    out << " (lambda)" if lambda?
+    out << ">"
+  end
+  alias inspect to_s
 
   # @frozen
   #: (?lambda: bool?) -> Array
