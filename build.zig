@@ -723,12 +723,10 @@ fn builtinsDataSource(
     run.addArgs(&.{ "--exclude", ruby_version ++ "/prism/ffi.rb" });
     // Skip stdlib files we don't ship or that cannot load in ZRuby yet.
     for ([_][]const u8{
-        ruby_version ++ "/bundler.rb",
         ruby_version ++ "/bundled_gems.rb",
         ruby_version ++ "/monitor.rb",
     }) |p| run.addArgs(&.{ "--exclude", p });
     for ([_][]const u8{
-        ruby_version ++ "/bundler/",
         ruby_version ++ "/ruby/",
     }) |pfx| run.addArgs(&.{ "--exclude-prefix", pfx });
     // Extract embedded C-API headers lazily when mkmf loads so ZRuby works as a single binary.
@@ -738,6 +736,16 @@ fn builtinsDataSource(
         "require 'rbconfig'\n",
         "require 'rbconfig'\nrequire 'zruby/headers'\nZRuby::Headers.configure_rbconfig\n",
     });
+    const bundler_templates = "::ZRuby::EmbeddedFiles.extract(\"bundler_templates\")";
+    for ([_][3][]const u8{
+        .{ "cli.rb", "File.expand_path(\"templates\", __dir__)", bundler_templates },
+        .{ "cli.rb", "File.expand_path(\"man\", __dir__)", "::ZRuby::EmbeddedFiles.extract(\"bundler_man\")" },
+        .{ "cli/init.rb", "File.expand_path(\"../templates/Gemfile\", __dir__)", "File.join(" ++ bundler_templates ++ ", \"Gemfile\")" },
+        .{ "installer.rb", "File.expand_path(\"templates/Executable\", __dir__)", "File.join(" ++ bundler_templates ++ ", \"Executable\")" },
+        .{ "installer.rb", "File.expand_path(\"templates/Executable.standalone\", __dir__)", "File.join(" ++ bundler_templates ++ ", \"Executable.standalone\")" },
+    }) |patch| {
+        run.addArgs(&.{ "--patch", b.fmt("{s}/bundler/{s}", .{ ruby_version, patch[0] }), patch[1], patch[2] });
+    }
     // ZRuby's own lib/ takes precedence over test/cruby/lib.
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("lib"));
@@ -750,8 +758,17 @@ fn builtinsDataSource(
     run.addDirectoryArg(b.dependency("psych", .{}).path("lib"));
     run.addArgs(&.{ "--embed", ruby_version ++ "/expect.rb" });
     run.addFileArg(b.path("test/cruby/ext/pty/lib/expect.rb"));
-    run.addArg("--embed-headers");
+    run.addArgs(&.{ "--embed-files", "headers", ".h" });
     run.addDirectoryArg(b.path("src/capi/include"));
+    // Bundler reads these relative to its own source, which isn't on disk.
+    run.addArgs(&.{ "--embed-files", "bundler_templates", "" });
+    run.addDirectoryArg(b.path("test/cruby/lib/bundler/templates"));
+    run.addArgs(&.{ "--embed-files", "bundler_man", "" });
+    run.addDirectoryArg(b.path("test/cruby/lib/bundler/man"));
+    run.addArgs(&.{ "--default-gem-exe", "bundler" });
+    run.addFileArg(b.path("test/cruby/lib/bundler/version.rb"));
+    run.addArg("bundle,bundler");
+    run.addDirectoryArg(b.path("test/cruby/libexec"));
     // logger 1.7.0 opens __FILE__ at load time to probe File.new(fd, path:).
     // Embedded gems have no file on disk, so probe IO::NULL instead.
     run.addArgs(&.{

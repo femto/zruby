@@ -48,6 +48,7 @@ module Gem
         @require_paths = entry[2]
         @deps = entry[3]
         @embedded_files = entry[4]
+        @executables = entry[5]
         @full_name = "#{@name}-#{@version}"
         @base_dir = base_dir
         @gems_dir = gems_dir
@@ -139,6 +140,8 @@ module Gem
           s.platform = Gem::Platform::RUBY
           s.summary = ""
           s.require_paths = @require_paths.dup
+          s.bindir = "exe"
+          s.executables = @executables.dup
           s.files = @embedded_files.keys.map { |f| "lib/#{f}" }
           @deps.each { |dep| s.add_runtime_dependency dep }
         end

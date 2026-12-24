@@ -107,6 +107,7 @@ const GemMeta = struct {
     version: []const u8,
     deps: []const []const u8,
     files: []const []const u8,
+    executables: []const []const u8 = &.{},
 };
 
 const FilePatch = struct {
@@ -159,17 +160,23 @@ fn writeRubyString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
 }
 
-const HeaderFile = struct {
+const DataFile = struct {
     rel: []const u8,
     content: []const u8,
 };
 
-fn generateEmbeddedHeadersRuby(alloc: std.mem.Allocator, headers: []const HeaderFile) ![]const u8 {
+const FileSet = struct {
+    name: []const u8,
+    files: []const DataFile,
+};
+
+/// The Ruby that registers one set of files with `ZRuby::EmbeddedFiles`.
+fn generateEmbeddedFilesRuby(alloc: std.mem.Allocator, set: FileSet) ![]const u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    for (headers) |h| {
-        hasher.update(h.rel);
+    for (set.files) |f| {
+        hasher.update(f.rel);
         hasher.update("\x00");
-        hasher.update(h.content);
+        hasher.update(f.content);
         hasher.update("\x00");
     }
     var digest_bytes: [32]u8 = undefined;
@@ -177,28 +184,26 @@ fn generateEmbeddedHeadersRuby(alloc: std.mem.Allocator, headers: []const Header
     const digest_hex = std.fmt.bytesToHex(digest_bytes[0..8], .lower);
 
     var out: std.Io.Writer.Allocating = .init(alloc);
-    try out.writer.print(
-        \\# frozen_string_literal: true
-        \\module ZRuby
-        \\  module Headers
-        \\    DIGEST = "{s}"
-        \\    FILES = {{
-        \\
-    , .{digest_hex});
-    for (headers) |h| {
-        try out.writer.writeAll("      ");
-        try writeRubyString(&out.writer, h.rel);
+    try out.writer.writeAll("# frozen_string_literal: true\nZRuby::EmbeddedFiles::SETS[");
+    try writeRubyString(&out.writer, set.name);
+    try out.writer.print("] = [\"{s}\", {{\n", .{digest_hex});
+    for (set.files) |f| {
+        try out.writer.writeAll("  ");
+        try writeRubyString(&out.writer, f.rel);
         try out.writer.writeAll(" => ");
-        try writeRubyString(&out.writer, h.content);
+        try writeRubyString(&out.writer, f.content);
         try out.writer.writeAll(",\n");
     }
-    try out.writer.writeAll(
-        \\    }.freeze
-        \\  end
-        \\end
-        \\
-    );
+    try out.writer.writeAll("}.freeze].freeze\n");
     return out.written();
+}
+
+/// `VERSION = "1.2.3"` from a gem's version.rb.
+fn parseGemVersion(src: []const u8) ?[]const u8 {
+    const needle = "VERSION = \"";
+    const start = (std.mem.indexOf(u8, src, needle) orelse return null) + needle.len;
+    const end = std.mem.indexOfScalarPos(u8, src, start, '"') orelse return null;
+    return src[start..end];
 }
 
 fn writeGemList(w: *std.Io.Writer, const_name: []const u8, gems: []const GemMeta) !void {
@@ -219,7 +224,12 @@ fn writeGemList(w: *std.Io.Writer, const_name: []const u8, gems: []const GemMeta
             try writeRubyString(w, f);
             try w.writeAll(" => true");
         }
-        try w.writeAll("}.freeze].freeze,\n");
+        try w.writeAll("}.freeze, [");
+        for (g.executables, 0..) |e, i| {
+            if (i > 0) try w.writeAll(", ");
+            try writeRubyString(w, e);
+        }
+        try w.writeAll("].freeze].freeze,\n");
     }
     try w.writeAll("    ].freeze\n");
 }
@@ -272,7 +282,7 @@ pub fn main(init: std.process.Init) !void {
     var test_embed = ArchiveBuilder{ .target_hash = test_hash, .compressor = compressor };
     var bundled_gems: std.ArrayList(GemMeta) = .empty;
     var default_gems: std.ArrayList(GemMeta) = .empty;
-    var header_files: std.ArrayList(HeaderFile) = .empty;
+    var file_sets: std.ArrayList(FileSet) = .empty;
 
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--ruby-version")) {
@@ -400,29 +410,34 @@ pub fn main(init: std.process.Init) !void {
                 .deps = try splitCsv(scratch, deps_csv),
                 .files = try rel_files.toOwnedSlice(scratch),
             });
-        } else if (std.mem.eql(u8, arg, "--embed-headers")) {
+        } else if (std.mem.eql(u8, arg, "--embed-files")) {
+            // --embed-files <set> <suffixes> <dir>: non-Ruby files, for
+            // `ZRuby::EmbeddedFiles`. No suffixes takes every file.
+            const name = args.next() orelse return error.InvalidArgs;
+            const suffixes = try splitCsv(scratch, args.next() orelse return error.InvalidArgs);
             const dir_path = args.next() orelse return error.InvalidArgs;
             var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
             defer dir.close(io);
 
-            var rel_files: std.ArrayList([]const u8) = .empty;
+            var files: std.ArrayList(DataFile) = .empty;
             var walker = try dir.walk(scratch);
             defer walker.deinit(io);
             while (try walker.next(io)) |entry| {
                 if (entry.kind != .file) continue;
-                if (!std.mem.endsWith(u8, entry.basename, ".h")) continue;
-                try rel_files.append(scratch, try scratch.dupe(u8, entry.path));
+                const wanted = suffixes.len == 0 or for (suffixes) |suffix| {
+                    if (std.mem.endsWith(u8, entry.basename, suffix)) break true;
+                } else false;
+                if (!wanted) continue;
+                const rel = try scratch.dupe(u8, entry.path);
+                try files.append(scratch, .{ .rel = rel, .content = try dir.readFileAlloc(io, rel, scratch, .unlimited) });
             }
-            std.mem.sort([]const u8, rel_files.items, {}, struct {
-                fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-                    return std.mem.lessThan(u8, a, b);
+            if (files.items.len == 0) std.debug.panic("no files to embed in {s}", .{dir_path});
+            std.mem.sort(DataFile, files.items, {}, struct {
+                fn lessThan(_: void, a: DataFile, b: DataFile) bool {
+                    return std.mem.lessThan(u8, a.rel, b.rel);
                 }
             }.lessThan);
-
-            for (rel_files.items) |rel| {
-                const content = try dir.readFileAlloc(io, rel, scratch, .unlimited);
-                try header_files.append(scratch, .{ .rel = rel, .content = content });
-            }
+            try file_sets.append(scratch, .{ .name = name, .files = try files.toOwnedSlice(scratch) });
         } else if (std.mem.eql(u8, arg, "--default-gem")) {
             const name = args.next() orelse return error.InvalidArgs;
             const version = args.next() orelse return error.InvalidArgs;
@@ -432,6 +447,48 @@ pub fn main(init: std.process.Init) !void {
                 .version = version,
                 .deps = &.{},
                 .files = try splitCsv(scratch, files_csv),
+            });
+        } else if (std.mem.eql(u8, arg, "--default-gem-exe")) {
+            // --default-gem-exe <name> <version.rb> <executables> <exe_dir>: a default gem
+            // whose library is `<name>.rb` and `<name>/`, already embedded.
+            const name = args.next() orelse return error.InvalidArgs;
+            const version_path = args.next() orelse return error.InvalidArgs;
+            const executables = try splitCsv(scratch, args.next() orelse return error.InvalidArgs);
+            const exe_dir_path = args.next() orelse return error.InvalidArgs;
+
+            const version_src = try std.Io.Dir.cwd().readFileAlloc(io, version_path, scratch, .unlimited);
+            const version = parseGemVersion(version_src) orelse
+                std.debug.panic("no VERSION in {s}", .{version_path});
+
+            const main_file = try std.fmt.allocPrint(scratch, "{s}.rb", .{name});
+            const lib_prefix = try std.fmt.allocPrint(scratch, "{s}/", .{name});
+            var files: std.ArrayList([]const u8) = .empty;
+            for (release_embed.records.items) |record| {
+                if (!std.mem.startsWith(u8, record.path, ruby_version)) continue;
+                const rel = record.path[ruby_version.len + 1 ..];
+                if (std.mem.eql(u8, rel, main_file) or std.mem.startsWith(u8, rel, lib_prefix))
+                    try files.append(scratch, rel);
+            }
+            if (files.items.len == 0) std.debug.panic("default gem {s} has no embedded files", .{name});
+
+            var exe_dir = try std.Io.Dir.cwd().openDir(io, exe_dir_path, .{});
+            defer exe_dir.close(io);
+            for (executables) |exe| {
+                const logical_path = try std.fmt.allocPrint(
+                    scratch,
+                    "gems/{s}/gems/{s}-{s}/exe/{s}",
+                    .{ ruby_version, name, version, exe },
+                );
+                const raw = try exe_dir.readFileAlloc(io, exe, scratch, .unlimited);
+                try compileAndAppend(scratch, &release_embed, &test_embed, logical_path, raw);
+            }
+
+            try default_gems.append(scratch, .{
+                .name = name,
+                .version = version,
+                .deps = &.{},
+                .files = try files.toOwnedSlice(scratch),
+                .executables = executables,
             });
         }
     }
@@ -450,14 +507,13 @@ pub fn main(init: std.process.Init) !void {
         try compileAndAppend(scratch, &release_embed, &test_embed, gems_logical_path, gems_src);
     }
 
-    if (header_files.items.len > 0) {
-        const headers_logical_path = try std.fmt.allocPrint(
+    for (file_sets.items) |set| {
+        const logical_path = try std.fmt.allocPrint(
             scratch,
-            "{s}/zruby/headers_data.rb",
-            .{ruby_version},
+            "{s}/zruby/embedded_files/{s}.rb",
+            .{ ruby_version, set.name },
         );
-        const headers_src = try generateEmbeddedHeadersRuby(scratch, header_files.items);
-        try compileAndAppend(scratch, &release_embed, &test_embed, headers_logical_path, headers_src);
+        try compileAndAppend(scratch, &release_embed, &test_embed, logical_path, try generateEmbeddedFilesRuby(scratch, set));
     }
 
     var lazy_names: [builtins.lazy_features.len][]const u8 = undefined;

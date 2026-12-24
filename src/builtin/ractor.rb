@@ -284,7 +284,11 @@ class Ractor
     Primitive.rb_ractor_take_requests.each do |kind, a, b, port|
       Thread.new do
         begin
-          result = kind == :require ? Primitive.send(nil, :require, a) : Primitive.rb_autoload_load(a, b)
+          result = case kind
+          when :require then Primitive.send(nil, :require, a)
+          when :require_relative then Primitive.send(nil, :require_relative, a)
+          else Primitive.rb_autoload_load(a, b)
+          end
           raised = false
         rescue Exception => e
           result = e

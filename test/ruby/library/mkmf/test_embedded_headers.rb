@@ -31,8 +31,7 @@ class TestMkmfEmbeddedHeaders < ZRuby::TestCase
       out = IO.popen(env, [RbConfig.ruby, "run", "extconf.rb"], chdir: ext_dir, err: [:child, :out], &:read)
       assert $?.success?, "extconf.rb failed: #{out}"
 
-      require "zruby/headers_data"
-      hdrdir = File.join(cache, "zruby", "include-#{RUBY_REVISION}-#{ZRuby::Headers::DIGEST}")
+      hdrdir = Dir.glob(File.join(cache, "zruby", "headers-#{RUBY_REVISION}-*")).first
       assert File.exist?(File.join(hdrdir, "ruby.h"))
       assert File.exist?(File.join(hdrdir, "ruby/ruby.h"))
       assert File.exist?(File.join(ext_dir, "Makefile"))
