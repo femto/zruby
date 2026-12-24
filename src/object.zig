@@ -1001,7 +1001,7 @@ pub const RObject = struct {
         return id_val.get();
     }
 
-    fn objFrozenP(_: *Runtime, recv: Value) Error!Value {
+    pub fn objFrozenP(_: *Runtime, recv: Value) Error!Value {
         return if (recv.isFrozen()) Value.qtrue else Value.qfalse;
     }
 

@@ -3580,6 +3580,22 @@ test "rb_getiv and rb_setiv with a Symbol literal name are plain ivar reads and 
     try std.testing.expectEqual(1, countInsnsOf(body, .invokebuiltin));
 }
 
+test "rb_obj_frozen_p folds only for a value known to be frozen" {
+    const allocator = std.testing.allocator;
+
+    const cfg = try compileBuiltinScope(allocator, "<primitive:test>",
+        \\ def known = Primitive.rb_obj_frozen_p("a")
+        \\ def unknown(x) = Primitive.rb_obj_frozen_p(x)
+        \\ def fresh = Primitive.rb_obj_frozen_p({})
+    );
+    defer cfg.deinit();
+
+    try std.testing.expectEqual(0, countInsnsOf(cfg.children[0], .invokebuiltin));
+    try std.testing.expectEqual(1, countInsnsOf(cfg.children[0], .loadtrue));
+    try std.testing.expectEqual(1, countInsnsOf(cfg.children[1], .invokebuiltin));
+    try std.testing.expectEqual(1, countInsnsOf(cfg.children[2], .invokebuiltin));
+}
+
 test "rb_ensure_cmp and fixsign split rb_cmpint into a fast and a slow arm" {
     const allocator = std.testing.allocator;
 

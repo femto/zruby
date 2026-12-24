@@ -338,6 +338,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_hash_aref_raw", hash.RHash.primHashArefRaw, .top),
     Builtin.of("rb_hash_aset_raw", hash.RHash.primHashAsetRaw, .top),
     Builtin.of("rb_hash_rehash", hash.primHashRehash, .initOne(.hash)),
+    Builtin.of("rb_obj_frozen_p", RObject.objFrozenP, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_getiv", RObject.objInstanceVariableGet, .top),
     Builtin.of("rb_setiv", RObject.objInstanceVariableSet, .top),
     Builtin.of("rb_ivar_defined_p", RObject.objInstanceVariableDefinedP, .initMany(&.{ .true_, .false_ })),
