@@ -1066,6 +1066,8 @@ fn foldArith(comptime op: ir.InstructionName, a: i64, b: i64) ?i64 {
     return if (Value.fixnumFits(r)) r else null;
 }
 
+const frozen_p_index = primitive.indexOf(&primitive.all_table, "rb_obj_frozen_p").?;
+
 /// `arena` is the function's instruction arena, for the constants a fold adds.
 pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const TypeSet, strs: []const StrFact, frozen: []const Frozen, bind: Binding) !usize {
     const trusted = bind.trusted;
@@ -1240,6 +1242,10 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                             }
                         },
                     }
+                },
+                .invokebuiltin => |x| if (x.index == frozen_p_index and frozen[x.params[0].resolve().id] == .yes) {
+                    insn.data = .{ .loadtrue = .{} };
+                    folded += 1;
                 },
                 inline .add, .sub, .mul, .div => |x, tag| if (intConst(x.lhs)) |a| if (intConst(x.rhs)) |b| {
                     if (foldArith(tag, a, b)) |r| {
