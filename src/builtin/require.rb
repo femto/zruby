@@ -266,12 +266,6 @@ Primitive.rb_autoload(Object, :Addrinfo, socket_idx)
 Primitive.rb_autoload(Object, :Fcntl, Primitive.rb_lazy_builtin_index(:fcntl))
 
 module ZRuby
-  # Only in `-Ddebug-types` builds, so declared here rather than defined.
-  # @rbs!
-  #   module Types
-  #     def self.of: (untyped) -> untyped
-  #   end
-
   Primitive.rb_autoload(self, :Profiler, Primitive.rb_lazy_builtin_index(:"zruby/profiler"))
   Primitive.rb_autoload(self, :JSON, Primitive.rb_lazy_builtin_index(:"zruby/json"))
   Primitive.rb_autoload(self, :Zlib, Primitive.rb_lazy_builtin_index(:"zruby/zlib"))
@@ -279,4 +273,5 @@ module ZRuby
   Primitive.rb_autoload(self, :Prism, Primitive.rb_lazy_builtin_index(:"zruby/prism"))
   Primitive.rb_autoload(self, :IOConsole, Primitive.rb_lazy_builtin_index(:"zruby/io_console"))
   Primitive.rb_autoload(self, :Etc, Primitive.rb_lazy_builtin_index(:"zruby/etc"))
+  Primitive.rb_autoload(self, :Types, Primitive.rb_lazy_builtin_index(:"zruby/types"))
 end

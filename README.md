@@ -96,7 +96,6 @@ The binary ends up in `zig-out/bin/zruby`.
 | `-Dgc-stress` | Trigger a moving collection on every allocation (Zig collector); used to catch GC rooting bugs. |
 | `-Dgc-verify-barriers` | Assert that no reference slot is overwritten without a write barrier (Zig collector). |
 | `-Dlift-round-trip` | Lift every compiled ISeq from LIR back to HIR and re-lower it, verifying the lifter. |
-| `-Ddebug-types` | Enable `ZRuby::Types` introspection (on by default in `Debug` builds only). |
 
 ### Running Tests
 
@@ -570,6 +569,41 @@ counts[:b] = 1 # boom
 ```
 
 An Array or Hash bound with type arguments can't have instance variables.
+
+#### Reading declared types
+
+`ZRuby::Types.of` returns the types declared for a method or an object.
+For a `Method` or `UnboundMethod`, it returns one Hash per `#:` line, in the order written:
+
+```ruby
+class A
+  #: (Integer) -> String
+  #: (String count, ?k: Symbol) { (Integer) -> void } -> Integer?
+  def go x, k: nil
+    x.is_a?(Integer) ? x.to_s : x.size
+  end
+end
+
+ZRuby::Types.of(A.instance_method(:go))
+# => [{params: [[:req, :x, Integer]], returns: String},
+#     {params: [[:req, :count, String], [:key, :k, Symbol]],
+#      returns: #<ZRuby::Types::Union Integer | nil>,
+#      block: {required: true, params: [[:req, nil, Integer]], returns: :void}}]
+```
+
+Parameters use the kinds `Method#parameters` does.
+A parameter the signature doesn't name takes the name of the method's own parameter in the same place.
+Builtin methods return their signatures too, and a method with none returns `[]`.
+
+For any other object, it returns the declared instance variable types, including ones its ancestors declare, and what its type parameters are bound to:
+
+```ruby
+ZRuby::Types.of(box) # => {ivars: {:@item => Integer}, bound_types: {T: Integer}}
+```
+
+A type is a class when it is one.
+Otherwise it is a `ZRuby::Types::Union` (`Integer | String`), a `ZRuby::Types::Generic` (`Array[Integer]`) or a `ZRuby::Types::Frozen` (`frozen[String]`), all of which answer `===`.
+An RBS keyword, alias, interface or type variable is its name as a Symbol (`:untyped`, `:void`, `:self`, `:int`, `:_ToS`, `:T`), and a constant that isn't defined, or hasn't been autoloaded yet, is `nil`.
 
 ### Frozen and Final methods
 

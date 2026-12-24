@@ -82,19 +82,6 @@ fn orderKey(key: signature.Key, row: Signature) std.math.Order {
     return key.order(row.key());
 }
 
-/// RBS's `def`, after its colon: the overloads joined with `|`.
-pub fn formatSignatures(sigs: []const Signature, lock: Lock, w: *std.Io.Writer) !void {
-    switch (lock) {
-        .final => try w.writeAll("@final "),
-        .frozen => try w.writeAll("@frozen "),
-        .none => {},
-    }
-    for (sigs, 0..) |sig, i| {
-        if (i != 0) try w.writeAll(" | ");
-        try sig.format(w);
-    }
-}
-
 pub const RMethodDef = struct {
     /// Which member of `code` is the live one.
     /// The .block_given? one is so we can implement block_given?

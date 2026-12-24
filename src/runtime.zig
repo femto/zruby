@@ -745,14 +745,6 @@ pub const Runtime = struct {
         try RIO.initialize(self);
         try env.initialize(self);
 
-        if (build_options.debug_types) {
-            const scope = self.newScope();
-            defer scope.release();
-            const mZRuby = scope.holdRef(try self.defineModule("ZRuby"));
-            const mTypes = scope.holdRef(try self.defineModuleUnder(mZRuby.get(), "Types"));
-            try self.defineSingletonMethod(mTypes.get(), "of", typesOf);
-        }
-
         self.mRubyVM = try self.defineModule("RubyVM");
         self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cObject);
         self.frozen_core = try RObject.init(self, self.cFrozenCore);
@@ -3174,108 +3166,6 @@ pub const Runtime = struct {
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
         }
         return self.raisef(self.eTypeError, "{s} is not a symbol nor a string", .{self.nameOfClassOf(obj.get())});
-    }
-
-    /// `entry_val`'s signature as `Types.of` shows it, or nil when it has none.
-    fn methodTypeString(rt: *Runtime, entry_val: Value) Error!Value {
-        if (!entry_val.isHeapObject()) return Value.qnil;
-        const m = entry_val.cast(RMethod);
-        var arena: std.heap.ArenaAllocator = .init(rt.mem);
-        defer arena.deinit();
-        const sigs = try m.def.cast(RMethodDef).signatures(arena.allocator());
-        if (sigs.len == 0) {
-            if (m.lock == .none or m.builtin) return Value.qnil;
-            return rt.newString(switch (m.lock) {
-                .final => "@final (?) -> untyped",
-                .frozen => "@frozen (?) -> untyped",
-                .none => unreachable,
-            });
-        }
-        var w: std.Io.Writer.Allocating = .init(arena.allocator());
-        method_mod.formatSignatures(sigs, m.lock, &w.writer) catch return error.OutOfMemory;
-        return rt.newString(w.written());
-    }
-
-    fn typesOf(rt: *Runtime, _: Value, target: Value) Error!Value {
-        if (target.isHeapObject() and target.header().bits.layout == .bound_method) {
-            return methodTypeString(rt, target.cast(RMethodObj).entry);
-        }
-
-        if (!target.isClass() and !target.isModule()) return rt.boundTypesOf(target);
-
-        const scope = rt.newScope();
-        defer scope.release();
-        const tgt = scope.holdRef(target);
-        const out = scope.holdRef(try RHash.init(rt, 2, rt.cHash));
-        const ivars = scope.holdRef(try RHash.init(rt, 0, rt.cHash));
-        const methods = scope.holdRef(try RHash.init(rt, 0, rt.cHash));
-
-        const KeyCollector = struct {
-            mem: std.mem.Allocator,
-            list: std.ArrayList(SymbolId) = .empty,
-            fn visit(ctx: *@This(), id: SymbolId) void {
-                ctx.list.append(ctx.mem, id) catch {};
-            }
-        };
-
-        var ivar_keys: KeyCollector = .{ .mem = rt.mem };
-        defer ivar_keys.list.deinit(rt.mem);
-        const ivar_tbl = tgt.get().cast(RClass).ivar_types;
-        if (ivar_tbl.isHeapObject()) ivar_tbl.cast(IdTable).forEachKey(&ivar_keys, KeyCollector.visit);
-        for (ivar_keys.list.items) |sym| {
-            const it_val = tgt.get().cast(RClass).ivar_types.cast(IdTable).get(sym).?;
-            var buf: [512]u8 = undefined;
-            const s = try rt.newString(it_val.cast(RIvarType).format(&buf));
-            _ = try RHash.hashAset(rt, ivars.get(), Value.fromSymbolId(sym), s);
-        }
-
-        var method_keys: KeyCollector = .{ .mem = rt.mem };
-        defer method_keys.list.deinit(rt.mem);
-        const method_tbl = tgt.get().resolveIClass().cast(RClass).method_table;
-        if (method_tbl.isHeapObject()) method_tbl.cast(IdTable).forEachKey(&method_keys, KeyCollector.visit);
-        for (method_keys.list.items) |sym| {
-            const m_val = tgt.get().resolveIClass().cast(RClass).method_table.cast(IdTable).get(sym).?;
-            const s = try methodTypeString(rt, m_val);
-            if (s.isNil()) continue;
-            _ = try RHash.hashAset(rt, methods.get(), Value.fromSymbolId(sym), s);
-        }
-
-        const k_ivars = Value.fromSymbolId(try rt.intern("ivars"));
-        const k_methods = Value.fromSymbolId(try rt.intern("methods"));
-        _ = try RHash.hashAset(rt, out.get(), k_ivars, ivars.get());
-        _ = try RHash.hashAset(rt, out.get(), k_methods, methods.get());
-        return out.get();
-    }
-
-    /// `{bound_types: {K: "Symbol", V: nil}}`: what each type parameter of
-    /// `target`'s class is bound to on it, nil for one that takes anything.
-    fn boundTypesOf(rt: *Runtime, target: Value) Error!Value {
-        const scope = rt.newScope();
-        defer scope.release();
-        const tgt = scope.holdRef(target);
-        const out = scope.holdRef(try RHash.init(rt, 1, rt.cHash));
-        const bound = scope.holdRef(try RHash.init(rt, 0, rt.cHash));
-
-        var i: u8 = 0;
-        // The class is read again every time round: making a String allocates.
-        while (RClass.typeParamsOwner(rt.classOf(tgt.get()))) |owner| : (i += 1) {
-            if (i >= owner.typeParamNames().len) break;
-            const param = owner.typeParamNames()[i];
-            const encoded = shape.boundTypeOf(rt, tgt.get(), i);
-            var name = Value.qnil;
-            if (!encoded.isNil()) {
-                const bt = shape.boundTypeFromValue(encoded);
-                const class = if (bt.type_id) |id| shape.boundTypeClass(rt, id) else null;
-                var buf: [512]u8 = undefined;
-                const any = bt.type_id == null and bt.atoms == object.TypeSet.top.toBits();
-                name = try rt.newString(if (any) "untyped" else object.TypeSet.declaredName(&buf, bt.atoms, class));
-            }
-            _ = try RHash.hashAset(rt, bound.get(), param, name);
-        }
-
-        const key = Value.fromSymbolId(try rt.intern("bound_types"));
-        _ = try RHash.hashAset(rt, out.get(), key, bound.get());
-        return out.get();
     }
 
     /// Is `mod` in the receiver's ancestry?

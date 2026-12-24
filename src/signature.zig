@@ -24,6 +24,8 @@ pub const Signature = struct {
     params: Params = .{},
     block: ?Block = null,
     returns: Leaves,
+    /// The method's own type variables, `[T] (T) -> T`'s `T`.
+    type_params: []const []const u8 = &.{},
 
     pub fn key(self: Signature) Key {
         return .{ .class = self.class, .method = self.method, .singleton = self.singleton };
@@ -83,24 +85,24 @@ fn formatLeaves(leaves: Leaves, w: *std.Io.Writer) std.Io.Writer.Error!void {
 pub const Params = struct {
     /// `(?)`, which says nothing about the parameters.
     untyped: bool = false,
-    required: []const Leaves = &.{},
-    optional: []const Leaves = &.{},
-    rest: ?Leaves = null,
-    trailing: []const Leaves = &.{},
+    required: []const Param = &.{},
+    optional: []const Param = &.{},
+    rest: ?Param = null,
+    trailing: []const Param = &.{},
     required_keywords: []const Keyword = &.{},
     optional_keywords: []const Keyword = &.{},
-    rest_keywords: ?Leaves = null,
+    rest_keywords: ?Param = null,
 
     fn format(self: Params, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (self.untyped) return w.writeAll("(?)");
         try w.writeByte('(');
         var first = true;
-        const positionals = [_]struct { []const Leaves, []const u8 }{ .{ self.required, "" }, .{ self.optional, "?" }, .{ if (self.rest) |r| &.{r} else &.{}, "*" }, .{ self.trailing, "" } };
+        const positionals = [_]struct { []const Param, []const u8 }{ .{ self.required, "" }, .{ self.optional, "?" }, .{ if (self.rest) |r| &.{r} else &.{}, "*" }, .{ self.trailing, "" } };
         for (positionals) |group| for (group[0]) |p| {
             if (!first) try w.writeAll(", ");
             first = false;
             try w.writeAll(group[1]);
-            try formatLeaves(p, w);
+            try p.format(w);
         };
         for ([_]struct { []const Keyword, []const u8 }{ .{ self.required_keywords, "" }, .{ self.optional_keywords, "?" } }) |group| for (group[0]) |k| {
             if (!first) try w.writeAll(", ");
@@ -111,9 +113,20 @@ pub const Params = struct {
         if (self.rest_keywords) |r| {
             if (!first) try w.writeAll(", ");
             try w.writeAll("**");
-            try formatLeaves(r, w);
+            try r.format(w);
         }
         try w.writeByte(')');
+    }
+};
+
+pub const Param = struct {
+    /// `(Integer count)`'s `count`, which RBS leaves optional.
+    name: ?[]const u8 = null,
+    type: Leaves,
+
+    fn format(self: Param, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try formatLeaves(self.type, w);
+        if (self.name) |n| try w.print(" {s}", .{n});
     }
 };
 
@@ -156,6 +169,9 @@ pub const Reader = struct {
             break :blk .{ .required = b.*.required, .params = params, .returns = returns };
         } else null;
         const params, const returns = try self.function(method_type.type);
+        var type_params: std.ArrayList([]const u8) = .empty;
+        var it = method_type.type_params.*.head;
+        while (it) |n| : (it = n.*.next) try type_params.append(self.gpa, self.text(as(c.rbs_ast_type_param_t, n.*.node).name_range));
         const min = params.required.len + params.trailing.len;
         const max: ?usize = if (params.untyped or params.rest != null) null else min + params.optional.len;
         return .{
@@ -166,6 +182,7 @@ pub const Reader = struct {
             .params = params,
             .block = block,
             .returns = returns,
+            .type_params = type_params.items,
         };
     }
 
@@ -237,12 +254,13 @@ pub const Reader = struct {
         return self.text(ty.location);
     }
 
-    fn param(self: Reader, node: *c.rbs_node_t) Error!Leaves {
-        return self.leaves(as(c.rbs_types_function_param_t, node).type);
+    fn param(self: Reader, node: *c.rbs_node_t) Error!Param {
+        const p = as(c.rbs_types_function_param_t, node);
+        return .{ .name = if (p.name != null) self.text(p.name_range) else null, .type = try self.leaves(p.type) };
     }
 
-    fn positionals(self: Reader, list: *const c.rbs_node_list_t) Error![]const Leaves {
-        var out: std.ArrayList(Leaves) = .empty;
+    fn positionals(self: Reader, list: *const c.rbs_node_list_t) Error![]const Param {
+        var out: std.ArrayList(Param) = .empty;
         var it = list.head;
         while (it) |n| : (it = n.*.next) try out.append(self.gpa, try self.param(n.*.node));
         return out.items;
@@ -252,7 +270,7 @@ pub const Reader = struct {
         var out: std.ArrayList(Keyword) = .empty;
         var it = hash.head;
         while (it) |kv| : (it = kv.*.next) {
-            try out.append(self.gpa, .{ .name = self.text(kv.*.key.*.location), .type = try self.param(kv.*.value) });
+            try out.append(self.gpa, .{ .name = self.text(kv.*.key.*.location), .type = (try self.param(kv.*.value)).type });
         }
         return out.items;
     }
@@ -266,6 +284,17 @@ pub fn parse(gpa: Allocator, class: []const u8, method: []const u8, text: [:0]co
     if (!c.rbs_parse_method_type(parser, @ptrCast(&method_type), true, false) or parser.*.@"error" != null) return null;
     const r: Reader = .{ .gpa = gpa, .source = text, .parser = parser };
     return try r.signature(try gpa.dupe(u8, class), try gpa.dupe(u8, method), method_type orelse return null);
+}
+
+/// One type, as a type argument's text or a declaration's formatted type, or null
+/// when it doesn't parse.
+pub fn parseType(gpa: Allocator, text: [:0]const u8) Error!?Leaves {
+    const parser = c.rbs_parser_new(c.rbs_string_new(text.ptr, text.ptr + text.len), c.RBS_ENCODING_UTF_8_ENTRY, 0, @intCast(text.len)) orelse return null;
+    defer c.rbs_parser_free(parser);
+    var ty: ?*c.rbs_node_t = null;
+    if (!c.rbs_parse_type(parser, &ty, true, true, true) or parser.*.@"error" != null) return null;
+    const r: Reader = .{ .gpa = gpa, .source = text, .parser = parser };
+    return try r.leaves(ty orelse return null);
 }
 
 /// An RBS node as the struct its `type` says it is.

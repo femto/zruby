@@ -277,7 +277,7 @@ const annotated_rules = rules: {
                 .max_arity = sig.max_arity,
                 .required = &required,
                 .optional = &optional,
-                .rest = if (sig.params.rest) |rest| paramSet(rest) else .top,
+                .rest = if (sig.params.rest) |rest| paramSet(rest.type) else .top,
                 .trailing = &trailing,
                 .result = result,
                 .result_self = result_self,
@@ -332,9 +332,9 @@ fn strFactForArgs(comptime sig: signature.Signature, comptime args: []const []co
     return out;
 }
 
-fn paramSets(comptime params: []const signature.Leaves) [params.len]TypeSet {
+fn paramSets(comptime params: []const signature.Param) [params.len]TypeSet {
     var out: [params.len]TypeSet = undefined;
-    for (params, &out) |p, *o| o.* = paramSet(p);
+    for (params, &out) |p, *o| o.* = paramSet(p.type);
     return out;
 }
 

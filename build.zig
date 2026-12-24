@@ -875,8 +875,6 @@ pub fn build(b: *std.Build) void {
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
 
-    const debug_types = b.option(bool, "debug-types", "Enable ZRuby::Types introspection") orelse (optimize == .debug);
-
     const platform = rubyPlatform(b, target);
 
     const build_opts = b.addOptions();
@@ -884,7 +882,6 @@ pub fn build(b: *std.Build) void {
     build_opts.addOption(bool, "gc_stress", gc_stress);
     build_opts.addOption(bool, "gc_verify_barriers", gc_verify_barriers);
     build_opts.addOption(bool, "lift_round_trip", lift_round_trip);
-    build_opts.addOption(bool, "debug_types", debug_types);
 
     build_opts.addOption([]const u8, "zruby_version", @import("build.zig.zon").version);
     build_opts.addOption([]const u8, "ruby_version", ruby_version);
