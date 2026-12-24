@@ -1215,8 +1215,23 @@ pub export fn zruby_funcallv(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]c
     return toC(rt, res);
 }
 
-pub export fn zruby_funcallv_kw(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize, _: c_int) callconv(.c) usize {
-    return zruby_funcallv(c_recv, mid, argc, argv);
+pub export fn zruby_funcallv_kw(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize, kw_splat: c_int) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    if (kw_splat == 0 or argc <= 0 or !toVal(rt, argv.?[@intCast(argc - 1)]).isHash()) return zruby_funcallv(c_recv, mid, argc, argv);
+    return toC(rt, unwrap(rt, sendWithKeywords(rt, toVal(rt, c_recv), cIdToSymId(rt, mid), argv.?[0..@intCast(argc)])));
+}
+
+/// `recv.mid(*c_args[0...-1], **c_args[-1])`. Keywords exist only at a Ruby call
+/// site, so this goes through `ZRuby.__send_kw`.
+fn sendWithKeywords(rt: *Runtime, recv_arg: Value, id: SymbolId, c_args: []const usize) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const recv = scope.holdRef(recv_arg);
+    const positional = scope.holdRef(try RArray.init(rt, c_args.len - 1, rt.cArray));
+    for (c_args[0 .. c_args.len - 1]) |a| positional.get().cast(RArray).pushPresized(rt.heap, toVal(rt, a));
+    const kw = scope.holdRef(toVal(rt, c_args[c_args.len - 1]));
+    const zruby = rt.lookupConstant("ZRuby") orelse return rt.raiseWith(rt.eRuntimeError, "ZRuby module missing");
+    return rt.callRuby(zruby, "__send_kw", &.{ recv.get(), Value.fromSymbolId(id), positional.get(), kw.get() });
 }
 
 pub export fn rb_check_funcall(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
@@ -1270,8 +1285,14 @@ pub export fn rb_class_new_instance(argc: c_int, argv: ?[*]const usize, c_klass:
     return toC(rt, obj.get());
 }
 
-pub export fn rb_class_new_instance_kw(argc: c_int, argv: ?[*]const usize, c_klass: usize, _: c_int) callconv(.c) usize {
-    return rb_class_new_instance(argc, argv, c_klass);
+pub export fn rb_class_new_instance_kw(argc: c_int, argv: ?[*]const usize, c_klass: usize, kw_splat: c_int) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    if (kw_splat == 0 or argc <= 0 or !toVal(rt, argv.?[@intCast(argc - 1)]).isHash()) return rb_class_new_instance(argc, argv, c_klass);
+    const scope = rt.newScope();
+    defer scope.release();
+    const obj = scope.holdRef(unwrap(rt, RClass.classAllocate(rt, toVal(rt, c_klass))));
+    _ = unwrap(rt, sendWithKeywords(rt, obj.get(), .initialize, argv.?[0..@intCast(argc)]));
+    return toC(rt, obj.get());
 }
 
 pub export fn rb_obj_alloc(c_klass: usize) callconv(.c) usize {

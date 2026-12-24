@@ -608,3 +608,13 @@ class << self
   #   def self.define_method: (interned, ?untyped) ?{ (*untyped) -> untyped } -> Symbol
   #   def self.using: (Module) -> self
 end
+
+module ZRuby
+  # A call with keywords for the C API (`rb_funcallv_kw` and friends): only a Ruby
+  # call site can pass a Hash as keywords.
+  # @frozen
+  #: (untyped, Symbol, Array[untyped], Hash[untyped, untyped]) -> untyped
+  def self.__send_kw recv, mid, args, kw
+    recv.__send__(mid, *args, **kw)
+  end
+end
