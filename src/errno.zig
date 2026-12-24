@@ -72,7 +72,8 @@ pub fn builtinErrnoClass(rt: *Runtime, errnum: Value) Error!Value {
 
 pub fn builtinStrerror(rt: *Runtime, errnum: Value) Error!Value {
     if (!errnum.isFixnum()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(errnum)});
-    const n = std.math.cast(c_int, errnum.toInt()) orelse return rt.newString("Unknown error");
+    const n = std.math.cast(c_int, errnum.toInt()) orelse
+        return rt.raisef(rt.eRangeError, "integer {d} too {s} to convert to 'int'", .{ errnum.toInt(), if (errnum.toInt() < 0) "small" else "big" });
     return rt.newString(std.mem.span(strerror(n)));
 }
 

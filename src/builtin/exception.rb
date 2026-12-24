@@ -293,15 +293,23 @@ class Interrupt
 end
 
 class SystemCallError
-  # Given a number with an `Errno` class, builds that class instead.
+  # Given a number with an `Errno` class, builds that class instead. A lone Integer
+  # is the number, not the message.
   # @frozen
   #: (*untyped) -> SystemCallError
   def self.new *args
-    if equal?(SystemCallError) && !args[1].nil?
-      klass = Primitive.rb_errno_class(Primitive.coerce_to(args[1], :int))
-      return klass.new(args[0], *args[2..]) if klass
+    return super unless equal?(SystemCallError)
+    unless args.size.between?(1, 3)
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)"
     end
-    super
+    mesg, errno, func = args
+    mesg, errno = nil, mesg if args.size == 1 && Integer === mesg
+    unless errno.nil?
+      errno = Primitive.coerce_to(errno, :long)
+      klass = Primitive.rb_errno_class(errno)
+      return klass.new(mesg, func) if klass
+    end
+    super(mesg, errno, func)
   end
 
   # @frozen
