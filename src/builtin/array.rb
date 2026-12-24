@@ -787,7 +787,9 @@ class Array
   # @frozen
   #: (Array) -> Array
   def replace other
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
     other = Primitive.coerce_to(other, :array)
+    return self if equal? other
     Primitive.rb_ary_set_len self, 0
     concat other
     self
