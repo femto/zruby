@@ -1694,16 +1694,20 @@ pub const Runtime = struct {
         return Value.qnil;
     }
 
-    /// Read a global whose name resolved through `shared.global_aliases` to `target`.
+    /// Read the global `id`, which resolved through `shared.global_aliases` to `target`.
     /// May allocate (backref substrings) or dispatch Ruby (`$@` -> `backtrace`).
-    pub fn rubyGlobalGetAliased(self: *Runtime, target: SymbolId) Error!Value {
+    pub fn rubyGlobalGetAliased(self: *Runtime, id: SymbolId, target: SymbolId) Error!Value {
         try self.checkGlobalAccess(target);
         if (globalBackref(target)) |which| return regexp.readBackref(self, which);
         return switch (target) {
             .@"$!" => self.errinfoVisible(),
             .@"$@" => self.primitiveErratGet(self.errinfoVisible()),
             .@"$~" => self.backref(),
-            else => self.globalGetRaw(target),
+            else => {
+                const val = self.globalGetRaw(target);
+                if (val.isNil()) try self.warnUnsetGlobal(id);
+                return val;
+            },
         };
     }
 
@@ -1763,7 +1767,7 @@ pub const Runtime = struct {
 
     pub fn globalDefined(self: *Runtime, id: SymbolId) bool {
         const target = self.resolveGlobalAlias(id);
-        if (isVirtualGlobal(target)) return true;
+        if (isVirtualGlobal(target) or globalSetter(target) != null or target == .@"$DEBUG") return true;
         const table = @atomicLoad(Value, self.globalTable(target), .acquire);
         if (!table.isHeapObject()) return false;
         return table.cast(IdTable).get(target) != null;
@@ -4587,6 +4591,14 @@ pub const Runtime = struct {
         const path = if (at) |a| self.id2name(a.path.?) else null;
         const line: ?i32 = if (at) |a| if (a.line) |l| @intCast(l) else null else null;
         try self.warn(path, line, message);
+    }
+
+    /// Reading a global that was never set warns when `$VERBOSE` is true.
+    pub fn warnUnsetGlobal(self: *Runtime, id: SymbolId) Error!void {
+        if (self.globalGet(.@"$VERBOSE") != Value.qtrue or self.globalDefined(id)) return;
+        const message = try std.fmt.allocPrint(self.mem, "global variable '{s}' not initialized", .{self.id2name(id)});
+        defer self.mem.free(message);
+        try self.warnAtCaller(message);
     }
 
     pub fn warnDeprecatedConst(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!void {

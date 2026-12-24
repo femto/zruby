@@ -3437,12 +3437,20 @@ pub const VM = struct {
                 if (self.rt.globalAliasTarget(sym)) |target| if (target != sym) {
                     self.ec.sp = sp;
                     if (!publish) self.ec.pc = pc;
-                    const val = self.rt.rubyGlobalGetAliased(target);
+                    const val = self.rt.rubyGlobalGetAliased(sym, target);
                     if (!publish) self.ec.pc = ExecutionContext.no_pc;
                     regs[x.dst] = try val;
                     return .{ .next = sp };
                 };
-                regs[x.dst] = self.rt.globalGetRaw(sym);
+                const val = self.rt.globalGetRaw(sym);
+                if (val.isNil()) {
+                    self.ec.sp = sp;
+                    if (!publish) self.ec.pc = pc;
+                    const warned = self.rt.warnUnsetGlobal(sym);
+                    if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                    try warned;
+                }
+                regs[x.dst] = val;
             },
             .strglobal => {
                 const x: SetGlobal = @bitCast(word);
