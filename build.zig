@@ -653,7 +653,7 @@ const default_gems = [_]DefaultGem{
     .{ .name = "bigdecimal", .version = "4.1.4", .files = "bigdecimal.rb,bigdecimal/util.rb" },
     .{ .name = "date", .version = "3.5.0", .files = "date.rb" },
     .{ .name = "erb", .version = "6.1.0", .files = "erb.rb,erb/compiler.rb,erb/def_method.rb,erb/util.rb,erb/version.rb" },
-    .{ .name = "io-console", .version = "0.8.2", .files = "io/console.rb,io/console/size.rb" },
+    .{ .name = "io-console", .version = "0.9.6", .files = "io/console.rb,io/console/size.rb" },
     .{ .name = "json", .version = "3.1.0", .files = "json.rb" },
     .{ .name = "openssl", .version = "4.0.2", .files = "openssl.rb" },
     .{ .name = "psych", .version = "5.5.5", .files = "psych.rb,psych/class_loader.rb,psych/coder.rb,psych/core_ext.rb,psych/emitter.rb,psych/exception.rb,psych/handler.rb,psych/handlers/document_stream.rb,psych/handlers/recorder.rb,psych/json/ruby_events.rb,psych/json/stream.rb,psych/json/tree_builder.rb,psych/json/yaml_events.rb,psych/nodes.rb,psych/nodes/alias.rb,psych/nodes/document.rb,psych/nodes/mapping.rb,psych/nodes/node.rb,psych/nodes/scalar.rb,psych/nodes/sequence.rb,psych/nodes/stream.rb,psych/omap.rb,psych/parser.rb,psych/scalar_scanner.rb,psych/set.rb,psych/stream.rb,psych/streaming.rb,psych/syntax_error.rb,psych/tree_builder.rb,psych/versions.rb,psych/visitors.rb,psych/visitors/depth_first.rb,psych/visitors/emitter.rb,psych/visitors/json_tree.rb,psych/visitors/to_ruby.rb,psych/visitors/visitor.rb,psych/visitors/yaml_tree.rb,psych/y.rb" },
