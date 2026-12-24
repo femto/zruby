@@ -84,6 +84,7 @@ module RubyVM
     # @frozen
     #: (String) -> bool
     def self.acquire path
+      return false if loaded?(path)
       owner = claim(path)
       while owner != true
         return false if owner.equal?(Thread.current)
@@ -184,9 +185,8 @@ module Kernel
       raise Primitive.rb_new_load_error("cannot load such file -- #{feature}", feature)
     end
 
-    return false if RubyVM::FeatureLoader.loaded?(path)
+    # Repeated in `require_relative`: a shared method would show up in backtraces.
     return false unless RubyVM::FeatureLoader.acquire(path)
-
     begin
       Primitive.rb_require_file(path)
       RubyVM::FeatureLoader.finish(path)
@@ -230,8 +230,21 @@ module Kernel
 
   #: (String) -> bool
   def require_relative feature
-    # `self` can define its own `require`, as Bundler does.
-    ::Kernel.require(Primitive.rb_expand_relative(feature))
+    # Never calls `require`: `self` can define its own, as Bundler does, and
+    # RubyGems replaces Kernel's.
+    expanded = Primitive.rb_expand_relative(feature)
+    path = RubyVM::FeatureLoader.find_feature_or_file(expanded)
+    ::Kernel.raise Primitive.rb_new_load_error("cannot load such file -- #{expanded}", expanded) if path.nil?
+    return Primitive.send(Ractor, :__on_main, :require_relative, path) unless Ractor.main?
+    return false unless RubyVM::FeatureLoader.acquire(path)
+    begin
+      Primitive.rb_require_file(path)
+      RubyVM::FeatureLoader.finish(path)
+    ensure
+      # A no-op after `finish`; otherwise the load raised or the thread is unwinding.
+      RubyVM::FeatureLoader.abandon(path)
+    end
+    true
   end
 
   # @frozen
@@ -267,6 +280,7 @@ Primitive.rb_autoload(Object, :Addrinfo, socket_idx)
 Primitive.rb_autoload(Object, :Fcntl, Primitive.rb_lazy_builtin_index(:fcntl))
 
 module ZRuby
+  Primitive.rb_autoload(self, :EmbeddedFiles, "zruby/embedded_files")
   Primitive.rb_autoload(self, :Profiler, Primitive.rb_lazy_builtin_index(:"zruby/profiler"))
   Primitive.rb_autoload(self, :JSON, Primitive.rb_lazy_builtin_index(:"zruby/json"))
   Primitive.rb_autoload(self, :Zlib, Primitive.rb_lazy_builtin_index(:"zruby/zlib"))

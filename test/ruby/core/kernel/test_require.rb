@@ -46,6 +46,29 @@ class TestKernelRequire < ZRuby::TestCase
     end
   end
 
+  def test_require_relative_ignores_a_patched_kernel_require
+    Dir.mktmpdir do |dir|
+      File.write File.join(dir, "sibling.rb"), "puts :sibling\n"
+      main = File.join(dir, "main.rb")
+      File.write main, <<~RUBY
+        module Kernel
+          def self.require(*) = puts("singleton")
+          def require(*) = puts("instance")
+        end
+        p require_relative("sibling"), require_relative("sibling")
+        p Ractor.new { require_relative("sibling") }.value
+        begin
+          require_relative "missing"
+        rescue LoadError => e
+          puts e.message == "cannot load such file -- \#{__dir__}/missing", e.path == "\#{__dir__}/missing"
+        end
+      RUBY
+
+      out = IO.popen([RbConfig.ruby, "run", main], err: [:child, :out], &:read)
+      assert_equal "sibling\ntrue\nfalse\nfalse\ntrue\ntrue\n", out
+    end
+  end
+
   def test_require_load_and_require_relative_are_module_functions
     assert_equal "constant", defined?(Gem)
     obj = Object.new
