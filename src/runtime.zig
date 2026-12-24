@@ -1183,6 +1183,7 @@ pub const Runtime = struct {
             const cls = scope.holdRef(try self.classBoot(Value.qnil, sup.get()));
             try self.constSet(under.get(), n, cls.get());
             try self.ensureMetaclass(cls.get());
+            try self.constAdded(under.get(), n);
             return cls.get();
         }
     }
@@ -1215,6 +1216,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const mod = scope.holdRef(try self.moduleBoot());
         try self.constSet(under.get(), n, mod.get());
+        try self.constAdded(under.get(), n);
         return mod.get();
     }
 
@@ -2073,6 +2075,11 @@ pub const Runtime = struct {
             try self.warnAtCaller(message);
         };
         try self.constSet(target.get(), id, val.get());
+
+        const saved_pc = self.ec().pc;
+        if (caller_pc) |pc| self.ec().pc = pc;
+        defer self.ec().pc = saved_pc;
+        try self.constAdded(target.get(), id);
     }
 
     fn checkConstRebindable(self: *Runtime, target: Value, id: SymbolId) Error!void {
@@ -2357,6 +2364,17 @@ pub const Runtime = struct {
             if (entry.builtin and (entry.owner == self.cModule or entry.owner == self.cBasicObject)) return;
         }
         _ = try self.funcall(recv, hook_id, &.{id.toValue()});
+    }
+
+    /// `const_added` on `mod`, for a constant that is already set. The default does
+    /// nothing, so it isn't called.
+    pub fn constAdded(self: *Runtime, mod: Value, id: SymbolId) Error!void {
+        if (self.booting) return;
+        if (self.findMethod(mod, .const_added)) |m| {
+            const entry = m.cast(RMethod);
+            if (entry.builtin and entry.owner == self.cModule) return;
+        }
+        _ = try self.funcall(mod, .const_added, &.{id.toValue()});
     }
 
     const RedefinitionError = struct {
@@ -2729,6 +2747,7 @@ pub const Runtime = struct {
             const created = scope.holdRef(try self.moduleBoot());
             // Set the class constant, which names it, before executing the class body.
             try self.constSet(base.get(), id, created.get());
+            try self.constAdded(base.get(), id);
             break :create created;
         };
 
@@ -2793,6 +2812,7 @@ pub const Runtime = struct {
             // Set the class constant, which names it, before executing the class body.
             try self.constSet(base.get(), id, created.get());
             try self.ensureMetaclass(created.get());
+            try self.constAdded(base.get(), id);
             if (!self.booting) {
                 const inherited = try self.intern("inherited");
                 _ = try self.funcall(created.get().superclassOf(), inherited, &.{created.get()});

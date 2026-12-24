@@ -306,6 +306,12 @@ class Module
     nil
   end
 
+  # Not `@frozen`: Zeitwerk prepends a module to `Module` that overrides it.
+  #: (Symbol) -> nil
+  def const_added name
+    nil
+  end
+
   # @frozen
   #: (Symbol) -> nil
   def method_added name

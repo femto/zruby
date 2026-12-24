@@ -939,6 +939,7 @@ pub const RClass = extern struct {
         }
         _ = try RHash.hashAset(rt, table.get(), Value.fromSymbolId(id), p.get());
         try m.get().cast(RClass).constSet(rt, id, Value.absent);
+        try rt.constAdded(m.get(), id);
         return Value.qnil;
     }
 
