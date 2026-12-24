@@ -99,10 +99,13 @@ pub const SymbolId = enum(u32) {
     singleton_method_removed,
     singleton_method_undefined,
 
+    // Called when a constant is set
+    const_added,
+
     // Virtual globals (no slot in `shared.global_variables`)
     // Last, so only the first needs a value: it carries the global kind, and the
     // rest count up from it. The number is how many names come before.
-    @"$!" = global_kind_bits | 27,
+    @"$!" = global_kind_bits | 28,
     @"$@",
     @"$~",
     @"$&",

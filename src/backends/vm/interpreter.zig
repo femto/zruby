@@ -3656,12 +3656,16 @@ pub const VM = struct {
                 const x: DefModule = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
 
-                const mv = self.rt.defineModuleISeq(
+                // `const_added` reports this line.
+                if (!publish) self.ec.pc = pc;
+                const defined = self.rt.defineModuleISeq(
                     regs[x.cbase],
                     v.iseq.symbolIds()[x.sym],
                     regs[x.cref],
                     v.iseq.childSlice()[x.child],
-                ) catch |err| {
+                );
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                const mv = defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3680,7 +3684,7 @@ pub const VM = struct {
                 const x: DefClass = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
 
-                // `inherited` reports this line.
+                // `const_added` and `inherited` report this line.
                 if (!publish) self.ec.pc = pc;
                 const defined = self.rt.defineClassISeq(
                     regs[x.cbase],
