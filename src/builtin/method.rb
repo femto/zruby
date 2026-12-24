@@ -60,24 +60,24 @@ class Method
       out << "(" << owner.to_s << ")" unless klass.equal?(owner) && !(::Module === obj)
       out << "#"
     end
-    out << Method.__signature(self) << ">"
+    out << Method.__send__(:__signature, self) << ">"
   end
   alias inspect to_s
 
-  # What `to_s` shows after the owner: the name, the parameters and the location.
-  # @frozen
-  #: (Method | UnboundMethod) -> String
-  def self.__signature method
-    out = method.name.name.dup
-    out << "(" << method.original_name.name << ")" unless method.name.equal?(method.original_name)
-    out << "(" << __parameters(method.parameters) << ")"
-    loc = method.source_location
-    out << " " << loc[0] << ":" << loc[1].to_s unless loc.nil?
-    out
-  end
-
   class << self
     private
+
+    # What `to_s` shows after the owner: the name, the parameters and the location.
+    # @frozen
+    #: (Method | UnboundMethod) -> String
+    def __signature method
+      out = method.name.name.dup
+      out << "(" << method.original_name.name << ")" unless method.name.equal?(method.original_name)
+      out << "(" << __parameters(method.parameters) << ")"
+      loc = method.source_location
+      out << " " << loc[0] << ":" << loc[1].to_s unless loc.nil?
+      out
+    end
 
     # Like CRuby, shows an anonymous `**` only when nothing comes before it, and an
     # anonymous `&` as `...`.
@@ -100,6 +100,7 @@ class Method
             shown << "**"
           end
         when :nokey then shown << "**nil"
+        when :noblock then shown << "&nil"
         when :block then shown << (name.equal?(:&) ? "..." : "&#{name || "block"}")
         end
       end
@@ -220,7 +221,7 @@ class UnboundMethod
   #: () -> String
   def to_s
     owner = Primitive.rb_method_body_owner(self)
-    "#<UnboundMethod: ".b << owner.inspect << "#" << Method.__signature(self) << ">"
+    "#<UnboundMethod: ".b << owner.inspect << "#" << Method.__send__(:__signature, self) << ">"
   end
   alias inspect to_s
 end

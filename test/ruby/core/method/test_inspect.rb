@@ -17,6 +17,7 @@ class TestMethodInspect < ZRuby::TestCase
     def self.on_class = nil
     define_method(:block) { |x, y = 1| }
     define_method(:from_method, instance_method(:none))
+    def no_block(a, &nil) = nil
   end
 
   module Mixin
@@ -39,6 +40,7 @@ class TestMethodInspect < ZRuby::TestCase
     assert_equal "destructured(_, c)#{at(4)}", base(:destructured)
     assert_equal "anonymous_rest(*)#{at(5)}", base(:anonymous_rest)
     assert_equal "none()#{at(6)}", base(:none)
+    assert_equal "no_block(a, &nil)#{at(12)}", base(:no_block)
     assert_equal "block(x, y=...)#{at(10)}", base(:block)
   end
 
@@ -53,7 +55,7 @@ class TestMethodInspect < ZRuby::TestCase
 
   def test_owner
     assert_equal "#<Method: TestMethodInspect::Sub(TestMethodInspect::Base)#none()#{at(6)}", Sub.new.method(:none).inspect
-    assert_equal "#<Method: TestMethodInspect::Sub(TestMethodInspect::Mixin)#mixed_in()#{at(15)}", Sub.new.method(:mixed_in).inspect
+    assert_equal "#<Method: TestMethodInspect::Sub(TestMethodInspect::Mixin)#mixed_in()#{at(16)}", Sub.new.method(:mixed_in).inspect
     assert_equal "#<UnboundMethod: TestMethodInspect::Base#none()#{at(6)}", Sub.instance_method(:none).inspect
   end
 
