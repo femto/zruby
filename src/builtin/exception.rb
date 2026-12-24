@@ -116,6 +116,14 @@ class Exception
     str
   end
 
+  # @frozen
+  #: (untyped) -> bool
+  def == other
+    return true if equal?(other)
+    return false unless ::Exception === other && self.class.equal?(other.class)
+    message == other.message && backtrace == other.backtrace
+  end
+
   # The message and backtrace of this exception and its causes, laid out as an
   # uncaught exception is. `order: :bottom` puts the message last.
   #: (?highlight: bool?, ?order: untyped, **untyped) -> String
