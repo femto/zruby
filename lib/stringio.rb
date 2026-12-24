@@ -444,12 +444,7 @@ class StringIO
   #: (*untyped) -> nil
   def print(*args)
     check_writable
-    sep = $,
-    args.each_with_index do |a, i|
-      write(sep) if sep && i > 0
-      write(a)
-    end
-    write($\) if $\
+    args.each { |a| write(a) }
     nil
   end
 

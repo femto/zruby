@@ -37,7 +37,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 10;
+pub const CurrentVersion = 11;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -153,6 +153,19 @@ pub const SerializedConst = extern struct {
     str_or_offset: u32 = 0,
     val_or_len: u64 = 0,
 };
+
+/// A range constant's bounds are immediates, so only Fixnums and nil are valid.
+fn rangeBounds(payload: []const u8, sc: SerializedConst) ![2]Value {
+    const off: usize = sc.str_or_offset;
+    if (off % @alignOf(u64) != 0 or off > payload.len or payload.len - off < 2 * @sizeOf(u64)) return error.CorruptBytecode;
+    const words: [*]const u64 = @ptrCast(@alignCast(payload.ptr + off));
+    var out: [2]Value = undefined;
+    for (&out, words[0..2]) |*v, w| {
+        v.* = Value.fromRaw(w);
+        if (!v.isFixnum() and v.* != Value.qnil) return error.CorruptBytecode;
+    }
+    return out;
+}
 
 pub fn computeTargetHash() u64 {
     return computeTargetHashForTable(&primitive.table);
@@ -371,6 +384,11 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                         }
                         const elems_off = if (elems.len == 0) 0 else try payload.writeSlice(SerializedConst, serialized_elems);
                         sc.* = .{ .tag = 8, .str_or_offset = elems_off, .val_or_len = elems.len };
+                    },
+                    .range => |r| sc.* = .{
+                        .tag = 9,
+                        .extra1 = @intFromBool(r.exclude),
+                        .str_or_offset = try payload.writeSlice(u64, &.{ r.begin.raw(), r.end.raw() }),
                     },
                 }
             }
@@ -738,6 +756,10 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                         }
                         break :blk_arr .{ .array = elems };
                     },
+                    9 => blk_range: {
+                        const b = try rangeBounds(payload, sc);
+                        break :blk_range .{ .range = .{ .begin = b[0], .end = b[1], .exclude = sc.extra1 != 0 } };
+                    },
                     else => return error.CorruptBytecode,
                 };
             }
@@ -955,6 +977,10 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                         }
                         try object.freeze(rt, arr.get());
                         break :blk_arr arr.get();
+                    },
+                    9 => blk_range: {
+                        const b = try rangeBounds(payload, sc);
+                        break :blk_range try rt.newRange(b[0], b[1], sc.extra1 != 0);
                     },
                     else => return error.CorruptBytecode,
                 };

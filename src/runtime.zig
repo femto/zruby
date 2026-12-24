@@ -175,7 +175,7 @@ const builtin_global_aliases = [_]struct { []const u8, []const u8 }{
 
 /// What `Primitive.rb_gvar_check` does before a global, by its canonical name, is
 /// stored.
-pub const GlobalSetter = enum { read_only, string, string_or_regexp, writer, program_name, inplace, verbose, integer };
+pub const GlobalSetter = enum { read_only, record_separator, nil_string, nil_string_or_regexp, nil_only, writer, program_name, inplace, verbose, integer };
 
 pub fn globalSetter(id: SymbolId) ?GlobalSetter {
     return switch (id) {
@@ -192,8 +192,10 @@ pub fn globalSetter(id: SymbolId) ?GlobalSetter {
         .@"$*",
         .@"$<",
         => .read_only,
-        .@"$/", .@"$,", .@"$\\" => .string,
-        .@"$;" => .string_or_regexp,
+        .@"$/" => .record_separator,
+        .@"$,", .@"$\\" => .nil_string,
+        .@"$;" => .nil_string_or_regexp,
+        .@"$=" => .nil_only,
         .@"$stdout", .@"$stderr" => .writer,
         .@"$0" => .program_name,
         .@"$-i" => .inplace,
@@ -1720,12 +1722,25 @@ pub const Runtime = struct {
         const v = held.get();
         switch (setter) {
             .read_only => return self.raisef(self.eNameError, "{s} is a read-only variable", .{display_name}),
-            .string => if (!v.isNil() and !v.isString()) {
-                return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
+            // Non-nil separators are deprecated in CRuby; ZRuby doesn't support them.
+            .record_separator => if (!v.isNil()) {
+                if (!v.isString()) return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
+                if (!std.mem.eql(u8, v.cast(RString).slice(), "\n")) {
+                    return self.raisef(self.eNotImplementedError, "{s} can only be nil or \"\\n\"", .{display_name});
+                }
+                return self.newFrozenStringIn("\n", .utf_8);
             },
-            .string_or_regexp => if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
-                return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
+            .nil_string => if (!v.isNil()) {
+                if (!v.isString()) return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
+                return self.raisef(self.eNotImplementedError, "{s} can only be nil", .{display_name});
             },
+            .nil_string_or_regexp => if (!v.isNil()) {
+                if (!v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
+                    return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
+                }
+                return self.raisef(self.eNotImplementedError, "{s} can only be nil", .{display_name});
+            },
+            .nil_only => if (!v.isNil()) return self.raisef(self.eNotImplementedError, "{s} can only be nil", .{display_name}),
             .writer => {
                 if (!try RObject.respondTo(self, held.get(), Value.fromSymbolId(.write), false)) {
                     return self.raisef(self.eTypeError, "{s} must have write method, {s} given", .{ display_name, self.nameOfClassOf(held.get()) });
@@ -4228,27 +4243,43 @@ pub const Runtime = struct {
         }
     }
 
+    fn raiseNameError(self: *Runtime, comptime class_field: []const u8, msg_slice: []const u8, id: SymbolId, recv_in: Value) Error {
+        const scope = self.newScope();
+        defer scope.release();
+        const recv = scope.holdRef(recv_in);
+        const msg = scope.holdRef(try self.newString(msg_slice));
+        const exc = scope.holdRef(try @import("exception.zig").RException.init(self, @field(self, class_field), msg.get()));
+        const id_name = try self.intern("@name");
+        try exc.get().writeIvar(self, id_name, Value.fromSymbolId(id));
+        const id_recv = try self.intern("@receiver");
+        try exc.get().writeIvar(self, id_recv, recv.get());
+        return self.raiseException(exc.get());
+    }
+
     /// `NoMethodError` worded as CRuby words it, `prefix` naming the kind of miss. The
     /// receiver half is CRuby's `%3$s%4$s` (`rb_make_no_method_exception`): named by what
     /// it is where that reads better than naming its class.
     fn raiseNoMethodAs(self: *Runtime, comptime class_field: []const u8, comptime prefix: []const u8, recv: Value, id: SymbolId) Error {
         const name = self.shared.symbols.nameOf(id);
-        const e = @field(self, class_field);
         var buf: [128]u8 = undefined;
-        if (recv == Value.qnil) return self.raisef(e, prefix ++ " '{s}' for nil", .{name});
-        if (recv == Value.qtrue) return self.raisef(e, prefix ++ " '{s}' for true", .{name});
-        if (recv == Value.qfalse) return self.raisef(e, prefix ++ " '{s}' for false", .{name});
-        if (recv.isClass()) {
-            return self.raisef(e, prefix ++ " '{s}' for class {s}", .{ name, recv.cast(RClass).class2name(&buf) });
-        }
-        if (recv.isModule()) {
-            return self.raisef(e, prefix ++ " '{s}' for module {s}", .{ name, recv.cast(RClass).class2name(&buf) });
-        }
-        if (recv == self.top_self) return self.raisef(e, prefix ++ " '{s}' for main", .{name});
-        if (self.hasSingletonClass(recv)) {
-            return self.raisef(e, prefix ++ " '{s}' for #<{s}:0x{x:0>16}>", .{ name, self.nameOfClassOf(recv), recv.raw() });
-        }
-        return self.raisef(e, prefix ++ " '{s}' for an instance of {s}", .{ name, self.nameOfClassOf(recv) });
+        const msg = if (recv == Value.qnil)
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for nil", .{name})
+        else if (recv == Value.qtrue)
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for true", .{name})
+        else if (recv == Value.qfalse)
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for false", .{name})
+        else if (recv.isClass())
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for class {s}", .{ name, recv.cast(RClass).class2name(&buf) })
+        else if (recv.isModule())
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for module {s}", .{ name, recv.cast(RClass).class2name(&buf) })
+        else if (recv == self.top_self)
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for main", .{name})
+        else if (self.hasSingletonClass(recv))
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for #<{s}:0x{x:0>16}>", .{ name, self.nameOfClassOf(recv), recv.raw() })
+        else
+            try std.fmt.allocPrint(self.mem, prefix ++ " '{s}' for an instance of {s}", .{ name, self.nameOfClassOf(recv) });
+        defer self.mem.free(msg);
+        return self.raiseNameError(class_field, msg, id, recv);
     }
 
     /// An object with its own singleton class is named in errors by its address, not
@@ -4295,18 +4326,17 @@ pub const Runtime = struct {
     pub fn raiseHiddenMethod(self: *Runtime, recv: Value, id: SymbolId, visibility: RMethod.Visibility) Error {
         const vis = @tagName(visibility);
         const name = self.shared.symbols.nameOf(id);
-        const e = self.eNoMethodError;
         var buf: [128]u8 = undefined;
-        if (recv.isClass()) {
-            return self.raisef(e, "{s} method '{s}' called for class {s}", .{ vis, name, recv.cast(RClass).class2name(&buf) });
-        }
-        if (recv.isModule()) {
-            return self.raisef(e, "{s} method '{s}' called for module {s}", .{ vis, name, recv.cast(RClass).class2name(&buf) });
-        }
-        if (self.hasSingletonClass(recv)) {
-            return self.raisef(e, "{s} method '{s}' called for #<{s}:0x{x:0>16}>", .{ vis, name, self.nameOfClassOf(recv), recv.raw() });
-        }
-        return self.raisef(e, "{s} method '{s}' called for an instance of {s}", .{ vis, name, self.nameOfClassOf(recv) });
+        const msg = if (recv.isClass())
+            try std.fmt.allocPrint(self.mem, "{s} method '{s}' called for class {s}", .{ vis, name, recv.cast(RClass).class2name(&buf) })
+        else if (recv.isModule())
+            try std.fmt.allocPrint(self.mem, "{s} method '{s}' called for module {s}", .{ vis, name, recv.cast(RClass).class2name(&buf) })
+        else if (self.hasSingletonClass(recv))
+            try std.fmt.allocPrint(self.mem, "{s} method '{s}' called for #<{s}:0x{x:0>16}>", .{ vis, name, self.nameOfClassOf(recv), recv.raw() })
+        else
+            try std.fmt.allocPrint(self.mem, "{s} method '{s}' called for an instance of {s}", .{ vis, name, self.nameOfClassOf(recv) });
+        defer self.mem.free(msg);
+        return self.raiseNameError("eNoMethodError", msg, id, recv);
     }
 
     /// `FrozenError`. CRuby appends `: <recv.inspect>`; supplied only where it costs

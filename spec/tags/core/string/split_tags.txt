@@ -1,0 +1,3 @@
+incompatible(no-separator-globals):String#split with String defaults to $; when string isn't given or nil
+incompatible(no-separator-globals):String#split with String when $; is not nil warns
+incompatible(no-separator-globals):String#split with Regexp defaults to $; when regexp isn't given or nil

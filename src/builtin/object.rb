@@ -333,7 +333,7 @@ module Kernel
   def at_exit(&blk)
     raise ArgumentError, "called without a block" if blk.nil?
     raise Ractor::IsolationError, "can not call at_exit from non-main Ractors" unless Ractor.main?
-    Primitive.rb_set_end_proc(blk)
+    Primitive.rb_set_end_proc(blk, false)
   end
 
   # @frozen

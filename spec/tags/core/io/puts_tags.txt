@@ -1,0 +1,1 @@
+incompatible(no-separator-globals):IO#puts ignores the $/ separator global

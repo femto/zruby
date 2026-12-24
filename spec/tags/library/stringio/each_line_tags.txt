@@ -1,3 +1,4 @@
 incompatible(no-dollar-underscore):StringIO#each_line when passed a separator does not change $_
 incompatible(no-dollar-underscore):StringIO#each_line when passed no arguments does not change $_
 incompatible(no-dollar-underscore):StringIO#each when passed separator and limit does not change $_
+incompatible(no-separator-globals):StringIO#each_line when passed no arguments uses $/ as the default line separator

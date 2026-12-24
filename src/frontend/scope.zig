@@ -1167,6 +1167,10 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .loadarray = .{ .elems = duped } });
     }
 
+    pub fn pushLoadRange(self: *Scope, range: ir.ConstRange) !*Insn {
+        return try self.pushInsn(.{ .loadrange = range });
+    }
+
     /// `$~` is a hidden local of the frame that reads it (a method, a class body,
     /// or the top level), which its blocks reach through their envs.
     pub const backref_local = "$~";

@@ -916,7 +916,6 @@ module Zlib
     #: (*untyped) -> nil
     def print *args
       args.each { |a| write(a.to_s) }
-      write($\) if $\
       nil
     end
 

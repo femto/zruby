@@ -1056,10 +1056,6 @@ class String
     lim = Primitive.coerce_to(limit, :long)
     raise RangeError, "integer #{lim} too big to convert to 'int'" if lim > 2147483647
     raise RangeError, "integer #{lim} too small to convert to 'int'" if lim < -2147483648
-    if pattern.nil?
-      pattern = $;
-      warn "warning: $; is set to non-nil value", category: :deprecated unless pattern.nil?
-    end
     pattern = Primitive.coerce_to(pattern, :str) unless pattern.nil? || pattern.is_a?(Regexp)
     raise ArgumentError, "invalid byte sequence in #{encoding}" unless valid_encoding?
     if !pattern.nil? && !pattern.is_a?(Regexp) && !pattern.valid_encoding?
