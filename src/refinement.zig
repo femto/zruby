@@ -500,6 +500,12 @@ pub fn primitiveIsSymbolProc(_: *Runtime, proc_v: Value) Error!Value {
     return Value.fromBool(proc_v.cast(RBlock).isSymbolProc());
 }
 
+/// `Primitive.rb_symbol_proc_name(proc)`: the Symbol a `Symbol#to_proc` proc calls.
+/// `Symbol#to_proc` makes the proc itself, so it is the proc's self.
+pub fn primitiveSymbolProcName(_: *Runtime, proc_v: Value) Error!Value {
+    return proc_v.cast(RBlock).self;
+}
+
 const testing = std.testing;
 const Process = @import("process.zig").Process;
 

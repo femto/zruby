@@ -502,6 +502,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_block_inherit_refinements", @import("refinement.zig").primitiveBlockInheritRefinements, .top),
     Builtin.of("rb_respond_to_with_cref", @import("refinement.zig").primitiveRespondToWithCref, .top),
     Builtin.of("rb_call_with_cref", @import("refinement.zig").primitiveCallWithCref, .top),
+    Builtin.of("rb_symbol_proc_name", @import("refinement.zig").primitiveSymbolProcName, .top),
     Builtin.of("rb_is_symbol_proc", @import("refinement.zig").primitiveIsSymbolProc, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_instance_exec", method.primitiveInstanceExec, .initOne(.block)),
     Builtin.of("rb_module_exec", method.primitiveModuleExec, .initOne(.block)),

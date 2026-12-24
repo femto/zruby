@@ -89,6 +89,7 @@ module Kernel
   #   def object_id: () -> Integer
   #   def eql?: (untyped) -> bool
   #   def is_a?: (Module) -> bool
+  #   def kind_of?: (Module) -> bool
   #   def frozen?: () -> bool
   #   def freeze: () -> self
   #   def respond_to?: (interned, ?boolish) -> bool

@@ -1363,7 +1363,7 @@ test "make_shareable takes a Proc's outer locals along only when they're shareab
             "\"cannot make a shareable Proc because it can refer unshareable object \\\"str\\\" from variable 's'\", " ++
             "\"cannot make a shareable Proc because the outer variable 'r' may be reassigned.\", " ++
             "\"can not make a Proc shareable because it accesses outer variables (w).\", " ++
-            "\"Proc's self is not shareable: #<Proc:0x0>\", \"X\", 2, false]",
+            "\"Proc's self is not shareable: #<Proc:0x0 -e:12>\", \"X\", 2, false]",
         out.cast(@import("string.zig").RString).slice(),
     );
 }
