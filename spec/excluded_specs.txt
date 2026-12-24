@@ -3,7 +3,6 @@ timeout	spec/ruby/core/kernel/exit_spec.rb
 timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
 timeout	spec/ruby/core/module/alias_method_spec.rb
-timeout	spec/ruby/core/process/exit_spec.rb
 timeout	spec/ruby/core/thread/raise_spec.rb
 timeout	spec/ruby/core/thread/report_on_exception_spec.rb
 crash	spec/ruby/core/thread/status_spec.rb
@@ -52,7 +51,6 @@ no_finish ()	spec/ruby/core/kernel/exit_spec.rb
 no_finish ()	spec/ruby/core/kernel/printf_spec.rb
 no_finish ()	spec/ruby/core/kernel/require_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
-no_finish ()	spec/ruby/core/process/exit_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
 combined_error	spec/ruby/core/kernel/warn_spec.rb

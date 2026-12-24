@@ -176,8 +176,20 @@ module Process
 
   # @frozen
   #: (?untyped) -> bot
+  def self.exit status = true
+    Kernel.exit(status)
+  end
+
+  # @frozen
+  #: (?untyped) -> bot
   def self.exit! status = false
     Kernel.exit!(status)
+  end
+
+  # @frozen
+  #: (*untyped) -> bot
+  def self.abort *msg
+    Kernel.abort(*msg)
   end
 
   # @frozen
