@@ -355,11 +355,14 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_method_klass", methodKlass, .top),
     Builtin.of("rb_method_body_owner", methodBodyOwner, .top),
     Builtin.of("rb_builtin_method_p", builtinMethodP, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_obj_class", objClass, .initOne(.class)).leaf(),
     Builtin.of("rb_class_superclass", classSuperclass, .top).leaf(),
     Builtin.of("rb_class_alloc", @import("class.zig").RClass.classAllocate, .top).leaf(),
     Builtin.of("rb_new_load_error", @import("exception.zig").RException.newLoadErrorPrimitive, .top),
     Builtin.of("rb_raise_exc", @import("exception.zig").RException.primRaiseExc, .top),
     Builtin.of("rb_exc_backtrace_locations", @import("exception.zig").RException.primBacktraceLocationsRaw, .initMany(&.{ .array, .nil })),
+    Builtin.of("rb_exc_stored_message", @import("exception.zig").RException.primStoredMessage, .top).leaf(),
+    Builtin.of("rb_exc_stored_backtrace", @import("exception.zig").RException.excBacktrace, .top),
     Builtin.of("rb_exc_set_backtrace", @import("exception.zig").RException.primSetBacktrace, .initOne(.nil)),
     Builtin.of("rb_require_file", load.builtinRequireFile, .top),
     Builtin.of("rb_lazy_builtin_index", load.builtinLazyBuiltinIndex, .top),
@@ -920,6 +923,12 @@ fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Val
     const found = rt.findMethod(recv, mid.toSymbolId()) orelse return Value.qfalse;
     const m = found.cast(method.RMethod);
     return Value.fromBool(m.builtin and m.owner == owner);
+}
+
+/// `Primitive.rb_obj_class(obj)`: what `Kernel#class` returns, even for an object
+/// that overrides it or doesn't have it.
+fn objClass(rt: *Runtime, obj: Value) Error!Value {
+    return rt.realClassOf(obj);
 }
 
 /// `Primitive.rb_class_superclass(cls)` — the next *real* class up, skipping the

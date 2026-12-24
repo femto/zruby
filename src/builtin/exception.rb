@@ -116,12 +116,28 @@ class Exception
     str
   end
 
+  # Whether the class and the stored message and backtrace are the same, whatever
+  # a subclass overrides. Another kind of object is converted with `exception`.
   # @frozen
   #: (untyped) -> bool
   def == other
     return true if equal?(other)
-    return false unless ::Exception === other && self.class.equal?(other.class)
-    message == other.message && backtrace == other.backtrace
+    klass = Primitive.rb_obj_class(self)
+    if klass.equal?(Primitive.rb_obj_class(other))
+      message = Primitive.rb_exc_stored_message(other)
+      backtrace = Primitive.rb_exc_stored_backtrace(other)
+    else
+      begin
+        return false unless Primitive.rb_respond_to(other, :exception)
+        other = other.exception
+      rescue ::Exception
+        return false
+      end
+      return false unless klass.equal?(Primitive.rb_obj_class(other))
+      message = other.message
+      backtrace = other.backtrace
+    end
+    Primitive.rb_exc_stored_message(self) == message && Primitive.rb_exc_stored_backtrace(self) == backtrace
   end
 
   # The message and backtrace of this exception and its causes, laid out as an

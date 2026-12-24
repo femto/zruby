@@ -1,1 +1,0 @@
-fails:Exception#== returns true if the two objects subclass Exception and have the same message and backtrace
