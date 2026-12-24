@@ -1034,6 +1034,7 @@ test {
     _ = @import("class.zig");
     _ = @import("id_table.zig");
     _ = @import("weak_list.zig");
+    _ = @import("weak_map.zig");
     _ = @import("fstring.zig");
     _ = @import("array.zig");
     _ = @import("range.zig");

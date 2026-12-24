@@ -83,6 +83,22 @@ pub fn builtinRequireFile(rt: *Runtime, path_arg: Value) Error!Value {
     return loadFile(rt, path_arg, .require);
 }
 
+/// `Primitive.rb_dlopen_now_error(path)`: nil if the library at `path` loads with
+/// every symbol bound against this process, else `dlerror`'s reason. `require` binds
+/// lazily, so it can't tell; mkmf asks this to learn whether a link test would run.
+pub fn builtinDlopenNowError(rt: *Runtime, path_arg: Value) Error!Value {
+    if (!path_arg.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
+    // Only macOS's `TRY_LINK` asks, and there is no `dlopen` to call on Windows.
+    if (builtin.os.tag == .windows) return rt.newString("dlopen is not available on this platform");
+    const path_z = try rt.mem.dupeSentinel(u8, path_arg.cast(RString).slice(), 0);
+    defer rt.mem.free(path_z);
+    // Left open: a library can register an atexit handler (libxml2 does), which
+    // would then run from unmapped code. The child that asks exits right after.
+    if (std.c.dlopen(path_z, .{ .NOW = true }) != null) return .qnil;
+    const reason: []const u8 = if (std.c.dlerror()) |e| std.mem.span(e) else "dlopen failed";
+    return rt.newString(reason);
+}
+
 /// `Primitive.rb_load_file(path, wrap, internal)`
 pub fn builtinLoadFile(rt: *Runtime, path_arg: Value, wrap_arg: Value, internal_arg: Value) Error!Value {
     return loadFile(rt, path_arg, .{ .load = .{ .wrap = wrap_arg, .internal = internal_arg.isTruthy() } });

@@ -39,11 +39,6 @@ load_error	spec/ruby/library/syslog/opened_spec.rb
 load_error	spec/ruby/library/syslog/options_spec.rb
 load_error	spec/ruby/library/syslog/reopen_spec.rb
 load_error	spec/ruby/library/syslog/warning_spec.rb
-load_error	spec/ruby/library/weakref/__getobj___spec.rb
-load_error	spec/ruby/library/weakref/allocate_spec.rb
-load_error	spec/ruby/library/weakref/new_spec.rb
-load_error	spec/ruby/library/weakref/send_spec.rb
-load_error	spec/ruby/library/weakref/weakref_alive_spec.rb
 no_finish ()	spec/ruby/core/kernel/require_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb

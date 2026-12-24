@@ -780,6 +780,7 @@ void rb_warning(const char *fmt, ...);
 VALUE rb_errinfo(void);
 void rb_set_errinfo(VALUE err);
 VALUE rb_thread_current(void);
+void rb_thread_check_ints(void);
 VALUE rb_thread_local_aref(VALUE thread, ID id);
 VALUE rb_thread_local_aset(VALUE thread, ID id, VALUE val);
 

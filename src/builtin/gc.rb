@@ -63,3 +63,120 @@ module ObjectSpace
     Primitive.rb_undefine_finalizer(obj)
   end
 end
+
+module ObjectSpace
+  # A map whose keys and values are both held weakly: an entry goes away once
+  # either its key or its value is garbage collected. Keys compare by identity.
+  class WeakMap
+    include Enumerable
+
+    Primitive.rb_weakmap_setup(self)
+
+    # @frozen
+    #: (untyped) -> untyped
+    def [] key
+      Primitive.rb_weakmap_aref(self, key)
+    end
+
+    # @frozen
+    #: (untyped, untyped) -> untyped
+    def []= key, value
+      Primitive.rb_weakmap_aset(self, key, value)
+    end
+
+    # @frozen
+    #: (untyped) ?{ (untyped) -> untyped } -> untyped
+    def delete key
+      if Primitive.rb_weakmap_key_p(self, key)
+        Primitive.rb_weakmap_delete(self, key)
+      elsif block_given?
+        yield key
+      end
+    end
+
+    # @frozen
+    #: (untyped) -> bool
+    def key? key
+      Primitive.rb_weakmap_key_p(self, key)
+    end
+    alias include? key?
+    alias member? key?
+
+    # @frozen
+    #: () -> Integer
+    def size
+      Primitive.rb_weakmap_size(self)
+    end
+    alias length size
+
+    # Walks a snapshot, so a collection or a change mid-walk cannot disturb it.
+    # @frozen
+    #: () { (untyped, untyped) -> void } -> self
+    def each
+      entries = Primitive.rb_weakmap_entries(self)
+      i = 0
+      while i < entries.size
+        yield entries[i], entries[i + 1]
+        i += 2
+      end
+      self
+    end
+    alias each_pair each
+
+    # @frozen
+    #: () { (untyped) -> void } -> self
+    def each_key
+      each { |k, _| yield k }
+    end
+
+    # @frozen
+    #: () { (untyped) -> void } -> self
+    def each_value
+      each { |_, v| yield v }
+    end
+
+    # @frozen
+    #: () -> Array[untyped]
+    def keys
+      out = []
+      each { |k, _| out << k }
+      out
+    end
+
+    # @frozen
+    #: () -> Array[untyped]
+    def values
+      out = []
+      each { |_, v| out << v }
+      out
+    end
+
+    # Each key and value shows only its class and address, so neither needs to
+    # respond to `inspect` (a BasicObject does not).
+    # @frozen
+    #: () -> String
+    def inspect
+      cls = ::Kernel.instance_method(:class).bind_call(self)
+      out = "#<" + (cls.name || cls.to_s) + ":0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self))
+      sep = ": "
+      each do |k, v|
+        out << sep << __inspect_entry(k) << " => " << __inspect_entry(v)
+        sep = ", "
+      end
+      out << ">"
+    end
+
+    private
+
+    #: (untyped) -> String
+    def __inspect_entry obj
+      case obj
+      when nil, true, false, Integer, Symbol, Float
+        obj.inspect
+      else
+        cls = ::Kernel.instance_method(:class).bind_call(obj)
+        "#<" + (cls.name || cls.to_s) + ":0x" + ::Kernel.sprintf("%016x", Primitive.address_of(obj)) + ">"
+      end
+    end
+  end
+end

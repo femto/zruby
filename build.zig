@@ -80,6 +80,15 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         else => "so",
     };
     const dldflags = if (target.result.os.tag.isDarwin()) "-Wl,-undefined,dynamic_lookup" else "";
+    // With `dynamic_lookup` in LDFLAGS, mkmf's link test passes for any function, so
+    // each test also builds the conftest as a bundle and has a child zruby bind it
+    // (`ZRuby::MkMf.check_load`). The executable stays for `try_run`.
+    const try_link = if (target.result.os.tag.isDarwin())
+        "$(CC) -o conftest$(EXEEXT) $(INCFLAGS) $(CPPFLAGS) $(CFLAGS) $(src) $(LIBPATH) $(LDFLAGS) $(ARCH_FLAG) $(LOCAL_LIBS) $(LIBS) && " ++
+            "$(CC) -shared -o conftest.$(DLEXT) $(INCFLAGS) $(CPPFLAGS) $(CFLAGS) $(src) $(LIBPATH) $(LDFLAGS) $(ARCH_FLAG) $(LOCAL_LIBS) $(LIBS) && " ++
+            "$(bindir)/$(ruby_install_name)$(EXEEXT) -e ZRuby::MkMf.check_load conftest.$(DLEXT)"
+    else
+        "";
 
     return b.fmt(
         \\# frozen_string_literal: false
@@ -147,6 +156,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["CPPFLAGS"] = ""
         \\  CONFIG["LDFLAGS"] = {[dldflags]s}
         \\  CONFIG["DLDFLAGS"] = {[dldflags]s}
+        \\  CONFIG["TRY_LINK"] = {[try_link]s} unless {[try_link]s}.empty?
         \\  CONFIG["LDSHARED"] = CONFIG["CC"] + " -shared"
         \\  CONFIG["LDSHAREDXX"] = CONFIG["CXX"] + " -shared"
         \\  CONFIG["OUTFLAG"] = "-o "
@@ -236,6 +246,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         .exeext = rubyString(b, target.result.exeFileExt()),
         .dlext = rubyString(b, dlext),
         .dldflags = rubyString(b, dldflags),
+        .try_link = rubyString(b, try_link),
         .arch = rubyString(b, arch),
         .cpu = rubyString(b, platform.cpu),
         .os = rubyString(b, platform.os),
@@ -706,7 +717,6 @@ fn builtinsDataSource(
         ruby_version ++ "/bundler.rb",
         ruby_version ++ "/bundled_gems.rb",
         ruby_version ++ "/monitor.rb",
-        ruby_version ++ "/weakref.rb",
     }) |p| run.addArgs(&.{ "--exclude", p });
     for ([_][]const u8{
         ruby_version ++ "/bundler/",

@@ -1,6 +1,8 @@
 #ifndef RUBY_THREAD_H
 #define RUBY_THREAD_H 1
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,6 +14,7 @@ typedef void (*rb_unblock_function_t)(void *);
 void *rb_thread_call_without_gvl(void *(*func)(void *), void *data1, rb_unblock_function_t ubf, void *data2);
 void *rb_thread_call_with_gvl(void *(*func)(void *), void *data1);
 void rb_thread_check_ints(void);
+bool rb_thread_lock_native_thread(void);
 
 #ifdef __cplusplus
 }
