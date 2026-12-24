@@ -186,6 +186,7 @@ pub export var rb_cStruct: usize = 0;
 pub export var rb_cIO: usize = 0;
 pub export var rb_cTime: usize = 0;
 pub export var rb_cRational: usize = 0;
+pub export var rb_cRandom: usize = 0;
 pub export var rb_cEncoding: usize = 0;
 
 pub export var rb_mKernel: usize = 0;
@@ -282,6 +283,7 @@ pub fn initGlobals(rt: *Runtime) !void {
     rb_eRangeError = try makeGlobal(rt, rt.eRangeError);
     rb_eFloatDomainError = try makeGlobal(rt, rt.eFloatDomainError);
     rb_cRational = try makeGlobal(rt, rt.cRational);
+    rb_cRandom = try makeGlobal(rt, rt.cRandom);
     rb_eNameError = try makeGlobal(rt, rt.eNameError);
     rb_eNoMethodError = try makeGlobal(rt, rt.eNoMethodError);
     rb_eNotImpError = try makeGlobal(rt, rt.eNotImplementedError);

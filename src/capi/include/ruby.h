@@ -906,6 +906,7 @@ extern VALUE rb_cStruct;
 extern VALUE rb_cIO;
 extern VALUE rb_cTime;
 extern VALUE rb_cRational;
+extern VALUE rb_cRandom;
 extern VALUE rb_cEncoding;
 
 extern VALUE rb_mKernel;
