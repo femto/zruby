@@ -1,4 +1,11 @@
 class BasicObject
+  # @rbs!
+  #   def ==: (untyped) -> bool
+  #   def equal?: (untyped) -> bool
+  #   def __id__: () -> Integer
+  #   def __send__: (interned, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def method_missing: (Symbol, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+
   # @frozen
   #: () -> void
   def initialize
@@ -70,6 +77,32 @@ class Object
 end
 
 module Kernel
+  # @rbs!
+  #   def class: () -> Class
+  #   def singleton_class: () -> Class
+  #   def methods: (?boolish) -> Array
+  #   def singleton_methods: (?boolish) -> Array
+  #   def public_methods: (?boolish) -> Array
+  #   def protected_methods: (?boolish) -> Array
+  #   def private_methods: (?boolish) -> Array
+  #   def hash: () -> Integer
+  #   def object_id: () -> Integer
+  #   def eql?: (untyped) -> bool
+  #   def is_a?: (Module) -> bool
+  #   def frozen?: () -> bool
+  #   def freeze: () -> self
+  #   def respond_to?: (interned, ?boolish) -> bool
+  #   def instance_variable_set: (interned, untyped) -> untyped
+  #   def instance_variables: () -> Array
+  #   def send: (interned, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def public_send: (interned, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
+  #   def block_given?: () -> bool
+  #   def binding: () -> Binding
+  #   def method: (interned) -> Method
+  #   def public_method: (interned) -> Method
+  #   def singleton_method: (interned) -> Method
+  #   def sprintf: (string, *untyped) -> String
+
   # @frozen
   #: (untyped) -> bool
   def === other
@@ -561,4 +594,16 @@ module Kernel
   end
 
   module_function :Integer, :Float, :Array, :Hash, :String
+end
+
+class << self
+  # @rbs!
+  #   def self.to_s: () -> String
+  #   def self.inspect: () -> String
+  #   def self.include: (*Module) -> untyped
+  #   def self.public: (*untyped) -> untyped
+  #   def self.private: (*untyped) -> untyped
+  #   def self.ruby2_keywords: (*untyped) -> nil
+  #   def self.define_method: (interned, ?untyped) ?{ (*untyped) -> untyped } -> Symbol
+  #   def self.using: (Module) -> self
 end

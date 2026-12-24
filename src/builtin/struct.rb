@@ -417,3 +417,19 @@ end
 
 # Here and not in process.rb, which loads before `Struct`.
 Process::Tms = Struct.new(:utime, :stime, :cutime, :cstime)
+
+class Process::Tms
+  # @rbs!
+  #   def self.new: (*untyped, **untyped) -> instance
+  #   def self.members: () -> Array
+  #   def self.keyword_init?: () -> bool?
+  #   def self.inspect: () -> String
+  #   def utime: () -> untyped
+  #   def utime=: (untyped) -> untyped
+  #   def stime: () -> untyped
+  #   def stime=: (untyped) -> untyped
+  #   def cutime: () -> untyped
+  #   def cutime=: (untyped) -> untyped
+  #   def cstime: () -> untyped
+  #   def cstime=: (untyped) -> untyped
+end

@@ -3,6 +3,13 @@
 #: [K, V]
 class Hash
   # @rbs!
+  #   def []: (untyped) -> untyped
+  #   def []=: (untyped, untyped) -> untyped
+  #   def shift: () -> Array?
+  #   def compare_by_identity: () -> self
+  #   def compare_by_identity?: () -> bool
+
+  # @rbs!
   #   def size: () -> fix
   #   def keys: () -> Array
   #   def include?: (untyped) -> bool

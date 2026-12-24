@@ -273,4 +273,5 @@ module ZRuby
   Primitive.rb_autoload(self, :Prism, Primitive.rb_lazy_builtin_index(:"zruby/prism"))
   Primitive.rb_autoload(self, :IOConsole, Primitive.rb_lazy_builtin_index(:"zruby/io_console"))
   Primitive.rb_autoload(self, :Etc, Primitive.rb_lazy_builtin_index(:"zruby/etc"))
+  Primitive.rb_autoload(self, :Types, Primitive.rb_lazy_builtin_index(:"zruby/types"))
 end

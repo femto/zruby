@@ -1,6 +1,9 @@
 class Pathname
   VERSION = "0.4.0"
 
+  # @rbs!
+  #   def path: () -> String
+
   attr_reader :path
   protected :path
 

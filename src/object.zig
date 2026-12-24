@@ -1327,7 +1327,7 @@ pub const RObject = struct {
         try rt.defineFrozenMethod(rt.mKernel, "eql?", objEqual);
         try rt.defineFinalMethod(rt.mKernel, "is_a?", objIsA);
         try rt.aliasMethod(rt.mKernel, try rt.intern("kind_of?"), try rt.intern("is_a?"));
-        try rt.defineFinalMethod(rt.mKernel, "frozen?", objFrozenP);
+        try rt.defineFrozenMethod(rt.mKernel, "frozen?", objFrozenP);
         try rt.defineFrozenMethod(rt.mKernel, "freeze", objFreeze);
         try rt.defineFrozenMethod(rt.mKernel, "respond_to?", objRespondToRuby);
         try rt.defineFrozenMethod(rt.mKernel, "instance_variable_set", objInstanceVariableSet);
@@ -1933,9 +1933,7 @@ fn forEachReferenceEx(
         .method_type => {
             const mt = v.cast(RMethodType);
             if (mt.cref.isHeapObject()) visit(ctx, &mt.cref);
-            if (mt.ret.isHeapObject()) visit(ctx, &mt.ret);
-            if (mt.param_names.isHeapObject()) visit(ctx, &mt.param_names);
-            if (mt.param_types.isHeapObject()) visit(ctx, &mt.param_types);
+            if (mt.texts.isHeapObject()) visit(ctx, &mt.texts);
         },
         .ractor => {
             const r = v.cast(RRactor);

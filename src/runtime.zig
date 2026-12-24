@@ -12,7 +12,8 @@ const ArrayBuffer = @import("array.zig").ArrayBuffer;
 const RRange = @import("range.zig").RRange;
 const RMethod = @import("method.zig").RMethod;
 const RMethodDef = @import("method.zig").RMethodDef;
-const RMethodType = @import("method.zig").RMethodType;
+const method_mod = @import("method.zig");
+const signature = @import("signature");
 const RMethodObj = @import("method.zig").RMethodObj;
 const RCRef = @import("method.zig").RCRef;
 const RBlock = @import("method.zig").RBlock;
@@ -20,6 +21,7 @@ const primitiveDefineMethod = @import("method.zig").primitiveDefineMethod;
 const RISeq = @import("iseq.zig").RISeq;
 const WeakList = @import("weak_list.zig").WeakList;
 const Arity = @import("frontend/function.zig").Arity;
+const type_lattice = @import("frontend/type_lattice.zig");
 const Lock = @import("frontend/function.zig").Lock;
 const object = @import("object.zig");
 const env = @import("env.zig");
@@ -271,6 +273,11 @@ pub const Runtime = struct {
     mem: std.mem.Allocator,
     heap: *Heap,
     booting: bool = true,
+    /// Builtin methods defined while booting with no signature, as `Class#method`.
+    unsigned_builtins: std.ArrayList([]const u8) = .empty,
+    /// Builtins defined on a class with no name yet, as `[class, id, def]` triples
+    /// for `checkBuiltinSignatures`.
+    pending_signatures: Value = Value.absent,
     /// `ZRUBY_RELAXED`, read once at boot. Off, builtin locks, `@frozen`/`@final`,
     /// and RBS type checks are enforced.
     relaxed: bool = false,
@@ -737,14 +744,6 @@ pub const Runtime = struct {
         try RProcess.initialize(self);
         try RIO.initialize(self);
         try env.initialize(self);
-
-        if (build_options.debug_types) {
-            const scope = self.newScope();
-            defer scope.release();
-            const mZRuby = scope.holdRef(try self.defineModule("ZRuby"));
-            const mTypes = scope.holdRef(try self.defineModuleUnder(mZRuby.get(), "Types"));
-            try self.defineSingletonMethod(mTypes.get(), "of", typesOf);
-        }
 
         self.mRubyVM = try self.defineModule("RubyVM");
         self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cObject);
@@ -2216,6 +2215,10 @@ pub const Runtime = struct {
         if (spec != .existing) {
             self.heap.writeRef(def.get(), &def.get().cast(RMethodDef).original_owner, cls.get());
         }
+        if (self.booting) switch (spec) {
+            .existing, .zsuper => {},
+            else => try self.attachBuiltinSignatures(cls.get(), id, def.get()),
+        };
         const entry = scope.holdRef(try RMethod.init(self, def.get(), cls.get(), id, visibility, self.booting));
         entry.get().cast(RMethod).lock = switch (spec) {
             .iseq => def.get().cast(RMethodDef).iseq().cast(RISeq).lock,
@@ -2241,6 +2244,99 @@ pub const Runtime = struct {
         return self.methodHook(cls.get(), .added, id);
     }
 
+    /// A builtin's overloads, from the table its annotations were compiled into. A
+    /// builtin with none is recorded for `checkBuiltinSignatures`. A class with no
+    /// name yet, like a `Struct.new` before its constant is set, is tried again then.
+    fn attachBuiltinSignatures(self: *Runtime, class: Value, id: SymbolId, def: Value) !void {
+        if (self.signatureKey(class, id)) |key| return self.attachSignatureRows(key, def);
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        const d = scope.holdRef(def);
+        if (!self.pending_signatures.isHeapObject()) self.pending_signatures = try self.newArray(0);
+        // Read back after each push, which can move them.
+        try self.pending_signatures.cast(RArray).push(self, cls.get());
+        try self.pending_signatures.cast(RArray).push(self, Value.fromSymbolId(id));
+        try self.pending_signatures.cast(RArray).push(self, d.get());
+    }
+
+    fn attachSignatureRows(self: *Runtime, key: signature.Key, def: Value) !void {
+        if (method_mod.builtinSignatures(key)) |rows| {
+            def.cast(RMethodDef).method_type = rows;
+            return;
+        }
+        try self.unsigned_builtins.append(self.mem, try std.fmt.allocPrint(self.mem, "{s}{s}{s}", .{ key.class, if (key.singleton) "." else "#", key.method }));
+    }
+
+    /// What `rbs_signatures` calls method `id` of `class`, or null while `class` has
+    /// no name. A plain object's singleton is named for the constant holding it, like
+    /// `ENV`, and the top-level object's is `main`.
+    fn signatureKey(self: *Runtime, class: Value, id: SymbolId) ?signature.Key {
+        const attached = class.cast(RClass).attached;
+        const singleton = attached != Value.absent;
+        const name = if (!singleton)
+            classpath(class)
+        else if (attached.isClass() or attached.isModule())
+            classpath(attached)
+        else if (attached == self.top_self)
+            "main"
+        else
+            self.objectConstantName(attached);
+        return .{ .class = name orelse return null, .method = self.shared.symbols.nameOf(id), .singleton = singleton };
+    }
+
+    /// A temporary name counts, since `ARGF.class` only ever has one.
+    fn classpath(class: Value) ?[]const u8 {
+        const path = class.cast(RClass).classpath;
+        return if (path.isString()) path.cast(RString).slice() else null;
+    }
+
+    fn objectConstantName(self: *Runtime, v: Value) ?[]const u8 {
+        const table = self.cObject.cast(RClass).constTable();
+        if (!table.isHeapObject()) return null;
+        var it = table.cast(IdTable).iterator();
+        while (it.next()) |slot| if (slot.value.* == v) return self.shared.symbols.nameOf(slot.key);
+        return null;
+    }
+
+    /// Every builtin method has a signature. Run when booting or loading a lazy
+    /// builtin ends, and fails listing the ones that don't.
+    pub fn checkBuiltinSignatures(self: *Runtime) !void {
+        if (self.pending_signatures.isHeapObject()) {
+            const pending = self.pending_signatures.cast(RArray).slice();
+            var i: usize = 0;
+            while (i < pending.len) : (i += 3) {
+                const id = pending[i + 1].toSymbolId();
+                const key = self.signatureKey(pending[i], id) orelse
+                    signature.Key{ .class = "(anonymous)", .method = self.shared.symbols.nameOf(id), .singleton = pending[i].cast(RClass).attached != Value.absent };
+                try self.attachSignatureRows(key, pending[i + 2]);
+            }
+            self.pending_signatures = Value.absent;
+        }
+        if (self.unsigned_builtins.items.len == 0) return;
+        for (self.unsigned_builtins.items) |m| std.debug.print("no RBS signature: {s}\n", .{m});
+        std.debug.panic("{d} builtin methods have no RBS signature", .{self.unsigned_builtins.items.len});
+    }
+
+    /// The compiler finds a builtin call's signature through the ancestors it was
+    /// built with, `type_lattice.exact_ancestors`. Run when booting ends.
+    pub fn checkExactAncestors(self: *Runtime) !void {
+        const fields = .{ "cInteger", "cFloat", "cSymbol", "cNilClass", "cTrueClass", "cFalseClass", "cString", "cArray", "cHash", "cRegexp", "cRange", "cFrozenCore" };
+        inline for (fields) |field| {
+            const ancestors = try RClass.modAncestors(self, @field(self, field));
+            const class = @field(self, field).cast(RClass).permanentName().?;
+            const want = type_lattice.exact_ancestors.get(class) orelse std.debug.panic("type_lattice.exact_ancestors has no {s}", .{class});
+            const got = ancestors.cast(RArray).slice();
+            const same = got.len == want.len and for (got, want) |m, w| {
+                if (!std.mem.eql(u8, m.cast(RClass).permanentName() orelse "", w)) break false;
+            } else true;
+            if (!same) {
+                for (got) |m| std.debug.print("  {s}\n", .{m.cast(RClass).permanentName() orelse "(anonymous)"});
+                std.debug.panic("{s}'s ancestors aren't the ones type_lattice.exact_ancestors lists", .{class});
+            }
+        }
+    }
+
     const MethodHook = enum { added, removed, undefined };
 
     /// `method_added` and friends on `class`, or the `singleton_method_` one on
@@ -2264,7 +2360,7 @@ pub const Runtime = struct {
     }
 
     const RedefinitionError = struct {
-        kind: enum { frozen, final },
+        kind: enum { frozen, final, shadow },
         class: Value,
         method: Value,
         /// The module whose method would do the shadowing, when it isn't `class`'s own.
@@ -2279,9 +2375,30 @@ pub const Runtime = struct {
             .final
         else if (entry.lock == .frozen and entry.owner == class)
             .frozen
+        else if (entry.lock == .frozen and entry.builtin and self.shadowsExact(class, existing))
+            .shadow
         else
             return null;
         return .{ .kind = kind, .class = class, .method = m };
+    }
+
+    /// Whether a method `class` defines or includes hides `existing` from a class the
+    /// compiler can type a value as exactly. Calls on those are folded and typed by
+    /// what boot left them, inherited methods included.
+    fn shadowsExact(self: *Runtime, class: Value, existing: Value) bool {
+        const id = existing.cast(RMethod).name;
+        const exact = [_]Value{ self.cInteger, self.cFloat, self.cSymbol, self.cNilClass, self.cTrueClass, self.cFalseClass, self.cString, self.cArray, self.cHash, self.cRegexp, self.cRange, self.cFrozenCore };
+        for (exact) |e| {
+            if (self.findInstanceMethod(e, id) != existing) continue;
+            var k = e;
+            while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+                // Past what `class` would add to: its own method still wins.
+                const mt = RClass.chainMethodTable(k);
+                if (mt.isHeapObject() and mt.cast(IdTable).get(id) != null) break;
+                if (k == class) return true;
+            }
+        }
+        return false;
     }
 
     pub fn checkRedefinable(self: *Runtime, class: Value, id: SymbolId) Error!void {
@@ -2411,6 +2528,7 @@ pub const Runtime = struct {
         const sep = if (r.via != null) " through " else "";
         const msg = switch (r.kind) {
             .frozen => std.fmt.bufPrint(&mbuf, "can't redefine frozen method {s}#{s}{s}{s}", .{ owner, name, sep, through }),
+            .shadow => std.fmt.bufPrint(&mbuf, "can't shadow builtin method {s}#{s} in {s}{s}{s}", .{ owner, name, class, sep, through }),
             .final => if (entry.owner == r.class)
                 std.fmt.bufPrint(&mbuf, "can't redefine final method {s}#{s}", .{ owner, name })
             else
@@ -3048,108 +3166,6 @@ pub const Runtime = struct {
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
         }
         return self.raisef(self.eTypeError, "{s} is not a symbol nor a string", .{self.nameOfClassOf(obj.get())});
-    }
-
-    fn formatMethodType(rt: *const Runtime, entry_val: Value, buf: []u8) ?[]const u8 {
-        if (!entry_val.isHeapObject()) return null;
-        const m = entry_val.cast(RMethod);
-        const mt_val = m.def.cast(RMethodDef).method_type;
-        if (mt_val.isHeapObject()) {
-            const mt = mt_val.cast(RMethodType);
-            if (m.lock == .none and !mt.ret.isHeapObject() and !mt.param_names.isHeapObject()) return null;
-            return mt.format(rt, m.lock, buf);
-        }
-        if (m.lock == .none or m.builtin) return null;
-        return switch (m.lock) {
-            .final => "@final () -> untyped",
-            .frozen => "@frozen () -> untyped",
-            .none => unreachable,
-        };
-    }
-
-    fn typesOf(rt: *Runtime, _: Value, target: Value) Error!Value {
-        if (target.isHeapObject() and target.header().bits.layout == .bound_method) {
-            var buf: [1024]u8 = undefined;
-            const formatted = formatMethodType(rt, target.cast(RMethodObj).entry, &buf) orelse return Value.qnil;
-            return rt.newString(formatted);
-        }
-
-        if (!target.isClass() and !target.isModule()) return rt.boundTypesOf(target);
-
-        const scope = rt.newScope();
-        defer scope.release();
-        const tgt = scope.holdRef(target);
-        const out = scope.holdRef(try RHash.init(rt, 2, rt.cHash));
-        const ivars = scope.holdRef(try RHash.init(rt, 0, rt.cHash));
-        const methods = scope.holdRef(try RHash.init(rt, 0, rt.cHash));
-
-        const KeyCollector = struct {
-            mem: std.mem.Allocator,
-            list: std.ArrayList(SymbolId) = .empty,
-            fn visit(ctx: *@This(), id: SymbolId) void {
-                ctx.list.append(ctx.mem, id) catch {};
-            }
-        };
-
-        var ivar_keys: KeyCollector = .{ .mem = rt.mem };
-        defer ivar_keys.list.deinit(rt.mem);
-        const ivar_tbl = tgt.get().cast(RClass).ivar_types;
-        if (ivar_tbl.isHeapObject()) ivar_tbl.cast(IdTable).forEachKey(&ivar_keys, KeyCollector.visit);
-        for (ivar_keys.list.items) |sym| {
-            const it_val = tgt.get().cast(RClass).ivar_types.cast(IdTable).get(sym).?;
-            var buf: [512]u8 = undefined;
-            const s = try rt.newString(it_val.cast(RIvarType).format(&buf));
-            _ = try RHash.hashAset(rt, ivars.get(), Value.fromSymbolId(sym), s);
-        }
-
-        var method_keys: KeyCollector = .{ .mem = rt.mem };
-        defer method_keys.list.deinit(rt.mem);
-        const method_tbl = tgt.get().resolveIClass().cast(RClass).method_table;
-        if (method_tbl.isHeapObject()) method_tbl.cast(IdTable).forEachKey(&method_keys, KeyCollector.visit);
-        for (method_keys.list.items) |sym| {
-            const m_val = tgt.get().resolveIClass().cast(RClass).method_table.cast(IdTable).get(sym).?;
-            var buf: [1024]u8 = undefined;
-            const formatted = formatMethodType(rt, m_val, &buf) orelse continue;
-            const s = try rt.newString(formatted);
-            _ = try RHash.hashAset(rt, methods.get(), Value.fromSymbolId(sym), s);
-        }
-
-        const k_ivars = Value.fromSymbolId(try rt.intern("ivars"));
-        const k_methods = Value.fromSymbolId(try rt.intern("methods"));
-        _ = try RHash.hashAset(rt, out.get(), k_ivars, ivars.get());
-        _ = try RHash.hashAset(rt, out.get(), k_methods, methods.get());
-        return out.get();
-    }
-
-    /// `{bound_types: {K: "Symbol", V: nil}}`: what each type parameter of
-    /// `target`'s class is bound to on it, nil for one that takes anything.
-    fn boundTypesOf(rt: *Runtime, target: Value) Error!Value {
-        const scope = rt.newScope();
-        defer scope.release();
-        const tgt = scope.holdRef(target);
-        const out = scope.holdRef(try RHash.init(rt, 1, rt.cHash));
-        const bound = scope.holdRef(try RHash.init(rt, 0, rt.cHash));
-
-        var i: u8 = 0;
-        // The class is read again every time round: making a String allocates.
-        while (RClass.typeParamsOwner(rt.classOf(tgt.get()))) |owner| : (i += 1) {
-            if (i >= owner.typeParamNames().len) break;
-            const param = owner.typeParamNames()[i];
-            const encoded = shape.boundTypeOf(rt, tgt.get(), i);
-            var name = Value.qnil;
-            if (!encoded.isNil()) {
-                const bt = shape.boundTypeFromValue(encoded);
-                const class = if (bt.type_id) |id| shape.boundTypeClass(rt, id) else null;
-                var buf: [512]u8 = undefined;
-                const any = bt.type_id == null and bt.atoms == object.TypeSet.top.toBits();
-                name = try rt.newString(if (any) "untyped" else object.TypeSet.declaredName(&buf, bt.atoms, class));
-            }
-            _ = try RHash.hashAset(rt, bound.get(), param, name);
-        }
-
-        const key = Value.fromSymbolId(try rt.intern("bound_types"));
-        _ = try RHash.hashAset(rt, out.get(), key, bound.get());
-        return out.get();
     }
 
     /// Is `mod` in the receiver's ancestry?

@@ -6,6 +6,29 @@ class String
   # they are left out until the lattice is asked a question they could settle.
   #
   # @rbs!
+  #   def <=>: (untyped) -> Integer?
+  #   def succ!: () -> self
+  #   def []: (int, ?int) -> String?
+  #         | (range[int?]) -> String?
+  #         | (Regexp, ?MatchData::capture) -> String?
+  #         | (String) -> String?
+  #   def byteslice: (int, ?int) -> String?
+  #                | (range[int?]) -> String?
+  #   def <<: (string | Integer) -> self
+  #   def to_i: (?int) -> Integer
+  #   def upcase!: (*Symbol) -> self?
+  #   def downcase!: (*Symbol) -> self?
+  #   def capitalize!: (*Symbol) -> self?
+  #   def swapcase!: (*Symbol) -> self?
+  #   def =~: (untyped) -> untyped
+  #   def match: (Regexp | string, ?int) ?{ (MatchData) -> untyped } -> untyped
+  #   def match?: (Regexp | string, ?int) -> bool
+  #   def encoding: () -> Encoding
+  #   def force_encoding: (encoding) -> self
+  #   def valid_encoding?: () -> bool
+  #   def ascii_only?: () -> bool
+  #   def encode: (*untyped, **untyped) -> String
+  #   def encode!: (*untyped, **untyped) -> self
   #   def length: () -> fix
   #   def size: () -> fix
   #   def bytesize: () -> fix
@@ -1593,6 +1616,7 @@ class String
     c.chr(Encoding::UTF_8)
   end
 
+  #: (String, untyped, untyped, bool) -> Array
   def resolve_byte_range str, idx_or_range, len_arg, has_len
     bs = str.bytesize
     if has_len

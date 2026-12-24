@@ -163,6 +163,7 @@ class IO
   end
   private :__read_pending?
 
+  #: (untyped, untyped, Integer?, Integer?) -> Integer
   def self.__copy_stream_ruby src, dst, copy_length, src_offset
     raise ArgumentError, "negative length #{copy_length} given" if copy_length && copy_length < 0
     if src_offset
@@ -317,6 +318,7 @@ class IO
     end
   end
 
+  #: (untyped, untyped, Hash) -> (Integer | String | nil)
   def self.__coerce_fd_mode mode, mode_omitted, opts
     raise ArgumentError, "mode specified twice" if !mode_omitted && !mode.nil? && !opts[:mode].nil?
     mode = opts[:mode] if (mode_omitted || mode.nil?) && !opts[:mode].nil?
@@ -610,6 +612,7 @@ class IO
     io_gets_raw(sep, limit, chomp)
   end
 
+  #: (untyped, untyped) -> Array
   private def io_parse_gets_args sep, limit
     if !sep.nil? && !Primitive.rb_builtin_is_string(sep) && limit.nil?
       if sep.is_a?(Integer)
@@ -631,6 +634,7 @@ class IO
     [sep, limit]
   end
 
+  #: (String?, Integer?, untyped) -> String?
   private def io_gets_raw sep, limit, chomp
     line = Primitive.rb_builtin_io_gets(self, sep, limit)
     if chomp && line && !sep.nil?
@@ -645,6 +649,7 @@ class IO
     line
   end
 
+  #: (untyped, untyped, untyped, Hash, bool) -> Integer
   def self.__write_file path, data, offset, opts, bin
     path = File.path(path) unless Primitive.rb_builtin_is_string(path)
     data = data.to_s unless Primitive.rb_builtin_is_string(data)
@@ -1525,6 +1530,7 @@ module Kernel
     __run_command(args, true, opts, :spawn)
   end
 
+  #: (Array, bool, Hash, Symbol) -> (Integer | bool | nil)
   def __run_command args, exception, opts, mode
     if args.size >= 2 && (args[0].is_a?(Hash) || Primitive.rb_respond_to(args[0], :to_hash))
       env = args.shift
@@ -1631,6 +1637,7 @@ module Kernel
 
   # Records one `spawn` redirect option into `redirects` (indexed by the
   # child's fd) as a parent fd, or `[:child, fd]` for one of the child's own.
+  #: (untyped, untyped, Array, Array) -> untyped
   def __spawn_redirect key, val, redirects, opened
     keys = key.is_a?(Array) ? key : [key]
     raise ArgumentError, "wrong exec redirect symbol: #{key.inspect}" if keys.empty?
@@ -1652,6 +1659,7 @@ module Kernel
     targets.each { |fd| redirects[fd] = src }
   end
 
+  #: (untyped) -> Integer?
   def __spawn_redirect_fd v
     case v
     when :in then 0
@@ -1667,6 +1675,7 @@ module Kernel
     end
   end
 
+  #: (Integer, untyped, Array) -> (Integer | Array)
   def __spawn_redirect_source fd, val, opened
     if val.is_a?(Array) && val[0] == :child
       raise ArgumentError, "wrong exec redirect action" unless val.size == 2

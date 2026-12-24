@@ -1,4 +1,7 @@
 class Integer
+  # @rbs!
+  #   def chr: (?encoding) -> String
+
   # The natives in `src/numeric.zig`. A Fixnum argument keeps the integer path
   # and a Float argument promotes the whole operation, which is two overloads
   # and not a union return: the lattice meets them, so `a + b` is

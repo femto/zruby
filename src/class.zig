@@ -267,7 +267,7 @@ pub const RClass = extern struct {
         return .{ .name = n, .sep = '#' };
     }
 
-    fn permanentName(cls: *const RClass) ?[]const u8 {
+    pub fn permanentName(cls: *const RClass) ?[]const u8 {
         if (!cls.classpath.isString() or cls.temporary_name) return null;
         return cls.classpath.cast(RString).slice();
     }
@@ -1198,7 +1198,7 @@ pub const RClass = extern struct {
 
     /// `Module#ancestors`: the receiver, then everything method lookup walks above
     /// it, with each iclass reported as the module it stands for.
-    fn modAncestors(rt: *Runtime, recv: Value) Error!Value {
+    pub fn modAncestors(rt: *Runtime, recv: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const cls = scope.holdRef(recv);

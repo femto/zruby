@@ -1,4 +1,55 @@
 class Module
+  # @rbs!
+  #   def self.nesting: () -> Array
+  #   def self.used_refinements: () -> Array
+  #   def ===: (untyped) -> bool
+  #   def name: () -> String?
+  #   def to_s: () -> String
+  #   def inspect: () -> String
+  #   def set_temporary_name: (string?) -> self
+  #   def ancestors: () -> Array
+  #   def include: (*Module) -> self
+  #   def include?: (Module) -> bool
+  #   def append_features: (Module) -> self
+  #   def included: (Module) -> nil
+  #   def const_defined?: (interned, ?boolish) -> bool
+  #   def const_get: (interned, ?boolish) -> untyped
+  #   def const_set: (interned, untyped) -> untyped
+  #   def const_missing: (interned) -> untyped
+  #   def constants: (?boolish) -> Array
+  #   def remove_const: (interned) -> untyped
+  #   def private_constant: (*interned) -> self
+  #   def public_constant: (*interned) -> self
+  #   def instance_methods: (?boolish) -> Array
+  #   def public_instance_methods: (?boolish) -> Array
+  #   def private_instance_methods: (?boolish) -> Array
+  #   def protected_instance_methods: (?boolish) -> Array
+  #   def method_defined?: (interned, ?boolish) -> bool
+  #   def public_method_defined?: (interned, ?boolish) -> bool
+  #   def private_method_defined?: (interned, ?boolish) -> bool
+  #   def protected_method_defined?: (interned, ?boolish) -> bool
+  #   def instance_method: (interned) -> UnboundMethod
+  #   def public_instance_method: (interned) -> UnboundMethod
+  #   def attr_reader: (*interned) -> Array
+  #   def attr_writer: (*interned) -> Array
+  #   def attr_accessor: (*interned) -> Array
+  #   def alias_method: (interned, interned) -> Symbol
+  #   def undef_method: (*interned) -> self
+  #   def remove_method: (*interned) -> self
+  #   def private: (*untyped) -> untyped
+  #   def public: (*untyped) -> untyped
+  #   def protected: (*untyped) -> untyped
+  #   def module_function: (*untyped) -> untyped
+  #   def private_class_method: (*untyped) -> untyped
+  #   def public_class_method: (*untyped) -> untyped
+  #   def class_variable_get: (interned) -> untyped
+  #   def class_variable_set: (interned, untyped) -> untyped
+  #   def class_variable_defined?: (interned) -> bool
+  #   def remove_class_variable: (interned) -> untyped
+  #   def refine: (Module) { () -> void } -> Refinement
+  #   def using: (Module) -> self
+  #   def refinements: () -> Array
+
   # @frozen
   #: () -> bool
   def singleton_class?
@@ -280,6 +331,14 @@ class Class
 end
 
 class Refinement
+  # @rbs!
+  #   def target: () -> Module?
+  #   def include: (*Module) -> bot
+  #   def prepend: (*Module) -> bot
+  #   def import_methods: (*Module) -> self
+  #   def to_s: () -> String
+  #   def inspect: () -> String
+
   undef_method :append_features if private_method_defined?(:append_features)
   undef_method :prepend_features if private_method_defined?(:prepend_features)
   undef_method :extend_object if private_method_defined?(:extend_object)

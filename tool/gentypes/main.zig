@@ -25,6 +25,7 @@
 const std = @import("std");
 const pm = @import("prism_c");
 const rbs = @import("rbs_c");
+const sig = @import("signature");
 
 const Allocator = std.mem.Allocator;
 
@@ -78,6 +79,8 @@ const Builtin = struct {
     scopes: std.ArrayList(Scope) = .empty,
     defs: std.AutoHashMapUnmanaged(i32, Def) = .empty,
     untyped_depth: u32 = 0,
+    /// Inside `class << self`.
+    singleton_depth: u32 = 0,
 
     fn init(gpa: Allocator, path: []const u8, src: [:0]const u8) !Builtin {
         const arena = pm.pm_arena_new() orelse return error.OutOfMemory;
@@ -151,25 +154,32 @@ const Builtin = struct {
                     @as(*const pm.pm_class_node_t, @ptrCast(@alignCast(node))).constant_path
                 else
                     @as(*const pm.pm_module_node_t, @ptrCast(@alignCast(node))).constant_path;
-                const name = self.slice(constant_path.*.location);
-                const inner = try std.mem.concat(self.gpa, []const u8, &.{ path, &.{name} });
-                try self.scopes.append(self.gpa, .{
-                    .name = try std.mem.join(self.gpa, "::", inner),
-                    .kind = if (is_class) "class" else "module",
-                    .first = self.line(node.location.start),
-                    .last = self.line(node.location.start + node.location.length),
-                });
-                return self.children(node, inner);
+                const outer = self.singleton_depth;
+                self.singleton_depth = 0;
+                defer self.singleton_depth = outer;
+                return self.scoped(node, path, self.slice(constant_path.*.location), if (is_class) "class" else "module");
             },
             pm.PM_SINGLETON_CLASS_NODE => {
-                const sclass: *const pm.pm_singleton_class_node_t = @ptrCast(@alignCast(node));
-                if (sclass.expression.*.type != pm.PM_SELF_NODE) {
-                    self.untyped_depth += 1;
-                    defer self.untyped_depth -= 1;
-                    return self.children(node, path);
-                }
+                const expr = @as(*const pm.pm_singleton_class_node_t, @ptrCast(@alignCast(node))).expression;
+                // The top level's `class << self` is `main`'s, and `class << ENV` is the
+                // singleton of the object a constant holds. Both are named as the
+                // runtime names them.
+                const named: ?[]const u8 = switch (expr.*.type) {
+                    pm.PM_SELF_NODE => if (path.len == 0) "main" else null,
+                    pm.PM_CONSTANT_READ_NODE, pm.PM_CONSTANT_PATH_NODE => self.slice(expr.*.location),
+                    else => {
+                        self.untyped_depth += 1;
+                        defer self.untyped_depth -= 1;
+                        return self.children(node, path);
+                    },
+                };
+                self.singleton_depth += 1;
+                defer self.singleton_depth -= 1;
+                if (named) |n| return self.scoped(node, path, n, "class");
+                return self.children(node, path);
             },
-            // `Class.new do ... end` is a class RBS can't name either.
+            // `Class.new do ... end` is a class RBS can't name either, unless the block
+            // starts by naming it with `set_temporary_name`.
             pm.PM_CALL_NODE => {
                 const call: *const pm.pm_call_node_t = @ptrCast(@alignCast(node));
                 const recv = call.receiver;
@@ -180,6 +190,9 @@ const Builtin = struct {
                 {
                     const name = self.slice(recv.*.location);
                     if (std.mem.eql(u8, name, "Class") or std.mem.eql(u8, name, "Module")) {
+                        if (self.temporaryName(@ptrCast(@alignCast(call.block)))) |temp| {
+                            return self.scoped(node, &.{}, temp, if (std.mem.eql(u8, name, "Class")) "class" else "module");
+                        }
                         self.untyped_depth += 1;
                         defer self.untyped_depth -= 1;
                         return self.children(node, path);
@@ -191,14 +204,40 @@ const Builtin = struct {
                 const at = self.line(node.location.start);
                 const constant = pm.pm_parser_constant(self.parser, def.name);
                 const bare = pm.pm_constant_start(constant)[0..pm.pm_constant_length(constant)];
-                // `def self.foo` is recorded as written so the RBS parser reports it as
-                // a singleton and the emit step can say why it dropped it.
-                const name = if (def.receiver == null) bare else try std.mem.concat(self.gpa, u8, &.{ "self.", bare });
+                // `def self.foo` and a `def` in `class << self` are written `self.foo`,
+                // which RBS parses as a singleton method.
+                const name = if (def.receiver == null and self.singleton_depth == 0) bare else try std.mem.concat(self.gpa, u8, &.{ "self.", bare });
                 try self.defs.put(self.gpa, at, .{ .scope = self.scopeAt(at), .name = name, .untyped = self.untyped_depth > 0 });
             },
             else => {},
         }
         return self.children(node, path);
+    }
+
+    fn scoped(self: *Builtin, node: *const pm.pm_node_t, path: []const []const u8, name: []const u8, kind: []const u8) !void {
+        const inner = try std.mem.concat(self.gpa, []const u8, &.{ path, &.{name} });
+        try self.scopes.append(self.gpa, .{
+            .name = try std.mem.join(self.gpa, "::", inner),
+            .kind = kind,
+            .first = self.line(node.location.start),
+            .last = self.line(node.location.start + node.location.length),
+        });
+        return self.children(node, inner);
+    }
+
+    /// `"NAME"` when a block's first statement is `set_temporary_name "NAME"`.
+    fn temporaryName(self: *const Builtin, block: *const pm.pm_block_node_t) ?[]const u8 {
+        const body = block.body orelse return null;
+        if (body.*.type != pm.PM_STATEMENTS_NODE) return null;
+        const stmts = @as(*const pm.pm_statements_node_t, @ptrCast(@alignCast(body))).body;
+        if (stmts.size == 0 or stmts.nodes[0].*.type != pm.PM_CALL_NODE) return null;
+        const call: *const pm.pm_call_node_t = @ptrCast(@alignCast(stmts.nodes[0]));
+        const constant = pm.pm_parser_constant(self.parser, call.name);
+        if (call.receiver != null or !std.mem.eql(u8, pm.pm_constant_start(constant)[0..pm.pm_constant_length(constant)], "set_temporary_name")) return null;
+        const args = call.arguments orelse return null;
+        if (args.*.arguments.size != 1 or args.*.arguments.nodes[0].*.type != pm.PM_STRING_NODE) return null;
+        const str: *const pm.pm_string_node_t = @ptrCast(@alignCast(args.*.arguments.nodes[0]));
+        return self.slice(str.content_loc);
     }
 
     /// The innermost class or module body containing `at`. Scopes nest, so the
@@ -308,6 +347,9 @@ const Document = struct {
     gpa: Allocator,
     toplevel: std.ArrayList(Line) = .empty,
     scopes: std.array_hash_map.String(struct { kind: []const u8, lines: std.ArrayList(Line) }) = .empty,
+    /// A scope RBS can't name, like `main` or `ARGF.class`, by the name it is
+    /// rendered under.
+    renames: std.array_hash_map.String([]const u8) = .empty,
 
     fn add(self: *Document, builtin: *Builtin) !void {
         for (try builtin.members()) |m| {
@@ -331,7 +373,13 @@ const Document = struct {
         }
         var it = self.scopes.iterator();
         while (it.next()) |e| {
-            try out.print(self.gpa, "{s} {s}\n", .{ e.value_ptr.kind, e.key_ptr.* });
+            var name = e.key_ptr.*;
+            if (!rbsName(name)) {
+                const stand_in = try std.fmt.allocPrint(self.gpa, "ZRubyScope{d}", .{self.renames.count()});
+                try self.renames.put(self.gpa, stand_in, name);
+                name = stand_in;
+            }
+            try out.print(self.gpa, "{s} {s}\n", .{ e.value_ptr.kind, name });
             try origins.append(self.gpa, null);
             for (e.value_ptr.lines.items) |l| {
                 try out.print(self.gpa, "  {s}\n", .{l.text});
@@ -344,39 +392,23 @@ const Document = struct {
     }
 };
 
-/// One overload of one method: what a call site must look like, and what it
-/// returns.
-const Signature = struct {
-    class: []const u8,
-    method: []const u8,
-    min_arity: usize,
-    max_arity: ?usize,
-    required: []const Leaves,
-    optional: []const Leaves,
-    rest: ?Leaves,
-    trailing: []const Leaves,
-    returns: Leaves,
-};
+/// A class name RBS can parse: capitalized constants joined with `::`.
+fn rbsName(name: []const u8) bool {
+    var it = std.mem.splitSequence(u8, name, "::");
+    while (it.next()) |part| {
+        if (part.len == 0 or !std.ascii.isUpper(part[0])) return false;
+        for (part) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_') return false;
+    }
+    return true;
+}
 
-/// A type's union members.
-const Leaves = []const Leaf;
+const Signature = sig.Signature;
 
-/// A class instance type, or any other type as its text.
-const Leaf = struct {
-    name: []const u8,
-    /// Type arguments as text, except a symbol literal, which is its value after a
-    /// colon however it was quoted.
-    args: []const []const u8 = &.{},
-    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
-    frozen: bool = false,
-};
-
-/// Walks the parsed document. Names and types are read back as the text RBS
-/// parsed them from, which is the spelling the annotation used.
 const Walk = struct {
     gpa: Allocator,
     source: [:0]const u8,
     parser: *rbs.rbs_parser_t,
+    renames: *const std.array_hash_map.String([]const u8),
     found: std.ArrayList(Signature) = .empty,
     skipped: std.ArrayList([]const u8) = .empty,
 
@@ -398,64 +430,9 @@ const Walk = struct {
         }
     };
 
-    /// A union's members, flattened. `Integer?` is `Integer | nil`, and both arrive
-    /// here as two leaves.
-    fn returnLeaves(self: *Walk, ty: *rbs.rbs_node_t, out: *std.ArrayList(Leaf)) !void {
-        switch (ty.type) {
-            rbs.RBS_TYPES_ALIAS => {
-                const alias = as(rbs.rbs_types_alias_t, ty);
-                if (!std.mem.eql(u8, self.text(alias.name_range), "frozen")) return out.append(self.gpa, .{ .name = self.text(ty.location) });
-                if (alias.args.*.length != 1) fail("`{s}`: frozen takes one type", .{self.text(ty.location)});
-                const from = out.items.len;
-                try self.returnLeaves(alias.args.*.head.*.node, out);
-                for (out.items[from..]) |*leaf| leaf.frozen = true;
-            },
-            rbs.RBS_TYPES_UNION => {
-                var it = nodes(as(rbs.rbs_types_union_t, ty).types);
-                while (it.next()) |t| try self.returnLeaves(t, out);
-            },
-            rbs.RBS_TYPES_OPTIONAL => {
-                try self.returnLeaves(as(rbs.rbs_types_optional_t, ty).type, out);
-                try out.append(self.gpa, .{ .name = "nil" });
-            },
-            rbs.RBS_TYPES_CLASS_INSTANCE => {
-                const inst = as(rbs.rbs_types_class_instance_t, ty);
-                var args: std.ArrayList([]const u8) = .empty;
-                var it = nodes(inst.args);
-                while (it.next()) |a| try args.append(self.gpa, try self.argText(a));
-                try out.append(self.gpa, .{ .name = self.text(inst.name_range), .args = args.items });
-            },
-            else => try out.append(self.gpa, .{ .name = self.text(ty.location) }),
-        }
-    }
-
-    fn argText(self: *Walk, ty: *rbs.rbs_node_t) ![]const u8 {
-        if (ty.type == rbs.RBS_TYPES_LITERAL) {
-            const lit = as(rbs.rbs_types_literal_t, ty).literal;
-            if (lit.*.type == rbs.RBS_AST_SYMBOL) {
-                const c = rbs.rbs_constant_pool_id_to_constant(&self.parser.constant_pool, as(rbs.rbs_ast_symbol_t, lit).constant_id);
-                return std.mem.concat(self.gpa, u8, &.{ ":", c.*.start[0..c.*.length] });
-            }
-        }
-        return self.text(ty.location);
-    }
-
-    fn param(self: *Walk, node: *rbs.rbs_node_t) !Leaves {
-        var out: std.ArrayList(Leaf) = .empty;
-        try self.returnLeaves(as(rbs.rbs_types_function_param_t, node).type, &out);
-        return out.items;
-    }
-
-    fn params(self: *Walk, list: *const rbs.rbs_node_list_t) ![]const Leaves {
-        var out: std.ArrayList(Leaves) = .empty;
-        var it = nodes(list);
-        while (it.next()) |n| try out.append(self.gpa, try self.param(n));
-        return out.items;
-    }
-
-    /// Every instance-method overload the document declares, plus the ones dropped
-    /// and why. A drop is never silent: it lands in the artifact as a comment, so an
-    /// annotation that does nothing is visible without reading this program.
+    /// Every method overload the document declares, plus the ones dropped and why. A
+    /// drop is never silent: it lands in the artifact as a comment, so an annotation
+    /// that does nothing is visible without reading this program.
     fn declarations(self: *Walk, decls: *const rbs.rbs_node_list_t, path: []const []const u8) !void {
         var it = nodes(decls);
         while (it.next()) |decl| {
@@ -469,66 +446,48 @@ const Walk = struct {
                 break :blk .{ self.text(d.name_range), d.members };
             };
             const inner = try std.mem.concat(self.gpa, []const u8, &.{ path, &.{decl_name} });
-            const name = try std.mem.join(self.gpa, "::", inner);
+            const joined = try std.mem.join(self.gpa, "::", inner);
+            const name = self.renames.get(joined) orelse joined;
             try self.declarations(members, inner);
 
             var ms = nodes(members);
             while (ms.next()) |member| {
                 if (member.type != rbs.RBS_AST_MEMBERS_METHOD_DEFINITION) continue;
                 const def = as(rbs.rbs_ast_members_method_definition_t, member);
-                const method = self.text(def.name_range);
+                // The symbol, not the source: a name RBS can't spell bare, like `()`,
+                // is quoted in backticks.
+                const sym = rbs.rbs_constant_pool_id_to_constant(&self.parser.constant_pool, def.name.*.constant_id);
+                const method = sym.*.start[0..sym.*.length];
 
-                // The lattice keys a rule on the receiver's layout atom, and every class
-                // object in the heap shares one — so `Array.new` and `String.new` would
-                // be the same key. A singleton rule cannot be tied back to its class.
-                if (def.kind != rbs.RBS_METHOD_DEFINITION_KIND_INSTANCE) {
-                    const kind = if (def.kind == rbs.RBS_METHOD_DEFINITION_KIND_SINGLETON) "singleton" else "singleton_instance";
-                    try self.skipped.append(self.gpa, try std.fmt.allocPrint(self.gpa, "{s}.{s}: {s} method, and every class object shares one atom", .{ name, method, kind }));
-                    continue;
-                }
-
-                var os = nodes(def.overloads);
-                while (os.next()) |o| {
-                    const overload = as(rbs.rbs_ast_members_method_definition_overload_t, o);
-                    const method_type = as(rbs.rbs_method_type_t, overload.method_type);
-                    if (method_type.type.*.type != rbs.RBS_TYPES_FUNCTION) {
-                        fail("{s}#{s}: an untyped `(?)` parameter list says nothing about arity", .{ name, method });
+                const reader: sig.Reader = .{ .gpa = self.gpa, .source = self.source, .parser = self.parser };
+                // `def self?.foo` is a module function, with an instance method too.
+                const kinds: []const bool = switch (def.kind) {
+                    rbs.RBS_METHOD_DEFINITION_KIND_INSTANCE => &.{false},
+                    rbs.RBS_METHOD_DEFINITION_KIND_SINGLETON => &.{true},
+                    else => &.{ false, true },
+                };
+                for (kinds) |singleton| {
+                    var os = nodes(def.overloads);
+                    while (os.next()) |o| {
+                        const overload = as(rbs.rbs_ast_members_method_definition_overload_t, o);
+                        const method_type = as(rbs.rbs_method_type_t, overload.method_type);
+                        if (method_type.type.*.type != rbs.RBS_TYPES_FUNCTION) {
+                            fail("{s}#{s}: a builtin's parameters have to be written out, not `(?)`", .{ name, method });
+                        }
+                        var found = reader.signature(name, method, method_type) catch |err| switch (err) {
+                            error.BadFrozen => fail("{s}#{s}: frozen takes one type", .{ name, method }),
+                            else => |e| return e,
+                        };
+                        found.singleton = singleton;
+                        try self.found.append(self.gpa, found);
                     }
-                    const func = as(rbs.rbs_types_function_t, method_type.type);
-
-                    // A call site is matched on how many positionals it passes, which says
-                    // nothing about keywords.
-                    if (func.required_keywords.*.length != 0 or func.optional_keywords.*.length != 0 or func.rest_keywords != null) {
-                        try self.skipped.append(self.gpa, try std.fmt.allocPrint(self.gpa, "{s}#{s}: keyword parameters", .{ name, method }));
-                        continue;
-                    }
-
-                    const min = func.required_positionals.*.length + func.trailing_positionals.*.length;
-                    const max: ?usize = if (func.rest_positionals == null) min + func.optional_positionals.*.length else null;
-
-                    var returns: std.ArrayList(Leaf) = .empty;
-                    try self.returnLeaves(func.return_type, &returns);
-                    try self.found.append(self.gpa, .{
-                        .class = name,
-                        .method = method,
-                        .min_arity = min,
-                        .max_arity = max,
-                        .required = try self.params(func.required_positionals),
-                        .optional = try self.params(func.optional_positionals),
-                        .rest = if (func.rest_positionals) |rest| try self.param(rest) else null,
-                        .trailing = try self.params(func.trailing_positionals),
-                        .returns = returns.items,
-                    });
                 }
             }
         }
     }
 };
 
-/// An RBS node as the struct its `type` says it is.
-fn as(comptime T: type, node: anytype) *T {
-    return @ptrCast(@alignCast(node));
-}
+const as = sig.as;
 
 fn zigString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
@@ -540,33 +499,46 @@ fn zigString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
 }
 
-fn leaves(w: *std.Io.Writer, list: Leaves) !void {
-    try w.writeAll("&.{");
-    for (list, 0..) |leaf, i| {
-        if (i != 0) try w.writeAll(", ");
-        try w.writeAll(".{ .name = ");
-        try zigString(w, leaf.name);
-        if (leaf.frozen) try w.writeAll(", .frozen = true");
-        if (leaf.args.len != 0) {
-            try w.writeAll(", .args = &.{");
-            for (leaf.args, 0..) |a, j| {
-                if (j != 0) try w.writeAll(", ");
-                try zigString(w, a);
+/// `v` as a Zig literal, leaving out fields at their defaults.
+fn literal(w: *std.Io.Writer, v: anytype) !void {
+    const T = @TypeOf(v);
+    if (T == []const u8) return zigString(w, v);
+    switch (@typeInfo(T)) {
+        .bool, .int => try w.print("{}", .{v}),
+        .optional => if (v) |x| try literal(w, x) else try w.writeAll("null"),
+        .pointer => {
+            try w.writeAll("&.{");
+            for (v, 0..) |x, i| {
+                if (i != 0) try w.writeAll(", ");
+                try literal(w, x);
             }
             try w.writeAll("}");
-        }
-        try w.writeAll(" }");
+        },
+        .@"struct" => |info| {
+            try w.writeAll(".{");
+            var first = true;
+            inline for (info.field_names, info.field_types, info.field_attrs) |name, F, attrs| {
+                const value = @field(v, name);
+                const skip = if (attrs.defaultValue(F)) |d| isDefault(value, d) else false;
+                if (!skip) {
+                    try w.writeAll(if (first) " ." else ", .");
+                    first = false;
+                    try w.print("{s} = ", .{name});
+                    try literal(w, value);
+                }
+            }
+            try w.writeAll(if (first) "}" else " }");
+        },
+        else => @compileError("no literal for " ++ @typeName(T)),
     }
-    try w.writeAll("}");
 }
 
-fn leafLists(w: *std.Io.Writer, lists: []const Leaves) !void {
-    try w.writeAll("&.{");
-    for (lists, 0..) |l, i| {
-        if (i != 0) try w.writeAll(", ");
-        try leaves(w, l);
-    }
-    try w.writeAll("}");
+fn isDefault(v: anytype, d: @TypeOf(v)) bool {
+    return switch (@typeInfo(@TypeOf(v))) {
+        .pointer => v.len == 0 and d.len == 0,
+        .optional => v == null and d == null,
+        else => std.meta.eql(v, d),
+    };
 }
 
 fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
@@ -574,61 +546,17 @@ fn emit(w: *std.Io.Writer, walk: *const Walk) !void {
         \\//! The RBS annotations in `src/builtin/*.rb`, parsed. Generated by
         \\//! `tool/gentypes/main.zig` — edit the annotation, not this file.
         \\//!
-        \\//! One row per overload of an instance method on an annotated class. Types are
-        \\//! RBS's, not lattice atoms: `src/frontend/type_lattice.zig` owns which Ruby
-        \\//! classes and which types it can key on, and drops the rest.
+        \\//! One row per overload, sorted by `signature.Key`.
         \\
-        \\/// What a call must look like for an overload to apply, and what it returns.
-        \\pub const Signature = struct {
-        \\    /// Fully qualified Ruby class the method is defined on.
-        \\    class: []const u8,
-        \\    method: []const u8,
-        \\    /// Positional parameters the overload requires.
-        \\    min_arity: u8,
-        \\    /// Most positionals it accepts, or null for `*rest`.
-        \\    max_arity: ?u8,
-        \\    /// Each positional parameter's union members, by kind.
-        \\    required: []const Leaves,
-        \\    optional: []const Leaves,
-        \\    rest: ?Leaves,
-        \\    trailing: []const Leaves,
-        \\    /// The return type's union members.
-        \\    returns: Leaves,
-        \\};
-        \\
-        \\pub const Leaves = []const Leaf;
-        \\
-        \\/// A class instance type, or any other type as its text.
-        \\pub const Leaf = struct {
-        \\    name: []const u8,
-        \\    /// Type arguments as text, except a symbol literal, which is its value after a
-        \\    /// colon however it was quoted.
-        \\    args: []const []const u8 = &.{},
-        \\    /// Inside `frozen[...]`, ZRuby's alias for a type whose values are frozen.
-        \\    frozen: bool = false,
-        \\};
+        \\const Signature = @import("signature").Signature;
         \\
         \\pub const signatures = [_]Signature{
         \\
     );
-    for (walk.found.items) |sig| {
-        try w.writeAll("    .{ .class = ");
-        try zigString(w, sig.class);
-        try w.writeAll(", .method = ");
-        try zigString(w, sig.method);
-        try w.print(", .min_arity = {d}, .max_arity = ", .{sig.min_arity});
-        if (sig.max_arity) |max| try w.print("{d}", .{max}) else try w.writeAll("null");
-        try w.writeAll(", .required = ");
-        try leafLists(w, sig.required);
-        try w.writeAll(", .optional = ");
-        try leafLists(w, sig.optional);
-        try w.writeAll(", .rest = ");
-        if (sig.rest) |rest| try leaves(w, rest) else try w.writeAll("null");
-        try w.writeAll(", .trailing = ");
-        try leafLists(w, sig.trailing);
-        try w.writeAll(", .returns = ");
-        try leaves(w, sig.returns);
-        try w.writeAll(" },\n");
+    for (walk.found.items) |found| {
+        try w.writeAll("    ");
+        try literal(w, found);
+        try w.writeAll(",\n");
     }
     try w.writeAll("};\n");
 
@@ -683,8 +611,9 @@ pub fn main(init: std.process.Init) !void {
         fail("{s}: {s}, token=`{s}`", .{ where orelse "builtin annotations", std.mem.span(err.*.message), token });
     }
 
-    var walk: Walk = .{ .gpa = gpa, .source = source, .parser = parser };
+    var walk: Walk = .{ .gpa = gpa, .source = source, .parser = parser, .renames = &doc.renames };
     try walk.declarations(signature.?.declarations, &.{});
+    std.mem.sort(Signature, walk.found.items, {}, sig.Key.lessThan);
 
     var buf: [64 * 1024]u8 = undefined;
     const file = try std.Io.Dir.cwd().createFile(io, out_path, .{});

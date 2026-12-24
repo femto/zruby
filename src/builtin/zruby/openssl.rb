@@ -873,6 +873,22 @@ module ZRuby
       class CertificateError < OpenSSLError; end
 
       class Certificate
+        # @rbs!
+        #   def subject: () -> untyped
+        #   def subject=: (untyped) -> untyped
+        #   def issuer: () -> untyped
+        #   def issuer=: (untyped) -> untyped
+        #   def not_before: () -> untyped
+        #   def not_before=: (untyped) -> untyped
+        #   def not_after: () -> untyped
+        #   def not_after=: (untyped) -> untyped
+        #   def version: () -> untyped
+        #   def version=: (untyped) -> untyped
+        #   def serial: () -> untyped
+        #   def serial=: (untyped) -> untyped
+        #   def public_key: () -> untyped
+        #   def public_key=: (untyped) -> untyped
+
         attr_accessor :subject, :issuer, :not_before, :not_after, :version, :serial, :public_key
 
         #: (?untyped) -> void
@@ -1106,6 +1122,50 @@ module ZRuby
           options: OP_ALL | OP_NO_SSLv2 | OP_NO_SSLv3 | OP_NO_COMPRESSION
         }.freeze
 
+        # @rbs!
+        #   def cert_store: () -> untyped
+        #   def cert_store=: (untyped) -> untyped
+        #   def ca_file: () -> untyped
+        #   def ca_file=: (untyped) -> untyped
+        #   def ca_path: () -> untyped
+        #   def ca_path=: (untyped) -> untyped
+        #   def verify_mode: () -> untyped
+        #   def verify_mode=: (untyped) -> untyped
+        #   def verify_depth: () -> untyped
+        #   def verify_depth=: (untyped) -> untyped
+        #   def verify_callback: () -> untyped
+        #   def verify_callback=: (untyped) -> untyped
+        #   def verify_hostname: () -> untyped
+        #   def verify_hostname=: (untyped) -> untyped
+        #   def cert: () -> untyped
+        #   def cert=: (untyped) -> untyped
+        #   def key: () -> untyped
+        #   def key=: (untyped) -> untyped
+        #   def extra_chain_cert: () -> untyped
+        #   def extra_chain_cert=: (untyped) -> untyped
+        #   def client_ca: () -> untyped
+        #   def client_ca=: (untyped) -> untyped
+        #   def timeout: () -> untyped
+        #   def timeout=: (untyped) -> untyped
+        #   def options: () -> untyped
+        #   def options=: (untyped) -> untyped
+        #   def security_level: () -> untyped
+        #   def security_level=: (untyped) -> untyped
+        #   def alpn_protocols: () -> untyped
+        #   def alpn_protocols=: (untyped) -> untyped
+        #   def alpn_select_cb: () -> untyped
+        #   def alpn_select_cb=: (untyped) -> untyped
+        #   def npn_protocols: () -> untyped
+        #   def npn_protocols=: (untyped) -> untyped
+        #   def npn_select_cb: () -> untyped
+        #   def npn_select_cb=: (untyped) -> untyped
+        #   def session_id_context: () -> untyped
+        #   def session_id_context=: (untyped) -> untyped
+        #   def session_cache_mode: () -> untyped
+        #   def session_cache_mode=: (untyped) -> untyped
+        #   def session_new_cb: () -> untyped
+        #   def session_new_cb=: (untyped) -> untyped
+
         attr_accessor :cert_store, :ca_file, :ca_path, :verify_mode, :verify_depth,
                       :verify_callback, :verify_hostname, :cert, :key, :extra_chain_cert,
                       :client_ca, :timeout, :options, :security_level, :alpn_protocols,
@@ -1175,7 +1235,19 @@ module ZRuby
       class SSLSocket
         include SocketForwarder
 
+        # @rbs!
+        #   def io: () -> untyped
+        #   def context: () -> untyped
+
         attr_reader :io, :context
+        # @rbs!
+        #   def sync_close: () -> untyped
+        #   def sync_close=: (untyped) -> untyped
+        #   def hostname: () -> untyped
+        #   def hostname=: (untyped) -> untyped
+        #   def session: () -> untyped
+        #   def session=: (untyped) -> untyped
+
         attr_accessor :sync_close, :hostname, :session
 
         class << self

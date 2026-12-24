@@ -1200,25 +1200,8 @@ pub const Compiler = struct {
         var type_arena: std.heap.ArenaAllocator = .init(cc.allocator);
         defer type_arena.deinit();
         const ta = type_arena.allocator();
-        const m_lock = method_scope.lock;
-        // A type parameter's check depends on the receiver, which nothing reading
-        // these has, so those are left out.
-        const m_ret: ?rbs.Check = if (method_scope.return_check) |r| if (r.param == null) .{
-            .atoms = r.atoms,
-            .class = if (r.class) |cpath| try ta.dupe(u8, cpath) else null,
-        } else null else null;
-        var m_param_list: std.ArrayList(rbs.Param) = .empty;
-        for (method_scope.param_checks) |src| {
-            if (src.check.param != null) continue;
-            try m_param_list.append(ta, .{
-                .name = try ta.dupe(u8, src.name),
-                .check = .{
-                    .atoms = src.check.atoms,
-                    .class = if (src.check.class) |cpath| try ta.dupe(u8, cpath) else null,
-                },
-            });
-        }
-        const m_params = m_param_list.items;
+        const m_types = try ta.alloc([]const u8, method_scope.method_types.len);
+        for (method_scope.method_types, m_types) |t, *out| out.* = try ta.dupe(u8, t);
         const m_builtin_names = try ta.alloc([]const u8, method_scope.builtin_type_names.len);
         for (method_scope.builtin_type_names, m_builtin_names) |n, *out| out.* = try ta.dupe(u8, n);
 
@@ -1250,25 +1233,15 @@ pub const Compiler = struct {
             _ = try scope.pushDefineMethod(method_name, method_cfg);
         }
 
-        if (!cc.is_builtin and (m_params.len > 0 or m_ret != null or m_lock != .none)) {
+        if (!cc.is_builtin and m_types.len > 0) {
             const target_insn = recv_op orelse try scope.pushLoadNil();
             const sym = try scope.pushLoadSymbol(method_name);
             const is_sing = if (recv_op != null) try scope.pushLoadTrue() else try scope.pushLoadFalse();
-            // `[lock, ret_atoms, ret_path, (pname, patoms, ppath)...]`, frozen in the
-            // constant pool so `def` allocates nothing to describe its own signature.
-            const spec_elems = try cc.allocator.alloc(ir.ConstElem, 3 + m_params.len * 3);
+            // Frozen in the constant pool so `def` allocates nothing to describe its
+            // own signature.
+            const spec_elems = try cc.allocator.alloc(ir.ConstElem, m_types.len);
             defer cc.allocator.free(spec_elems);
-            spec_elems[0] = .{ .imm = Value.fromInt(@backingInt(m_lock)) };
-            spec_elems[1] = .{ .imm = if (m_ret) |r| Value.fromInt(@intCast(r.atoms.toBits())) else Value.qnil };
-            spec_elems[2] = if (m_ret) |r|
-                (if (r.class) |p| .{ .str = .{ .bytes = p, .enc = .utf_8 } } else .{ .imm = Value.qnil })
-            else
-                .{ .imm = Value.qnil };
-            for (m_params, 0..) |p, i| {
-                spec_elems[3 + i * 3] = .{ .sym = p.name };
-                spec_elems[3 + i * 3 + 1] = .{ .imm = Value.fromInt(@intCast(p.check.atoms.toBits())) };
-                spec_elems[3 + i * 3 + 2] = if (p.check.class) |cp| .{ .str = .{ .bytes = cp, .enc = .utf_8 } } else .{ .imm = Value.qnil };
-            }
+            for (m_types, spec_elems) |t, *e| e.* = .{ .str = .{ .bytes = t, .enc = .utf_8 } };
             const spec = try scope.pushLoadArray(spec_elems);
             const idx = comptime primitive.indexOf(&primitive.table, "rb_define_method_type").?;
             _ = try scope.pushInvokeBuiltin(idx, "rb_define_method_type", &.{ target_insn, sym, is_sing, spec });
@@ -3924,7 +3897,8 @@ pub const Compiler = struct {
             .type_params = cc.method_type_params,
         });
         scope.lock = declared.lock;
-        if (!cc.checksTypes()) return .{ .lock = declared.lock };
+        scope.method_types = declared.method_types;
+        if (!cc.checksTypes()) return .{ .lock = declared.lock, .method_types = declared.method_types };
 
         for (declared.warnings) |w| try cc.addWarning(prism.lineAt(cc.parser, def.*.base.location.start), w);
         scope.param_checks = declared.params;
