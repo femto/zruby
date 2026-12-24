@@ -70,7 +70,9 @@ class TestMethodInspect < ZRuby::TestCase
 
   def test_anonymous_class
     klass = Class.new { def foo = nil }
-    assert_equal "#<Method: #{klass.inspect}#foo() #{__FILE__}:#{__LINE__ - 1}>", klass.new.method(:foo).inspect
+    # Without the address, which changes when the GC moves the class.
+    shown = klass.new.method(:foo).inspect.sub(/0x\h+/, "0x")
+    assert_equal "#<Method: #<Class:0x>#foo() #{__FILE__}:#{__LINE__ - 3}>", shown
   end
 
   def test_parameters_before_forwarding

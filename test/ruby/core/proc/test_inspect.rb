@@ -3,13 +3,14 @@
 require_relative "../../helper"
 
 class TestProcInspect < ZRuby::TestCase
-  def shown(pr) = pr.inspect.sub(/0x\h+/, "0x")
+  # Without the addresses, which change when the GC moves an object.
+  def shown(pr) = pr.inspect.gsub(/0x\h+/, "0x")
 
   def test_location
     assert_equal "#<Proc:0x #{__FILE__}:#{__LINE__}>", shown(proc {})
     assert_equal "#<Proc:0x #{__FILE__}:#{__LINE__} (lambda)>", shown(-> {})
     pr = proc {}
-    assert_equal pr.inspect, pr.to_s
+    assert_equal shown(pr), pr.to_s.gsub(/0x\h+/, "0x")
   end
 
   def test_symbols
@@ -26,7 +27,7 @@ class TestProcInspect < ZRuby::TestCase
 
   def test_subclass
     klass = Class.new(Proc)
-    assert klass.new {}.inspect.start_with?("#<#{klass}:0x")
+    assert_equal "#<#<Class:0x>:0x #{__FILE__}:#{__LINE__}>", shown(klass.new {})
   end
 
   def test_encoding
