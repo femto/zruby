@@ -259,6 +259,15 @@ fn sizeofSource(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyP
     return b.addRunArtifact(gen).captureStdOut(.{ .basename = "sizeof.rb" });
 }
 
+/// The version of the prism submodule, which its bundled gem ships as.
+const prism_version = blk: {
+    const header = @embedFile("prism/include/prism/version.h");
+    const define = "#define PRISM_VERSION \"";
+    @setEvalBranchQuota(100_000);
+    const start = std.mem.indexOf(u8, header, define).? + define.len;
+    break :blk header[start..std.mem.indexOfScalarPos(u8, header, start, '"').?];
+};
+
 /// The generated headers ZRuby needs.
 const prism_generated_headers = [_][]const u8{
     "include/prism/ast.h",
@@ -741,7 +750,7 @@ fn builtinsDataSource(
         "File.open(__FILE__)",
         "File.open(IO::NULL)",
     });
-    run.addArgs(&.{ "--embed-gem", "prism", "2.1.0", "" });
+    run.addArgs(&.{ "--embed-gem", "prism", prism_version, "" });
     run.addDirectoryArg(prismGemLibTree(b));
     for (bundled_gems) |gem| {
         const dep = b.dependency(gem.dep, .{});

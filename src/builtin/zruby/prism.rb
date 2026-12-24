@@ -10,6 +10,12 @@ module ZRuby
     end
 
     # @frozen
+    #: () -> Integer
+    def self.ast_version
+      Primitive.rb_prism_ast_version
+    end
+
+    # @frozen
     #: (Symbol, String, String) -> String
     def self.serialize mode, source, options
       Primitive.rb_prism_serialize mode, source, options
