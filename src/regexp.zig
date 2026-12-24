@@ -818,7 +818,6 @@ pub const RRegexp = struct {
         try rt.defineFrozenMethod(rt.cRegexp, "=~", reMatchOp);
 
         try rt.defineSingletonFrozenMethod(rt.cRegexp, "quote", reQuote);
-        try rt.defineSingletonFrozenMethod(rt.cRegexp, "escape", reQuote);
 
         rt.eRegexpTimeoutError = try rt.defineClassUnder(rt.cRegexp, "TimeoutError", rt.eRegexpError);
         try rt.constSet(rt.cRegexp, try rt.intern("IGNORECASE"), Value.fromInt(1));
@@ -1795,39 +1794,25 @@ pub fn builtinRegNew(rt: *Runtime, pattern: Value, options: Value, kcode: Value,
     return try RRegexp.initIn(rt, pat.get(), opts, cls.get());
 }
 
+/// A new String that matches `str` literally.
 pub fn builtinRegQuote(rt: *Runtime, str: Value) Error!Value {
     if (!str.isString()) {
         return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(str)});
     }
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(rt.mem);
     const src = str.cast(RString).slice();
-    var extra: usize = 0;
-    for (src) |ch| {
-        switch (ch) {
-            '[', ']', '{', '}', '(', ')', '|', '-', '*', '.', '\\', '?', '+', '^', '$', ' ', '#', '\t', '\x0c', '\x0b', '\n', '\r' => extra += 1,
-            else => {},
-        }
-    }
-    if (extra == 0) return str;
-
-    const out_len = src.len + extra;
-    const out = try rt.mem.alloc(u8, out_len);
-    defer rt.mem.free(out);
-    var i: usize = 0;
-    for (src) |ch| {
-        switch (ch) {
-            '[', ']', '{', '}', '(', ')', '|', '-', '*', '.', '\\', '?', '+', '^', '$', ' ', '#', '\t', '\x0c', '\x0b', '\n', '\r' => {
-                out[i] = '\\';
-                i += 1;
-                out[i] = ch;
-                i += 1;
-            },
-            else => {
-                out[i] = ch;
-                i += 1;
-            },
-        }
-    }
-    return try rt.newStringIn(out[0..i], str.encodingIndex());
+    try out.ensureTotalCapacity(rt.mem, src.len);
+    for (src) |ch| switch (ch) {
+        '[', ']', '{', '}', '(', ')', '|', '-', '*', '.', '\\', '?', '+', '^', '$', ' ', '#' => try out.appendSlice(rt.mem, &.{ '\\', ch }),
+        '\t' => try out.appendSlice(rt.mem, "\\t"),
+        '\n' => try out.appendSlice(rt.mem, "\\n"),
+        '\r' => try out.appendSlice(rt.mem, "\\r"),
+        '\x0b' => try out.appendSlice(rt.mem, "\\v"),
+        '\x0c' => try out.appendSlice(rt.mem, "\\f"),
+        else => try out.append(rt.mem, ch),
+    };
+    return try rt.newStringIn(out.items, str.encodingIndex());
 }
 
 fn castMatchData(rt: *Runtime, v: Value) Error!*RMatchData {

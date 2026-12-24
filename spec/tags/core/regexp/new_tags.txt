@@ -1,16 +1,9 @@
 fails:Regexp.new works by default for subclasses with overridden #initialize
-fails:Regexp.new given a String does not try to convert the second argument to Integer with #to_int method call
-fails:Regexp.new given a String warns any non-Integer, non-nil, non-false second argument
-fails:Regexp.new given a String accepts a String of supported flags as the second argument
-fails:Regexp.new given a String raises an Argument error if the second argument contains unsupported chars
 fails:Regexp.new given a String with escaped characters raises a Regexp error if there is a trailing backslash
 fails:Regexp.new given a String with escaped characters raises a RegexpError if \x is not followed by any hexadecimal digits
 fails:Regexp.new given a String with escaped characters returns a Regexp with source String having US-ASCII encoding if only 7-bit ASCII characters are present regardless of the input String's encoding
 fails:Regexp.new given a String with escaped characters returns a Regexp with source String having US-ASCII encoding if UTF-8 escape sequences using only 7-bit ASCII are present
 fails:Regexp.new given a String with escaped characters returns a Regexp with the input String's encoding
-fails:Regexp.new given a Regexp does not honour options given as additional arguments
 fails:Regexp.new given a Regexp sets the encoding to EUC-JP if the Regexp literal has the 'e' option
 fails:Regexp.new given a Regexp sets the encoding to Windows-31J if the Regexp literal has the 's' option
-fails:Regexp.new given a non-String/Regexp calls #to_str method for non-String/Regexp argument
-fails:Regexp.new given a non-String/Regexp raises TypeError if #to_str returns non-String value
 incompatible(utf8-only):Regexp.new given a String with escaped characters returns a Regexp with source String having the input String's encoding
