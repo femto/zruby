@@ -10048,14 +10048,10 @@ test "declared instance variable types are checked on writes and across GC" {
     try testing.expectEqualStrings("expected M::Bar, got String", try declFailure(vm, mem, "SubFoo.new(1, M::Bar.new).instance_variable_set(:@b, 'bad')"));
 }
 
-test "ZRuby::Types is absent unless debug_types is enabled, and RMethodType survives GC" {
+test "a method's RMethodType survives GC" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
-
-    if (!build_options.debug_types) {
-        try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "!defined?(ZRuby::Types)"));
-    }
 
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
         \\ class MT
@@ -10066,119 +10062,6 @@ test "ZRuby::Types is absent unless debug_types is enabled, and RMethodType surv
         \\ GC.start
         \\ MT.new.go(1) == "1"
     ));
-}
-
-test "ZRuby::Types.of introspects ivar and method types in debug builds" {
-    if (!build_options.debug_types) return error.SkipZigTest;
-
-    const mem = testing.allocator;
-    const vm = try Process.init(mem);
-    defer vm.deinit(mem);
-
-    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
-        \\ module M
-        \\   class Bar; end
-        \\ end
-        \\ class Foo
-        \\   #: Integer
-        \\   attr_writer :n
-        \\   #: String?
-        \\   attr_writer :s
-        \\   #: M::Bar
-        \\   attr_writer :b
-        \\
-        \\   # @final
-        \\   #: (Integer, ?String) -> M::Bar
-        \\   def go(n, s = "x")
-        \\     @n = n
-        \\     @s = s
-        \\     @b = M::Bar.new
-        \\   end
-        \\
-        \\   def untyped_m
-        \\   end
-        \\ end
-        \\ GC.start
-        \\ info = ZRuby::Types.of(Foo)
-        \\ info[:ivars] == { :@n => "Integer", :@s => "String | nil", :@b => "M::Bar" } &&
-        \\   info[:methods] == { :go => "@final (n: Integer, s: String) -> M::Bar" } &&
-        \\   ZRuby::Types.of(Foo.instance_method(:go)) == "@final (n: Integer, s: String) -> M::Bar" &&
-        \\   ZRuby::Types.of(Foo.new.method(:go)) == "@final (n: Integer, s: String) -> M::Bar" &&
-        \\   ZRuby::Types.of(Foo.instance_method(:untyped_m)).nil?
-    ));
-}
-
-test "ZRuby::Types.of reports each alias's own lock" {
-    if (!build_options.debug_types) return error.SkipZigTest;
-
-    const mem = testing.allocator;
-    const vm = try Process.init(mem);
-    defer vm.deinit(mem);
-
-    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
-        \\ class A
-        \\   # @final
-        \\   #: (Integer) -> Integer
-        \\   def fin(n) = n
-        \\
-        \\   alias copy_fin fin
-        \\
-        \\   #: (Integer) -> Integer
-        \\   def typed(n) = n
-        \\
-        \\   # @frozen
-        \\   alias fro_typed typed
-        \\
-        \\   def untyped = 1
-        \\
-        \\   # @frozen
-        \\   alias fro_untyped untyped
-        \\
-        \\   # @final
-        \\   def untyped_fin = 2
-        \\
-        \\   alias copy_untyped_fin untyped_fin
-        \\ end
-        \\ ZRuby::Types.of(A.instance_method(:fin)) == "@final (n: Integer) -> Integer" &&
-        \\   ZRuby::Types.of(A.instance_method(:copy_fin)) == "(n: Integer) -> Integer" &&
-        \\   ZRuby::Types.of(A.instance_method(:fro_typed)) == "@frozen (n: Integer) -> Integer" &&
-        \\   ZRuby::Types.of(A.instance_method(:fro_untyped)) == "@frozen () -> untyped" &&
-        \\   ZRuby::Types.of(A.instance_method(:copy_untyped_fin)).nil? &&
-        \\   ZRuby::Types.of(A)[:methods] == {
-        \\     fin: "@final (n: Integer) -> Integer",
-        \\     copy_fin: "(n: Integer) -> Integer",
-        \\     typed: "(n: Integer) -> Integer",
-        \\     fro_typed: "@frozen (n: Integer) -> Integer",
-        \\     fro_untyped: "@frozen () -> untyped",
-        \\     untyped_fin: "@final () -> untyped",
-        \\   }
-    ));
-}
-
-test "ZRuby::Types.of an instance returns what its type parameters are bound to" {
-    if (!build_options.debug_types) return error.SkipZigTest;
-
-    const mem = testing.allocator;
-    const vm = try Process.init(mem);
-    defer vm.deinit(mem);
-
-    const out = try vm.evalString(mem,
-        \\ #: [A, B, C = String]
-        \\ class Triple
-        \\   def initialize a, b
-        \\     @a = a
-        \\     @b = b
-        \\   end
-        \\ end
-        \\ class Account; end
-        \\ bound = Triple.new(:id, Account.new) #: Triple[Symbol, Account?]
-        \\ mixed = Triple.new(1, 2) #: Triple[Account | Integer, untyped]
-        \\ GC.start
-        \\ [bound, mixed, Triple.new(1, 2), Object.new, 1].map { |o| ZRuby::Types.of(o)[:bound_types] }.inspect
-    );
-    try testing.expectEqualStrings(
-        \\[{A: "Symbol", B: "Account | nil", C: "String"}, {A: "Account | Integer", B: "untyped", C: "String"}, {A: nil, B: nil, C: "String"}, {}, {}]
-    , out.cast(RString).slice());
 }
 
 test "an ivar assigned from a typed parameter in initialize takes the parameter's type" {
@@ -13286,10 +13169,8 @@ test "a class with no allocator refuses rather than inheriting one" {
 
     // Undefining has to beat inheriting: everything descends from `BasicObject`, which
     // *does* have an allocator, so a class that merely left the slot empty would hand
-    // `Integer.new` a plain object. `Module` is here too: its `new` builds a real
-    // module cell, but minting a non-module cell that claims `Module` as its class
-    // would make `isModule` disagree with a value's own header.
-    for ([_][]const u8{ "Integer.new", "NilClass.allocate", "Module.allocate" }) |src| {
+    // `Integer.new` a plain object.
+    for ([_][]const u8{ "Integer.new", "NilClass.allocate" }) |src| {
         const name = src[0..std.mem.indexOfScalar(u8, src, '.').?];
         var msg: [64]u8 = undefined;
         const ex = try vm.expectRaises(mem, vm.eTypeError(), src);

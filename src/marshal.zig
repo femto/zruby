@@ -208,6 +208,7 @@ const Dumper = struct {
             const kind = if (klass.isModule()) "module" else "class";
             return self.rt.raisef(self.rt.eTypeError, "can't dump anonymous {s} {s}", .{ kind, slice });
         }
+        if (cls.temporary_name) return self.rt.raisef(self.rt.eArgumentError, "undefined class/module {s}", .{slice});
         return slice;
     }
 

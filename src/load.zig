@@ -74,6 +74,7 @@ pub fn builtinLoadLazyBuiltin(rt: *Runtime, index_arg: Value) Error!Value {
     defer rt.booting = prev_booting;
     _ = try runTopLevel(rt, iseq.get());
     vm_interp.link(rt, iseq.get().cast(RISeq));
+    try rt.checkBuiltinSignatures();
     return .qtrue;
 }
 

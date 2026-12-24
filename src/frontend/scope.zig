@@ -156,6 +156,8 @@ pub const Scope = struct {
     param_checks: []const rbs.Param = &.{},
     /// Builtins the method's annotations name without `::`.
     builtin_type_names: []const []const u8 = &.{},
+    /// Each overload's RBS, which the method records for `ZRuby::Types`.
+    method_types: []const []const u8 = &.{},
     lock: rbs.Lock = .none,
     self_class: ?[]const u8 = null,
     trusted: bool = false,

@@ -566,6 +566,10 @@ fn rbsSignatures(b: *std.Build, prism_gen: std.Build.LazyPath, prism_src: []cons
         .imports = &.{
             .{ .name = "prism_c", .module = translate_prism.mod },
             .{ .name = "rbs_c", .module = translate_rbs.mod },
+            .{ .name = "signature", .module = b.createModule(.{
+                .root_source_file = b.path("src/signature.zig"),
+                .imports = &.{.{ .name = "rbs_c", .module = translate_rbs.mod }},
+            }) },
         },
     });
     addPrismGenerated(b, mod, prism_gen);
@@ -646,6 +650,7 @@ fn builtinsDataSource(
     rbs_c: *std.Build.Module,
     build_options_mod: *std.Build.Module,
     rbs_signatures_mod: *std.Build.Module,
+    signature_mod: *std.Build.Module,
     transcode_data_mod: *std.Build.Module,
     rbconfig: std.Build.LazyPath,
     sizeof: std.Build.LazyPath,
@@ -662,6 +667,7 @@ fn builtinsDataSource(
             .{ .name = "rbs_c", .module = rbs_c },
             .{ .name = "build_options", .module = build_options_mod },
             .{ .name = "rbs_signatures", .module = rbs_signatures_mod },
+            .{ .name = "signature", .module = signature_mod },
             .{ .name = "transcode_data", .module = transcode_data_mod },
         },
     });
@@ -879,8 +885,6 @@ pub fn build(b: *std.Build) void {
     // set a preferred release mode, allowing the user to decide how to optimize.
     const optimize = b.standardOptimizeOption(.{});
 
-    const debug_types = b.option(bool, "debug-types", "Enable ZRuby::Types introspection") orelse (optimize == .debug);
-
     const platform = rubyPlatform(b, target);
 
     const build_opts = b.addOptions();
@@ -888,7 +892,6 @@ pub fn build(b: *std.Build) void {
     build_opts.addOption(bool, "gc_stress", gc_stress);
     build_opts.addOption(bool, "gc_verify_barriers", gc_verify_barriers);
     build_opts.addOption(bool, "lift_round_trip", lift_round_trip);
-    build_opts.addOption(bool, "debug_types", debug_types);
 
     build_opts.addOption([]const u8, "zruby_version", @import("build.zig.zon").version);
     build_opts.addOption([]const u8, "ruby_version", ruby_version);
@@ -900,11 +903,6 @@ pub fn build(b: *std.Build) void {
     build_opts.addOption([]const u8, "git_date", gitLine(b, &.{ "git", "show", "-s", "--format=%cI", "HEAD" }));
 
     const build_options_mod = build_opts.createModule();
-
-    // The lattice's return types, derived from the builtins' RBS annotations.
-    // Imported by `src/frontend/type_lattice.zig`, so every module that reaches
-    // the frontend needs it.
-    const rbs_signatures_mod = b.createModule(.{ .root_source_file = rbsSignatures(b, prism_gen, prism_src) });
 
     const translate_prism = Translator.init(b, b.dependency("translate_c", .{ .optimize = .ReleaseFast }), .{
         .c_source_file = b.path("src/frontend/prism_c.h"),
@@ -943,6 +941,18 @@ pub fn build(b: *std.Build) void {
     translate_rbs.defineCMacro("_FORTIFY_SOURCE", "0");
     const rbs_c = translate_rbs.addModule(b, "rbs_c");
 
+    const signature_mod = b.createModule(.{
+        .root_source_file = b.path("src/signature.zig"),
+        .imports = &.{.{ .name = "rbs_c", .module = rbs_c }},
+    });
+    // The lattice's return types, derived from the builtins' RBS annotations.
+    // Imported by `src/frontend/type_lattice.zig`, so every module that reaches
+    // the frontend needs it.
+    const rbs_signatures_mod = b.createModule(.{
+        .root_source_file = rbsSignatures(b, prism_gen, prism_src),
+        .imports = &.{.{ .name = "signature", .module = signature_mod }},
+    });
+
     const transcode_data_mod = b.createModule(.{ .root_source_file = transcodeDataSource(b) });
 
     const rbconfig = b.addWriteFiles().add("rbconfig.rb", rbconfigSource(b, target, platform));
@@ -959,6 +969,7 @@ pub fn build(b: *std.Build) void {
         rbs_c,
         build_options_mod,
         rbs_signatures_mod,
+        signature_mod,
         transcode_data_mod,
         rbconfig,
         sizeof,
@@ -973,6 +984,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "build_options", .module = build_options_mod },
             .{ .name = "rbs_signatures", .module = rbs_signatures_mod },
+            .{ .name = "signature", .module = signature_mod },
             .{ .name = "builtins_data", .module = builtins_data_mod },
             .{ .name = "transcode_data", .module = transcode_data_mod },
         },
@@ -990,6 +1002,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "rbs_c", .module = rbs_c },
             .{ .name = "build_options", .module = build_options_mod },
             .{ .name = "rbs_signatures", .module = rbs_signatures_mod },
+            .{ .name = "signature", .module = signature_mod },
             .{ .name = "builtins_data", .module = builtins_data_mod },
             .{ .name = "transcode_data", .module = transcode_data_mod },
         },
@@ -1114,6 +1127,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "rbs_c", .module = rbs_c },
             .{ .name = "build_options", .module = build_options_mod },
             .{ .name = "rbs_signatures", .module = rbs_signatures_mod },
+            .{ .name = "signature", .module = signature_mod },
             .{ .name = "builtins_data", .module = builtins_data_mod },
             .{ .name = "transcode_data", .module = transcode_data_mod },
         },

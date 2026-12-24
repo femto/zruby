@@ -1,4 +1,16 @@
 class Set
+  # @rbs!
+  #   def add: (untyped) -> self
+  #   def add?: (untyped) -> self?
+  #   def include?: (untyped) -> bool
+  #   def delete: (untyped) -> self
+  #   def delete?: (untyped) -> self?
+  #   def size: () -> Integer
+  #   def empty?: () -> bool
+  #   def clear: () -> self
+  #   def to_a: () -> Array
+  #   def compare_by_identity?: () -> bool
+
   # @frozen
   #: (*untyped) -> instance
   def self.[] *ary

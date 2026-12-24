@@ -1200,25 +1200,8 @@ pub const Compiler = struct {
         var type_arena: std.heap.ArenaAllocator = .init(cc.allocator);
         defer type_arena.deinit();
         const ta = type_arena.allocator();
-        const m_lock = method_scope.lock;
-        // A type parameter's check depends on the receiver, which nothing reading
-        // these has, so those are left out.
-        const m_ret: ?rbs.Check = if (method_scope.return_check) |r| if (r.param == null) .{
-            .atoms = r.atoms,
-            .class = if (r.class) |cpath| try ta.dupe(u8, cpath) else null,
-        } else null else null;
-        var m_param_list: std.ArrayList(rbs.Param) = .empty;
-        for (method_scope.param_checks) |src| {
-            if (src.check.param != null) continue;
-            try m_param_list.append(ta, .{
-                .name = try ta.dupe(u8, src.name),
-                .check = .{
-                    .atoms = src.check.atoms,
-                    .class = if (src.check.class) |cpath| try ta.dupe(u8, cpath) else null,
-                },
-            });
-        }
-        const m_params = m_param_list.items;
+        const m_types = try ta.alloc([]const u8, method_scope.method_types.len);
+        for (method_scope.method_types, m_types) |t, *out| out.* = try ta.dupe(u8, t);
         const m_builtin_names = try ta.alloc([]const u8, method_scope.builtin_type_names.len);
         for (method_scope.builtin_type_names, m_builtin_names) |n, *out| out.* = try ta.dupe(u8, n);
 
@@ -1250,25 +1233,15 @@ pub const Compiler = struct {
             _ = try scope.pushDefineMethod(method_name, method_cfg);
         }
 
-        if (!cc.is_builtin and (m_params.len > 0 or m_ret != null or m_lock != .none)) {
+        if (!cc.is_builtin and m_types.len > 0) {
             const target_insn = recv_op orelse try scope.pushLoadNil();
             const sym = try scope.pushLoadSymbol(method_name);
             const is_sing = if (recv_op != null) try scope.pushLoadTrue() else try scope.pushLoadFalse();
-            // `[lock, ret_atoms, ret_path, (pname, patoms, ppath)...]`, frozen in the
-            // constant pool so `def` allocates nothing to describe its own signature.
-            const spec_elems = try cc.allocator.alloc(ir.ConstElem, 3 + m_params.len * 3);
+            // Frozen in the constant pool so `def` allocates nothing to describe its
+            // own signature.
+            const spec_elems = try cc.allocator.alloc(ir.ConstElem, m_types.len);
             defer cc.allocator.free(spec_elems);
-            spec_elems[0] = .{ .imm = Value.fromInt(@backingInt(m_lock)) };
-            spec_elems[1] = .{ .imm = if (m_ret) |r| Value.fromInt(@intCast(r.atoms.toBits())) else Value.qnil };
-            spec_elems[2] = if (m_ret) |r|
-                (if (r.class) |p| .{ .str = .{ .bytes = p, .enc = .utf_8 } } else .{ .imm = Value.qnil })
-            else
-                .{ .imm = Value.qnil };
-            for (m_params, 0..) |p, i| {
-                spec_elems[3 + i * 3] = .{ .sym = p.name };
-                spec_elems[3 + i * 3 + 1] = .{ .imm = Value.fromInt(@intCast(p.check.atoms.toBits())) };
-                spec_elems[3 + i * 3 + 2] = if (p.check.class) |cp| .{ .str = .{ .bytes = cp, .enc = .utf_8 } } else .{ .imm = Value.qnil };
-            }
+            for (m_types, spec_elems) |t, *e| e.* = .{ .str = .{ .bytes = t, .enc = .utf_8 } };
             const spec = try scope.pushLoadArray(spec_elems);
             const idx = comptime primitive.indexOf(&primitive.table, "rb_define_method_type").?;
             _ = try scope.pushInvokeBuiltin(idx, "rb_define_method_type", &.{ target_insn, sym, is_sing, spec });
@@ -1528,11 +1501,20 @@ pub const Compiler = struct {
         return scope.local_vars[slot];
     }
 
-    /// What a bare `*`, `**` or `&` argument passes on: this scope's anonymous
-    /// parameter of that kind, bound to the hidden local of the same name.
+    /// What a bare `*`, `**` or `&` argument passes on: the method's anonymous
+    /// parameter of that kind, bound to the hidden local of the same name. In a block
+    /// it is the `def` around it that has the parameter, because Prism rejects a bare
+    /// argument where a block in between takes an anonymous one of its own.
     fn anonymousParam(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, name: []const u8) !*Insn {
-        const slot = scope.localSlotNamed(name) orelse return cc.notImplemented(node, "a bare `*`, `**` or `&` without the anonymous parameter");
-        return cc.readSlotAt(scope, slot, 0);
+        const method, const depth = methodOf(scope);
+        const slot = method.localSlotNamed(name) orelse return cc.notImplemented(node, "a bare `*`, `**` or `&` without the anonymous parameter");
+        return cc.readSlotAt(scope, slot, depth);
+    }
+
+    /// What `*expr` splats, or for a bare `*` the method's anonymous rest.
+    fn compileSplatValue(cc: *Compiler, scope: *Scope, splat: *const c.pm_splat_node_t) !*Insn {
+        const expr = splat.*.expression orelse return cc.anonymousParam(scope, @ptrCast(splat), "*");
+        return cc.compileNode(scope, expr);
     }
 
     /// The method `scope` is in, itself or the `def` around its blocks, and how many
@@ -2280,11 +2262,7 @@ pub const Compiler = struct {
                 }
             } else if (c.PM_NODE_TYPE(arg) == c.PM_SPLAT_NODE) {
                 const splat: *const c.pm_splat_node_t = @ptrCast(@alignCast(arg));
-                // A bare `*` passes on the method's anonymous rest.
-                const val = if (splat.*.expression) |expr|
-                    try self.compileNode(scope, expr)
-                else
-                    try self.anonymousParam(scope, arg, "*");
+                const val = try self.compileSplatValue(scope, splat);
                 if (flags.has_splat) {
                     const src = try self.splatToNewArray(scope, val);
                     const idx = comptime primitive.indexOf(&primitive.table, "rb_builtin_ary_concat").?;
@@ -3919,7 +3897,8 @@ pub const Compiler = struct {
             .type_params = cc.method_type_params,
         });
         scope.lock = declared.lock;
-        if (!cc.checksTypes()) return .{ .lock = declared.lock };
+        scope.method_types = declared.method_types;
+        if (!cc.checksTypes()) return .{ .lock = declared.lock, .method_types = declared.method_types };
 
         for (declared.warnings) |w| try cc.addWarning(prism.lineAt(cc.parser, def.*.base.location.start), w);
         scope.param_checks = declared.params;
@@ -5803,8 +5782,7 @@ pub const Compiler = struct {
         const n = elements.len;
         if (bound == null and n == 1 and c.PM_NODE_TYPE(elements[0]) == c.PM_SPLAT_NODE) {
             const splat: *const c.pm_splat_node_t = @ptrCast(@alignCast(elements[0]));
-            const expr = splat.*.expression orelse return self.notImplemented(elements[0], "bare `*` in an array literal");
-            return try self.splatToNewArray(scope, try self.compileNode(scope, expr));
+            return try self.splatToNewArray(scope, try self.compileSplatValue(scope, splat));
         }
 
         var splats: usize = 0;
@@ -5824,9 +5802,7 @@ pub const Compiler = struct {
         for (elements, 0..) |element, i| {
             if (c.PM_NODE_TYPE(element) == c.PM_SPLAT_NODE) {
                 const splat: *const c.pm_splat_node_t = @ptrCast(@alignCast(element));
-                // A bare `*` is legal only as a multiple-assignment target.
-                const expr = splat.*.expression orelse return self.notImplemented(element, null);
-                const src = try self.splatToNewArray(scope, try self.compileNode(scope, expr));
+                const src = try self.splatToNewArray(scope, try self.compileSplatValue(scope, splat));
                 _ = try scope.pushCall(fcore.?, "ary_concat", &.{ array, src });
                 splatted = true;
             } else if (onlyAssocSplats(element)) {

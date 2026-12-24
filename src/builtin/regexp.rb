@@ -1,4 +1,17 @@
 class Regexp
+  # @rbs!
+  #   def self.quote: (string | Symbol) -> String
+  #   def self.escape: (string | Symbol) -> String
+  #   def source: () -> String
+  #   def to_s: () -> String
+  #   def inspect: () -> String
+  #   def options: () -> Integer
+  #   def named_captures: () -> Hash
+  #   def match?: (untyped, ?int) -> bool
+  #   def match: (untyped, ?int) ?{ (MatchData) -> untyped } -> untyped
+  #   def ===: (untyped) -> bool
+  #   def =~: (untyped) -> Integer?
+
   # @frozen
   #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
   def self.new pattern, options = nil, kcode = nil, timeout: nil
@@ -209,6 +222,25 @@ class Regexp
 end
 
 class MatchData
+  # @rbs!
+  #   def size: () -> Integer
+  #   def length: () -> Integer
+  #   def to_a: () -> Array
+  #   def captures: () -> Array
+  #   def to_s: () -> String
+  #   def pre_match: () -> String
+  #   def post_match: () -> String
+  #   def begin: (MatchData::capture) -> Integer?
+  #   def end: (MatchData::capture) -> Integer?
+  #   def bytebegin: (MatchData::capture) -> Integer?
+  #   def byteend: (MatchData::capture) -> Integer?
+  #   def offset: (MatchData::capture) -> Array
+  #   def byteoffset: (MatchData::capture) -> Array
+  #   def match: (MatchData::capture) -> String?
+  #   def match_length: (MatchData::capture) -> Integer?
+  #   def string: () -> String
+  #   def regexp: () -> Regexp
+
   alias deconstruct captures
 
   # @frozen

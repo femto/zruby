@@ -211,6 +211,9 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_io_flock", io.builtinIoFlock, .initMany(&.{ .fixnum, .false_ })),
     Builtin.of("rb_dev_split", io.builtinDevSplit, .initOne(.array)),
     Builtin.of("rb_process_groups", io.builtinProcessGroups, .initOne(.array)),
+    Builtin.of("rb_process_rlimit_resource", @import("thread.zig").RProcess.primRlimitResource, .initMany(&.{ .fixnum, .nil })),
+    Builtin.of("rb_process_getrlimit", @import("thread.zig").RProcess.primGetrlimit, .initOne(.array)),
+    Builtin.of("rb_process_setrlimit", @import("thread.zig").RProcess.primSetrlimit, .initOne(.nil)),
     Builtin.of("rb_file_umask", io.builtinFileUmask, .initOne(.fixnum)),
     Builtin.of("rb_dir_entries", dir.builtinDirEntries, .initMany(&.{ .array, .nil })),
     Builtin.of("rb_dir_open", dir.builtinDirOpen, .initOne(.fixnum)),
@@ -438,6 +441,10 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_define_type_params", defineTypeParams, .initOne(.nil)),
     Builtin.of("rb_bound_types_own_new", boundTypesOwnNew, .top),
     Builtin.of("rb_define_method_type", defineMethodType, .initOne(.nil)),
+    Builtin.of("rb_types_signatures", @import("types.zig").primitiveSignatures, .initOne(.array)),
+    Builtin.of("rb_types_ivars", @import("types.zig").primitiveIvars, .initOne(.array)),
+    Builtin.of("rb_types_bound", @import("types.zig").primitiveBoundTypes, .initOne(.array)),
+    Builtin.of("rb_types_const", @import("types.zig").primitiveConst, .initMany(&.{ .class, .module, .nil })),
     Builtin.of("rb_thread_spawn", @import("thread.zig").RThread.spawnPrimitive, .top),
     Builtin.of("rb_thread_join", @import("thread.zig").RThread.joinPrimitive, .top),
     Builtin.of("rb_thread_status", @import("thread.zig").RThread.statusPrimitive, .initMany(&.{ .symbol, .false_, .nil })),
@@ -508,7 +515,6 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_class_subclasses", @import("class.zig").RClass.primitiveClassSubclasses, .initOne(.array)),
     Builtin.of("rb_class_attached_object", @import("class.zig").RClass.primitiveClassAttachedObject, .top),
     Builtin.of("rb_mod_singleton_class_p", @import("class.zig").RClass.primitiveModSingletonClassP, .initMany(&.{ .true_, .false_ })),
-    Builtin.of("rb_module_new", @import("class.zig").RClass.primitiveModuleNew, .initOne(.module)),
     Builtin.of("rb_mod_dup", @import("class.zig").RClass.primitiveModDup, .top),
     Builtin.of("rb_mod_init_copy", @import("class.zig").RClass.primitiveModInitCopy, .top),
     Builtin.of("rb_mod_include_module", @import("class.zig").RClass.primitiveModIncludeModule, .top),
@@ -1122,33 +1128,7 @@ fn defineMethodType(
     const m_val = mt_val.cast(IdTable).get(name_sym.toSymbolId()) orelse return Value.qnil;
     const def_ref = scope.holdRef(m_val.cast(method_mod.RMethod).def);
 
-    const head = spec.get().cast(RArray).slice();
-    const lock: @import("frontend/rbs.zig").Lock = @fromBackingInt(@intCast(@as(u2, @intCast(head[0].toInt()))));
-    const ret_atoms_or_nil = head[1];
-    const ret_path = if (head[2].isNil()) Value.absent else head[2];
-    const ret_it = scope.holdRef(if (ret_atoms_or_nil.isNil())
-        Value.absent
-    else
-        try class_mod.RIvarType.init(rt, @intCast(ret_atoms_or_nil.toInt()), class_mod.RIvarType.no_param, ret_path, cr.get()));
-
-    var pnames = scope.holdRef(Value.absent);
-    var ptypes = scope.holdRef(Value.absent);
-    const count = (spec.get().cast(RArray).len() - 3) / 3;
-    if (count > 0) {
-        pnames.set(try RArray.init(rt, count, rt.cArray));
-        ptypes.set(try RArray.init(rt, count, rt.cArray));
-        for (0..count) |i| {
-            const slice = spec.get().cast(RArray).slice()[3..];
-            const pname = slice[i * 3];
-            const patoms: @import("object.zig").TypeSet.Bits = @intCast(slice[i * 3 + 1].toInt());
-            const ppath = if (slice[i * 3 + 2].isNil()) Value.absent else slice[i * 3 + 2];
-            const pit = try class_mod.RIvarType.init(rt, patoms, class_mod.RIvarType.no_param, ppath, cr.get());
-            try ptypes.get().cast(RArray).push(rt, pit);
-            try pnames.get().cast(RArray).push(rt, pname);
-        }
-    }
-
-    const mt = try method_mod.RMethodType.init(rt, cr.get(), lock, ret_it.get(), pnames.get(), ptypes.get());
+    const mt = try method_mod.RMethodType.init(rt, cr.get(), spec.get());
     rt.heap.writeRef(def_ref.get(), &def_ref.get().cast(method_mod.RMethodDef).method_type, mt);
     return Value.qnil;
 }

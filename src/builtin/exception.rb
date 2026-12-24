@@ -1,4 +1,11 @@
 class Exception
+  # @rbs!
+  #   def initialize: (?untyped) -> void
+  #   def message: () -> untyped
+  #   def to_s: () -> untyped
+  #   def backtrace: () -> Array?
+  #   def cause: () -> untyped
+
   class << self
     private
 
@@ -587,4 +594,9 @@ module Kernel
 
   module_function :raise, :fail, :exit, :exit!, :abort
   private :exit_status
+end
+
+class LoadError
+  # @rbs!
+  #   def path: () -> String?
 end

@@ -1,4 +1,9 @@
 class Range
+  # @rbs!
+  #   def begin: () -> untyped
+  #   def end: () -> untyped
+  #   def exclude_end?: () -> bool
+
   # @frozen
   #: (untyped, untyped, ?boolish) -> void
   private def initialize b, e, exclude_end = false
@@ -592,6 +597,7 @@ class Range
     raise TypeError, "can't do binary search for #{b.class}"
   end
 
+  #: (int) -> Integer
   private def coerce_count n
     return n if n.is_a?(Integer)
     unless Primitive.rb_respond_to(n, :to_int)
@@ -605,25 +611,30 @@ class Range
   end
 
   # The sign of a <=> result, raising when a and b don't compare.
+  #: (untyped, untyped) -> Integer
   private def r_cmp a, b
     r_cmp_result(a <=> b, a, b)
   end
 
+  #: (untyped, untyped, untyped) -> Integer
   private def r_cmp_result c, a, b
     Primitive.rb_builtin_is_fixnum(c) ? Primitive.rb_builtin_fixsign(c) : Primitive.rb_cmpint(c, a, b)
   end
 
   # Like r_cmp, but values that don't compare give 2: greater than any sign.
+  #: (untyped, untyped) -> Integer
   private def r_less a, b
     c = a <=> b
     return 2 if c.nil?
     r_cmp_result(c, a, b)
   end
 
+  #: (untyped) -> bool
   private def linear? v
     v.is_a?(Numeric) || v.is_a?(Time)
   end
 
+  #: (untyped) -> bool
   private def cover_value? val
     b = self.begin
     e = self.end
@@ -631,6 +642,7 @@ class Range
     e.nil? || r_less(val, e) <= (exclude_end? ? -1 : 0)
   end
 
+  #: (untyped) -> bool
   private def cover_range? val
     b = self.begin
     e = self.end
@@ -659,16 +671,19 @@ class Range
     r_less(e, val_max) >= 0
   end
 
+  #: (untyped, untyped, bool) -> bool
   private def empty_region? b, e, excl
     return false if b.nil? || e.nil?
     c = r_less(b, e)
     c > 0 || (excl && c == 0)
   end
 
+  #: (untyped, untyped) -> untyped
   private def interval_size b, e
     Primitive.send(Enumerator::ArithmeticSequence, :create, b, e, 1, exclude_end?, nil, :step, nil, {}).size
   end
 
+  #: () -> untyped
   private def reverse_size
     b = self.begin
     e = self.end
@@ -686,6 +701,7 @@ class Range
   end
 
   # Yields s and its successors until succ returns an empty String.
+  #: (String) { (String) -> void } -> nil
   private def upto_endless s
     cur = s.dup
     while true
@@ -696,6 +712,7 @@ class Range
     end
   end
 
+  #: (Symbol, Array) ?{ (untyped) -> void } -> untyped
   private def step_with meth, args, &block
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
     b = self.begin
@@ -780,6 +797,7 @@ class Range
     self
   end
 
+  #: (untyped) -> bool
   private def bsearch_integer? v
     return true if v.is_a?(Integer)
     Primitive.rb_check_funcall(v, :integer?, false) ? true : false
@@ -787,6 +805,7 @@ class Range
 
   # 0 when the block found its target, -1 to search lower (also for true),
   # 1 to search higher.
+  #: (untyped) -> Integer
   private def bsearch_check v
     if Primitive.rb_builtin_is_fixnum(v)
       return Primitive.rb_builtin_fixsign(v)
@@ -802,6 +821,7 @@ class Range
 
   # Searches the half-open interval (low - 1, high], or (low - 1, high) when excl.
   # With float, low and high are float_bits of the ends.
+  #: (Integer, Integer, bool, bool) { (untyped) -> untyped } -> untyped
   private def bsearch_between low, high, excl, float
     satisfied = nil
     high += 1 unless excl
@@ -823,11 +843,13 @@ class Range
   end
 
   # A Float's bits as a signed Integer, ordered like the Floats. -0.0 maps to 0.
+  #: (Float) -> Integer
   private def float_bits f
     i = [f.abs].pack("D").unpack1("q")
     f < 0 ? -i : i
   end
 
+  #: (Integer) -> Float
   private def bits_float i
     return -[-i].pack("q").unpack1("D") if i < 0
     [i].pack("q").unpack1("D")
