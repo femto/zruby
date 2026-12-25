@@ -754,6 +754,7 @@ extern void rb_num2short(void);
 extern void rb_num2ushort(void);
 extern void rb_must_asciicompat(void);
 extern void rb_class_of(void);
+extern void rb_str_freeze(void);
 extern void rb_ary_includes(void);
 extern void rb_intern3(void);
 extern void rb_hash_clear(void);
@@ -958,6 +959,7 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_num2ushort,
     (void *)rb_must_asciicompat,
     (void *)rb_class_of,
+    (void *)rb_str_freeze,
     (void *)rb_ary_includes,
     (void *)rb_intern3,
     (void *)rb_hash_clear,

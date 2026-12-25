@@ -617,4 +617,11 @@ module ZRuby
   def self.__send_kw recv, mid, args, kw
     recv.__send__(mid, *args, **kw)
   end
+
+  # A C call wider than a native entry into Ruby can stage: a Ruby call site spills.
+  # @frozen
+  #: (untyped, Symbol, Array[untyped]) ?{ (*untyped) -> untyped } -> untyped
+  def self.__send_splat recv, mid, args, &blk
+    recv.__send__(mid, *args, &blk)
+  end
 end

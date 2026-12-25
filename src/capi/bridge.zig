@@ -7,6 +7,7 @@ const object = @import("../object.zig");
 const ObjectHeader = object.ObjectHeader;
 const RString = @import("../string.zig").RString;
 const RRange = @import("../range.zig").RRange;
+const lir = @import("../backends/vm/lir.zig");
 const RArray = @import("../array.zig").RArray;
 const hash_mod = @import("../hash.zig");
 const RHash = hash_mod.RHash;
@@ -587,6 +588,10 @@ pub export fn rb_fl_unset_raw(c_obj: usize, flags: usize) callconv(.c) void {
 pub export fn rb_obj_frozen_p(c_obj: usize) callconv(.c) c_int {
     const rt = getActiveRuntime();
     return if (toVal(rt, c_obj).isFrozen()) 1 else 0;
+}
+
+pub export fn rb_str_freeze(c_str: usize) callconv(.c) usize {
+    return rb_obj_freeze(c_str);
 }
 
 pub export fn rb_obj_freeze(c_obj: usize) callconv(.c) usize {
@@ -1187,32 +1192,33 @@ pub export fn rb_keyword_given_p() callconv(.c) c_int {
 // Method Dispatch & Control Flow
 // ============================================================================
 
+/// Calls `recv.id(*c_args, &blk)` for C. A native entry into Ruby stages arguments
+/// in the register window, which holds `lir.max_args` including the receiver, so a
+/// wider call goes through a Ruby call site (`ZRuby.__send_splat`), which spills.
+fn dispatchCArgs(rt: *Runtime, id: SymbolId, recv_arg: Value, c_args: []const usize, blk_arg: Value) Error!Value {
+    if (c_args.len + 1 <= lir.max_args) {
+        var args: [lir.max_args - 1]Value = undefined;
+        for (c_args, 0..) |a, i| args[i] = toVal(rt, a);
+        return rt.dispatchWithBlock(id, recv_arg, args[0..c_args.len], blk_arg);
+    }
+    const scope = rt.newScope();
+    defer scope.release();
+    const recv = scope.holdRef(recv_arg);
+    const blk = scope.holdRef(blk_arg);
+    const ary = scope.holdRef(try RArray.init(rt, c_args.len, rt.cArray));
+    for (c_args) |a| ary.get().cast(RArray).pushPresized(rt.heap, toVal(rt, a));
+    const zruby = rt.lookupConstant("ZRuby") orelse return rt.raiseWith(rt.eRuntimeError, "ZRuby module missing");
+    return rt.dispatchWithBlock(try rt.intern("__send_splat"), zruby, &.{ recv.get(), Value.fromSymbolId(id), ary.get() }, blk.get());
+}
+
+fn cArgs(argc: c_int, argv: ?[*]const usize) []const usize {
+    if (argc <= 0) return &.{};
+    return argv.?[0..@intCast(argc)];
+}
+
 pub export fn zruby_funcallv(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const recv = toVal(rt, c_recv);
-    const sym_id = cIdToSymId(rt, mid);
-
-    const uargc: usize = if (argc <= 0) 0 else @intCast(argc);
-    var args_buf: [16]Value = undefined;
-    var args_heap: ?[]Value = null;
-    defer if (args_heap) |h| rt.mem.free(h);
-
-    const args: []Value = if (uargc <= 16)
-        args_buf[0..uargc]
-    else blk: {
-        const h = rt.mem.alloc(Value, uargc) catch raiseErr(rt, error.OutOfMemory);
-        args_heap = h;
-        break :blk h;
-    };
-
-    if (argv) |a| {
-        for (0..uargc) |i| {
-            args[i] = toVal(rt, a[i]);
-        }
-    }
-
-    const res = unwrap(rt, rt.funcall(recv, sym_id, args));
-    return toC(rt, res);
+    return toC(rt, unwrap(rt, dispatchCArgs(rt, cIdToSymId(rt, mid), toVal(rt, c_recv), cArgs(argc, argv), .qnil)));
 }
 
 pub export fn zruby_funcallv_kw(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize, kw_splat: c_int) callconv(.c) usize {
@@ -1269,19 +1275,10 @@ pub export fn rb_call_super_kw(argc: c_int, argv: ?[*]const usize, _: c_int) cal
 
 pub export fn rb_class_new_instance(argc: c_int, argv: ?[*]const usize, c_klass: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const klass = toVal(rt, c_klass);
     const scope = rt.newScope();
     defer scope.release();
-    const held_cls = scope.holdRef(klass);
-    const obj = scope.holdRef(unwrap(rt, RClass.classAllocate(rt, held_cls.get())));
-
-    const uargc: usize = if (argc <= 0) 0 else @intCast(argc);
-    var args_buf: [16]Value = undefined;
-    if (argv) |a| {
-        for (0..uargc) |i| args_buf[i] = toVal(rt, a[i]);
-    }
-    const blk = rt.vm.cextBlock();
-    _ = unwrap(rt, rt.dispatchWithBlock(.initialize, obj.get(), args_buf[0..uargc], blk));
+    const obj = scope.holdRef(unwrap(rt, RClass.classAllocate(rt, toVal(rt, c_klass))));
+    _ = unwrap(rt, dispatchCArgs(rt, .initialize, obj.get(), cArgs(argc, argv), rt.vm.cextBlock()));
     return toC(rt, obj.get());
 }
 
@@ -3742,20 +3739,7 @@ pub export fn rb_obj_clone(c_obj: usize) callconv(.c) usize {
 
 pub export fn rb_obj_call_init(c_obj: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) void {
     const rt = getActiveRuntime();
-    const scope = rt.newScope();
-    defer scope.release();
-    const obj = scope.holdRef(toVal(rt, c_obj));
-    const n: usize = if (argc <= 0) 0 else @intCast(argc);
-    var stack_buf: [16]Value = undefined;
-    const args: []Value = if (n <= stack_buf.len)
-        stack_buf[0..n]
-    else
-        rt.mem.alloc(Value, n) catch |err| raiseErr(rt, err);
-    defer if (n > stack_buf.len) rt.mem.free(args);
-    if (argv) |av| {
-        for (0..n) |i| args[i] = toVal(rt, av[i]);
-    }
-    _ = unwrap(rt, rt.dispatch(.initialize, obj.get(), args));
+    _ = unwrap(rt, dispatchCArgs(rt, .initialize, toVal(rt, c_obj), cArgs(argc, argv), .qnil));
 }
 
 /// `CLASS_OF` / `RBASIC_CLASS`: what CRuby's `klass` field holds. That is the

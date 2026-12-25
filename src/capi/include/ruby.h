@@ -564,6 +564,7 @@ VALUE rb_str_append(VALUE str, VALUE str2);
 VALUE rb_str_concat(VALUE str, VALUE str2);
 VALUE rb_str_plus(VALUE str1, VALUE str2);
 VALUE rb_str_dup(VALUE str);
+VALUE rb_str_freeze(VALUE str);
 VALUE rb_str_new_frozen(VALUE str);
 #define rb_str_new4 rb_str_new_frozen
 #define rb_str_dup_frozen rb_str_new_frozen
