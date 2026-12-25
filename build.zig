@@ -123,6 +123,16 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["host_os"] = {[os]s}
         \\  CONFIG["target_cpu"] = {[cpu]s}
         \\  CONFIG["target_os"] = {[os]s}
+        \\  # configure's canonical triples; ZRuby is never cross-built at run time, so
+        \\  # build and target are the host.
+        \\  CONFIG["host_vendor"] = {[vendor]s}
+        \\  CONFIG["host"] = CONFIG["host_cpu"] + "-" + CONFIG["host_vendor"] + "-" + {[triple_os]s}
+        \\  CONFIG["host_alias"] = ""
+        \\  %w[build target].each do |kind|
+        \\    %w[cpu vendor os].each {{ |part| CONFIG["#{{kind}}_#{{part}}"] ||= CONFIG["host_#{{part}}"] }}
+        \\    CONFIG[kind] = CONFIG["host"]
+        \\    CONFIG["#{{kind}}_alias"] = ""
+        \\  end
         \\  CONFIG["prefix"] = TOPDIR
         \\  CONFIG["exec_prefix"] = CONFIG["prefix"]
         \\  CONFIG["bindir"] = CONFIG["exec_prefix"] + "/bin"
@@ -249,7 +259,17 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         .try_link = rubyString(b, try_link),
         .arch = rubyString(b, arch),
         .cpu = rubyString(b, platform.cpu),
+        .vendor = rubyString(b, switch (target.result.os.tag) {
+            .macos => "apple",
+            .linux => "pc",
+            else => "unknown",
+        }),
         .os = rubyString(b, platform.os),
+        // host_os is RUBY_PLATFORM's spelling; the triple keeps Linux's libc.
+        .triple_os = rubyString(b, if (target.result.os.tag == .linux)
+            (if (target.result.abi.isMusl()) "linux-musl" else "linux-gnu")
+        else
+            platform.os),
         .unicode = rubyString(b, unicode_version),
         .unicode_emoji = rubyString(b, unicode_emoji),
         .zig = rubyString(b, zig),
