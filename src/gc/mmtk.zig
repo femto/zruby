@@ -22,6 +22,8 @@ pub const Gc = struct {
     /// request has nowhere to wait and nothing ever arms this. Present so a caller
     /// that reads the flag compiles on either backend, and reads it as "no".
     gc_requested: bool = false,
+    /// MMTk has no stress mode to switch, so this only remembers the flag.
+    gc_stress: bool = false,
     /// This VM's entry in `gc_roots`' root sources, while it is registered.
     root_slot: ?usize = null,
 

@@ -403,7 +403,7 @@ pub const Gc = struct {
         };
         self.live_cells += 1;
         // Arm the *next* allocation rather than collecting now — see above.
-        if (self.gc_stress) self.gc_requested = true;
+        if (@atomicLoad(bool, &self.gc_stress, .monotonic) and !heap.stress_paused) self.gc_requested = true;
         return words;
     }
 

@@ -362,12 +362,13 @@ class TestGetoptLong < ZRuby::TestCase
 
   def test_large_non_option_argv_terminate_and_match_data_preservation
     with_env "POSIXLY_CORRECT", nil do
-      non_opts = Array.new(50_000, "x")
+      count = GC.stress ? 100 : 50_000
+      non_opts = Array.new(count, "x")
       with_argv non_opts + ["--flag", "tail"] do
         opts = GetoptLong.new(["--flag", GetoptLong::NO_ARGUMENT])
         assert_equal ["--flag", ""], opts.get
         assert_nil opts.get
-        assert_equal 50_001, ARGV.length
+        assert_equal count + 1, ARGV.length
         assert_equal "x", ARGV.first
         assert_equal "tail", ARGV.last
       end

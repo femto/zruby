@@ -406,7 +406,7 @@ fn isPrismGenerated(name: []const u8) bool {
 }
 
 /// One cached run step per test/ruby/**/test_*.rb, all hung off `step`.
-fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name: ?[]const u8) void {
+fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name: ?[]const u8, gc_stress: bool) void {
     const io = b.graph.io;
     const root = "test/ruby";
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
@@ -440,6 +440,15 @@ fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name:
         if (!std.mem.startsWith(u8, entry.basename, "test_") or !std.mem.endsWith(u8, entry.basename, ".rb")) continue;
         if (filter) |f| if (std.mem.indexOf(u8, path, f) == null) continue;
 
+        // These run RubyGems and Bundler in child processes, which takes most of an
+        // hour when every allocation collects. One CLI test stays as a smoke test,
+        // and an explicit filter or name runs whatever it asks for.
+        var only = name;
+        if (gc_stress and name == null and filter == null) {
+            if (std.mem.endsWith(u8, path, "library/bundler/test_embedded_bundler.rb")) continue;
+            if (std.mem.endsWith(u8, path, "library/zruby/test_cli.rb")) only = "test_exec_runs_gem_and_bundle";
+        }
+
         // The installed zruby, not the cache copy: it finds its library relative to
         // its own path. As a file argument, the binary is hashed into the cache key.
         // Edits to the installed library don't invalidate a cached pass.
@@ -448,7 +457,7 @@ fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name:
         run.step.dependOn(b.getInstallStep());
         run.addArg("run");
         run.addFileArg(b.path(path));
-        if (name) |n| run.addArgs(&.{ "-n", n });
+        if (only) |n| run.addArgs(&.{ "-n", n });
         if (check) |c| c.addFileArg(run.addPrefixedOutputFileArg("--count=", "count"));
         run.addFileInput(b.path(root ++ "/helper.rb"));
         // Checking the exit code makes the step cacheable rather than always rerun.
@@ -1209,7 +1218,7 @@ pub fn build(b: *std.Build) void {
     const rtest_filter = b.option([]const u8, "rtest-filter", "Only run test/ruby files whose path contains this substring");
     const rtest_name = b.option([]const u8, "rtest-name", "Only run tests with this name, or matching /pattern/");
     const rtest_step = b.step("rtest", "Run zruby's Ruby-level tests in test/ruby");
-    addRubyTests(b, rtest_step, rtest_filter, rtest_name);
+    addRubyTests(b, rtest_step, rtest_filter, rtest_name, gc_stress and gc_backend == .zig);
 
     // Creates a step for unit testing. This only builds the test executable
     // but does not run it.
