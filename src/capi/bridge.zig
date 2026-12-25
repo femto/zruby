@@ -904,7 +904,7 @@ pub export fn rb_define_const(c_klass: usize, name: [*:0]const u8, c_val: usize)
     const held_v = scope.holdRef(val);
     const sym_id = rt.intern(std.mem.span(name)) catch |err| raiseErr(rt, err);
     unwrapVoid(rt, rt.constSet(held_k.get(), sym_id, held_v.get()));
-    unwrapVoid(rt, rt.constAdded(held_k.get(), sym_id));
+    unwrapVoid(rt, rt.constAdded(held_k.get(), sym_id, .call));
 }
 
 pub export fn rb_define_global_const(name: [*:0]const u8, c_val: usize) callconv(.c) void {
@@ -942,7 +942,7 @@ pub export fn rb_const_set(c_klass: usize, id: usize, c_val: usize) callconv(.c)
     defer scope.release();
     const held_k = scope.holdRef(klass);
     unwrapVoid(rt, rt.constSet(held_k.get(), sym_id, val));
-    unwrapVoid(rt, rt.constAdded(held_k.get(), sym_id));
+    unwrapVoid(rt, rt.constAdded(held_k.get(), sym_id, .call));
 }
 
 pub export fn rb_const_defined(c_klass: usize, id: usize) callconv(.c) c_int {

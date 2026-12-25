@@ -16,6 +16,7 @@ class Module
   #   def const_get: (interned, ?boolish) -> untyped
   #   def const_set: (interned, untyped) -> untyped
   #   def const_missing: (interned) -> untyped
+  #   def const_source_location: (interned, ?boolish) -> Array?
   #   def constants: (?boolish) -> Array
   #   def remove_const: (interned) -> untyped
   #   def private_constant: (*interned) -> self
