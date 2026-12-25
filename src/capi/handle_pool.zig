@@ -2,6 +2,7 @@ const std = @import("std");
 const Value = @import("../value.zig").Value;
 const Runtime = @import("../runtime.zig").Runtime;
 const RString = @import("../string.zig").RString;
+const Gc = @import("../gc.zig").Gc;
 
 /// A stable 24-byte handle slot referenced by an index-based `VALUE` in C.
 ///
@@ -709,26 +710,35 @@ pub const HandlePool = struct {
             }
         }
     }
-    pub fn forEachRoot(self: *HandlePool, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+    /// A marked handle (on a C stack, marked by a `dmark`, or global) is a root. An
+    /// unmarked one is a weak reference, recorded with `gc`: C can keep a VALUE in
+    /// memory no collector sees, alive through some other path (nokogiri keeps a
+    /// node's in `node->_private` while a Ruby Array holds the node), so the handle
+    /// lasts exactly as long as its object, which `afterCollect` then finds out.
+    /// Without `weak`, the walk isn't a collection (it only forwards moved objects),
+    /// so every handle is visited.
+    pub fn forEachRoot(self: *HandlePool, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void, weak: ?*Gc) void {
         if (self.active_count == 0) return;
         self.propagateValueBufMarks();
         for (self.slabs.items) |slab| {
             for (slab) |*slot| {
-                if ((slot.slot_flags & FLAG_IN_USE) != 0 and (slot.slot_flags & FLAG_MARKED) != 0) {
-                    if (slot.value.isHeapObject()) {
-                        visit(ctx, &slot.value);
+                if ((slot.slot_flags & FLAG_IN_USE) == 0 or !slot.value.isHeapObject()) continue;
+                if ((slot.slot_flags & FLAG_MARKED) == 0) {
+                    if (weak) |gc| {
+                        gc.recordWeakRoot(&slot.value);
+                        continue;
                     }
                 }
+                visit(ctx, &slot.value);
             }
         }
     }
 
     /// Post-collection maintenance, run once all tracing and relocation have
-    /// finished while the world is still stopped. On major/full-heap GCs,
-    /// `sweep_unmarked` reclaims unmarked handles; on every GC, `by_value` is
-    /// rebuilt in one allocation-free pass from the final post-relocation
-    /// `slot.value` addresses.
-    pub fn afterCollect(self: *HandlePool, sweep_unmarked: bool) void {
+    /// finished while the world is still stopped. Frees the weak handles whose
+    /// objects died, and rebuilds `by_value` in one allocation-free pass from the
+    /// final post-relocation `slot.value` addresses.
+    pub fn afterCollect(self: *HandlePool) void {
         if (self.active_count == 0) return;
         self.by_value.clearRetainingCapacity();
         for (self.slabs.items, 0..) |slab, slab_i| {
@@ -736,9 +746,11 @@ pub const HandlePool = struct {
             for (slab, 0..) |*slot, slot_i| {
                 if (slot.slot_flags & FLAG_IN_USE == 0) continue;
                 const idx = base_idx + @as(u32, @intCast(slot_i));
-                if (sweep_unmarked and (slot.slot_flags & FLAG_MARKED) == 0) {
+                // Only heap objects get handles, so one that no longer holds one was
+                // a weak handle whose object the collector found dead.
+                if (!slot.value.isHeapObject()) {
                     self.releaseSlotWithoutMap(slot, idx);
-                } else if (slot.value.isHeapObject()) {
+                } else {
                     // Every surviving active slot was already present in `by_value`
                     // before `clearRetainingCapacity`, so capacity is guaranteed.
                     self.by_value.putAssumeCapacity(slot.value.raw(), idx);
@@ -748,7 +760,7 @@ pub const HandlePool = struct {
     }
 
     pub fn sweep(self: *HandlePool) void {
-        self.afterCollect(true);
+        self.afterCollect();
     }
 };
 
@@ -818,8 +830,13 @@ test "handle pool keeps registered addresses alive even when assigned after regi
     pool.sweep();
     try testing.expect(pool.isHandleSlot(global_var));
 
+    // Unregistered, it is a weak handle: freed once a collection finds its object
+    // dead, which is the collector clearing the slot.
     pool.unregisterAddress(&global_var);
     pool.clearMarks();
+    pool.sweep();
+    try testing.expect(pool.isHandleSlot(global_var));
+    pool.getSlot(global_var).?.value = Value.qnil;
     pool.sweep();
     try testing.expect(!pool.isHandleSlot(global_var));
 }
@@ -902,6 +919,30 @@ test "handle pool sweeps unreachable handles and preserves deduplication across 
     try testing.expectEqual(rooted_handle, try pool.toCValue(rt, moved_val));
 }
 
+test "an unmarked handle lives as long as its object and follows it when it moves" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+    const rt = proc.runtime();
+    const pool = &rt.shared.c_handles;
+
+    // Only the scope keeps the string alive; nothing roots or marks its handle, as
+    // when C keeps the VALUE somewhere ZRuby never scans.
+    const scope = rt.newScope();
+    const str = scope.holdRef(try rt.newString("held elsewhere"));
+    const handle = try pool.toCValue(rt, str.get());
+
+    _ = try proc.evalString(mem, "GC.start");
+    try testing.expect(pool.isHandleSlot(handle));
+    try testing.expectEqual(str.get(), pool.toValue(handle));
+    try testing.expectEqual(handle, try pool.toCValue(rt, str.get()));
+
+    // Once nothing else holds the object, a collection frees the handle too.
+    scope.release();
+    _ = try proc.evalString(mem, "GC.start");
+    try testing.expect(!pool.isHandleSlot(handle));
+}
+
 test "handle pool rebuilds by_value after deferred relocation and preserves handles on minor GC" {
     const mem = testing.allocator;
     const proc = try Process.init(mem);
@@ -927,14 +968,14 @@ test "handle pool rebuilds by_value after deferred relocation and preserves hand
         }
     };
     var rec = Recorder{ .slot = &recorded_slot };
-    pool.forEachRoot(&rec, Recorder.visit);
+    pool.forEachRoot(&rec, Recorder.visit, rt.heap.gc);
     try testing.expect(recorded_slot != null);
     recorded_slot.?.* = s2.get();
 
-    // Minor GC (`sweep_unmarked = false`): even if unmarked, handle stays alive
-    // (protects handles held only by untraced mature RData), and `by_value` re-keys.
+    // Unmarked, the handle is weak: it lives while its object does, and `by_value`
+    // re-keys to the object's new address.
     pool.clearMarks();
-    pool.afterCollect(false);
+    pool.afterCollect();
     try testing.expect(pool.isHandleSlot(h1));
     try testing.expectEqual(h1, try pool.toCValue(rt, s2.get()));
     try testing.expect(pool.by_value.get(s1.get().raw()) == null);

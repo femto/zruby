@@ -47,18 +47,22 @@ When the VM calls into C (via `Init_<ext>` or a C method dispatch):
    - All marked handles have their underlying `slot.value` traced and updated by the collector, and `by_value` is updated with the new moved address.
 
 ### 3. Handle Lifecycle Beyond the C Stack
-Handles can escape the C stack in three ways:
+Handles can escape the C stack in four ways:
 
 1. **Returned to Ruby or passed to Ruby collections**:
    - Functions like `callCExt`, `rb_ary_push`, or `rb_hash_aset` unwrap the handle to native `Value` via `toValue(c_val)`.
    - Ruby arrays, hashes, and registers store the native `Value`, not the handle.
-   - Once the C call returns, the handle is no longer on the C stack. The slot is not marked during the next GC and is reclaimed by `sweep()`.
+   - Once the C call returns, the handle is no longer on the C stack. After the next major GC clears its mark, the handle is **weak**: it is not a root, but it stays valid for as long as its object is alive through any other path, and is freed once a collection finds the object dead (see below).
 2. **C globals / static variables**:
    - `rb_gc_register_mark_object(val)` sets `FLAG_GLOBAL`, preventing `clearMarks()` from clearing the slot's mark bit.
    - `rb_gc_register_address(&val)` registers the address as a global root.
 3. **C structs (`Data_Wrap_Struct` / `TypedData`)**:
    - During GC tracing, the wrapper `T_DATA` object calls the extension's `dmark` callback, which calls `rb_gc_mark(val)`.
-   - `rb_gc_mark` marks the handle slot. Once the parent `T_DATA` object is collected, the callback is no longer called, and the slot is swept.
+   - `rb_gc_mark` marks the handle slot. Once the parent `T_DATA` object is collected, the callback is no longer called, and the slot becomes weak.
+4. **Memory no collector sees**: a library can keep a `VALUE` somewhere ZRuby never scans, while the object stays alive through Ruby. Nokogiri stores each node's Ruby object in libxml2's `node->_private` and keeps the object alive through a Ruby Array on the document. The handle must not be freed while that object lives, since C may read it back later.
+
+### 4. Weak Handles
+In `forEachRoot`, a marked handle is visited as a root; an unmarked one is handed to the collector with `gc.recordWeakRoot(&slot.value)`, the same path as the weak references inside `ObjectSpace::WeakMap`. After tracing, the collector repoints the slot if its object moved, or sets it to `nil` if the object died. `afterCollect` then frees every in-use slot that no longer holds a heap object, since only heap objects get handles. So a handle lives exactly as long as its object, which keeps `VALUE`s cached in C memory valid without making every handle a root (that would leak every object ever passed to C).
 
 ---
 
@@ -73,6 +77,7 @@ Handles can escape the C stack in three ways:
    - Only the delta between `readSp()` and `c_call_frame.entry_sp` is scanned.
    - Validating a stack word is a bitmask check and O(1) slab array lookup (`getSlot`), independent of the number of slabs.
 2. **Handle Sweep Cost**:
+   - Each unmarked handle adds one entry to the collector's weak-slot list.
    - Sweeping runs over 24-byte `HandleSlot`s (2048 slots per 48KB slab).
    - Bounded by the number of active handles allocated to C, completely independent of the size of the Ruby object heap.
 

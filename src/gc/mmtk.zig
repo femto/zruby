@@ -207,6 +207,12 @@ pub const Gc = struct {
 
     pub fn unregisterHeap(_: *Gc, _: *Heap) void {}
 
+    /// A root slot to treat as weak this collection: `process_weak_refs` clears it if
+    /// its object dies and repoints it if it moves. Only from inside the root walk.
+    pub fn recordWeakRoot(_: *Gc, slot: *Value) void {
+        mmtk_zruby_record_weak_slot(@intFromPtr(slot));
+    }
+
     /// Join MMTk's finalizer table. Unlike the Zig collector, MMTk exposes no sweep
     /// the VM can hook, so an object that owns native state has to say so up front.
     /// See `mmtk_ffi.registerFinalizer` for what that costs.
@@ -274,3 +280,5 @@ const mmtk_roots = struct {
         };
     }
 };
+
+extern fn mmtk_zruby_record_weak_slot(slot_addr: usize) void;

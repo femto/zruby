@@ -310,6 +310,13 @@ pub const Gc = struct {
     pub fn registerHeap(_: *Gc, _: *Heap) void {}
     pub fn unregisterHeap(_: *Gc, _: *Heap) void {}
 
+    /// A root slot to treat as weak this collection: cleared if its object dies,
+    /// repointed if it moves. Only from inside the root walk.
+    pub fn recordWeakRoot(self: *Gc, slot: *Value) void {
+        std.debug.assert(self.in_collection);
+        self.weak_slots.append(self.backing, slot) catch @panic("GC OOM");
+    }
+
     /// A copying collector never visits a dead cell, so the ones that own native
     /// state are listed here and checked after each trace.
     pub fn registerFinalizer(self: *Gc, obj: Value) void {

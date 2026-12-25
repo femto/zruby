@@ -158,11 +158,11 @@ pub const Shared = struct {
         self.forEachValueField(ctx, visit);
         self.symbols.forEachRoot(ctx, visit);
         self.sym_fast.forEachRoot(ctx, visit);
-        self.c_handles.forEachRoot(ctx, visit);
+        self.c_handles.forEachRoot(ctx, visit, if (is_compact_forward) null else self.gc);
     }
 
-    pub fn afterCollect(self: *Shared, major: bool) void {
-        self.c_handles.afterCollect(major);
+    pub fn afterCollect(self: *Shared, _: bool) void {
+        self.c_handles.afterCollect();
     }
 
     /// With `parent`, `rt` copies it first, here where no collection can be moving it.
