@@ -6,6 +6,7 @@ const Value = @import("../value.zig").Value;
 const object = @import("../object.zig");
 const ObjectHeader = object.ObjectHeader;
 const RString = @import("../string.zig").RString;
+const RRange = @import("../range.zig").RRange;
 const RArray = @import("../array.zig").RArray;
 const hash_mod = @import("../hash.zig");
 const RHash = hash_mod.RHash;
@@ -92,6 +93,16 @@ extern fn zruby_call_c_func(
     out_val: *usize,
 ) c_int;
 
+extern fn zruby_call_block_func(
+    func_ptr: *const anyopaque,
+    yielded: usize,
+    data2: usize,
+    argc: c_int,
+    argv: ?[*]const usize,
+    blockarg: usize,
+    out_val: *usize,
+) c_int;
+
 extern fn zruby_raise_jump() noreturn;
 
 fn raiseErr(rt: *Runtime, err: Error) noreturn {
@@ -111,6 +122,14 @@ inline fn unwrap(rt: *Runtime, res: Error!Value) Value {
 
 inline fn unwrapVoid(rt: *Runtime, res: Error!void) void {
     res catch |err| raiseErr(rt, err);
+}
+
+inline fn unwrapOpt(rt: *Runtime, res: anytype) @typeInfo(@TypeOf(res)).error_union.payload {
+    return res catch |err| raiseErr(rt, err);
+}
+
+inline fn unwrapSym(rt: *Runtime, res: anytype) SymbolId {
+    return res catch |err| raiseErr(rt, err);
 }
 
 inline fn toVal(rt: *Runtime, c_val: usize) Value {
@@ -165,6 +184,7 @@ pub export var rb_cRange: usize = 0;
 pub export var rb_cStruct: usize = 0;
 pub export var rb_cIO: usize = 0;
 pub export var rb_cTime: usize = 0;
+pub export var rb_cRational: usize = 0;
 pub export var rb_cEncoding: usize = 0;
 
 pub export var rb_mKernel: usize = 0;
@@ -183,6 +203,7 @@ pub export var rb_eArgError: usize = 0;
 pub export var rb_eIndexError: usize = 0;
 pub export var rb_eKeyError: usize = 0;
 pub export var rb_eRangeError: usize = 0;
+pub export var rb_eFloatDomainError: usize = 0;
 pub export var rb_eNameError: usize = 0;
 pub export var rb_eNoMethodError: usize = 0;
 pub export var rb_eNotImpError: usize = 0;
@@ -258,6 +279,8 @@ pub fn initGlobals(rt: *Runtime) !void {
     rb_eIndexError = try makeGlobal(rt, rt.eIndexError);
     rb_eKeyError = try makeGlobal(rt, topConst(rt, "KeyError", rt.eIndexError));
     rb_eRangeError = try makeGlobal(rt, rt.eRangeError);
+    rb_eFloatDomainError = try makeGlobal(rt, rt.eFloatDomainError);
+    rb_cRational = try makeGlobal(rt, rt.cRational);
     rb_eNameError = try makeGlobal(rt, rt.eNameError);
     rb_eNoMethodError = try makeGlobal(rt, rt.eNoMethodError);
     rb_eNotImpError = try makeGlobal(rt, rt.eNotImplementedError);
@@ -1258,6 +1281,73 @@ pub export fn rb_obj_alloc(c_klass: usize) callconv(.c) usize {
     return toC(rt, obj);
 }
 
+pub export fn rb_need_block() callconv(.c) void {
+    const rt = getActiveRuntime();
+    if (rb_block_given_p() == 0) raiseErr(rt, rt.raiseWith(rt.eLocalJumpError, "no block given"));
+}
+
+pub export fn rb_memerror() callconv(.c) noreturn {
+    const rt = getActiveRuntime();
+    raiseErr(rt, rt.raiseWith(toVal(rt, rb_eNoMemError), "failed to allocate memory"));
+}
+
+pub export fn rb_str_split(c_str: usize, sep: [*:0]const u8) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const str = scope.holdRef(toVal(rt, c_str));
+    const sep_v = scope.holdRef(unwrap(rt, rt.newString(std.mem.span(sep))));
+    return toC(rt, unwrap(rt, rt.callRuby(str.get(), "split", &.{sep_v.get()})));
+}
+
+/// `rb_range_values`: a Range's ends, or 0 for anything else.
+pub export fn rb_range_values(c_range: usize, begp: *usize, endp: *usize, exclp: *c_int) callconv(.c) c_int {
+    const rt = getActiveRuntime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const range = scope.holdRef(toVal(rt, c_range));
+    if (!range.get().isHeapObject() or range.get().header().bits.layout != .range) return 0;
+    begp.* = toC(rt, range.get().cast(RRange).begin);
+    endp.* = toC(rt, range.get().cast(RRange).end);
+    exclp.* = @intFromBool(range.get().cast(RRange).exclude_end);
+    return 1;
+}
+
+/// `rb_range_beg_len`, after CRuby's: the start and length `range` picks out of
+/// `len` items. Qfalse for a non-Range; for one out of bounds, Qnil when `err` is
+/// 0 and a RangeError otherwise. `err` 0 or 2 also clamps the end to `len`.
+pub export fn rb_range_beg_len(c_range: usize, begp: *c_long, lenp: *c_long, len: c_long, err: c_int) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    var b: usize = 0;
+    var e: usize = 0;
+    var excl: c_int = 0;
+    if (rb_range_values(c_range, &b, &e, &excl) == 0) return Value.qfalse.raw();
+    const b_nil = toVal(rt, b).isNil();
+    const e_nil = toVal(rt, e).isNil();
+    var beg: c_long = if (b_nil) 0 else rb_num2long(b);
+    var end: c_long = if (e_nil) -1 else rb_num2long(e);
+    if (e_nil) excl = 0;
+    const orig_beg = beg;
+    const orig_end = end;
+    out_of_range: {
+        if (beg < 0) {
+            beg += len;
+            if (beg < 0) break :out_of_range;
+        }
+        if (end < 0) end += len;
+        if (excl == 0) end += 1;
+        if (err == 0 or err == 2) {
+            if (beg > len) break :out_of_range;
+            if (end > len) end = len;
+        }
+        begp.* = beg;
+        lenp.* = @max(end - beg, 0);
+        return Value.qtrue.raw();
+    }
+    if (err != 0) raiseErr(rt, rt.raisef(rt.eRangeError, "{d}..{s}{d} out of range", .{ orig_beg, if (excl != 0) "." else "", orig_end }));
+    return Value.qnil.raw();
+}
+
 pub export fn rb_block_given_p() callconv(.c) c_int {
     const rt = getActiveRuntime();
     const blk = rt.vm.cextBlock();
@@ -1828,6 +1918,13 @@ pub export fn rb_type(c_val: usize) callconv(.c) c_int {
             .struct_ => @intCast(hp.RUBY_T_STRUCT),
             .io => @intCast(hp.RUBY_T_FILE),
             .data => @intCast(hp.RUBY_T_DATA),
+            // Plain objects here, but extensions test for them by type.
+            .object => if (rt.realClassOf(val) == rt.cRational)
+                @intCast(hp.RUBY_T_RATIONAL)
+            else if (rt.realClassOf(val) == rt.cComplex)
+                @intCast(hp.RUBY_T_COMPLEX)
+            else
+                @intCast(hp.RUBY_T_OBJECT),
             else => @intCast(hp.RUBY_T_OBJECT),
         };
     }
@@ -2536,6 +2633,121 @@ pub export fn rb_exc_new(c_etype: usize, ptr: [*]const u8, len: c_long) callconv
 pub export fn rb_exc_new_cstr(c_etype: usize, s: [*:0]const u8) callconv(.c) usize {
     const slice = std.mem.span(s);
     return rb_exc_new(c_etype, slice.ptr, @intCast(slice.len));
+}
+
+/// `rb_num_coerce_bin`: `y.coerce(x)`, then the operator on what that gives.
+pub export fn rb_num_coerce_bin(c_x: usize, c_y: usize, func: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const x = toVal(rt, c_x);
+    const y = toVal(rt, c_y);
+    const pair = unwrapOpt(rt, RNumeric.coerce(rt, x, y)) orelse
+        raiseErr(rt, rt.raisef(rt.eTypeError, "{s} can't be coerced into {s}", .{ rt.nameOfClassOf(y), rt.nameOfClassOf(x) }));
+    return toC(rt, unwrap(rt, rt.funcall(pair[0], cIdToSymId(rt, func), &.{pair[1]})));
+}
+
+/// `rb_num_coerce_cmp`: nil when `y` can't coerce, where `bin` would raise.
+pub export fn rb_num_coerce_cmp(c_x: usize, c_y: usize, func: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const pair = unwrapOpt(rt, RNumeric.coerce(rt, toVal(rt, c_x), toVal(rt, c_y))) orelse return Value.qnil.raw();
+    return toC(rt, unwrap(rt, rt.funcall(pair[0], cIdToSymId(rt, func), &.{pair[1]})));
+}
+
+/// `rb_num_coerce_relop`: a comparison that must come out non-nil.
+pub export fn rb_num_coerce_relop(c_x: usize, c_y: usize, func: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const x = toVal(rt, c_x);
+    const y = toVal(rt, c_y);
+    if (unwrapOpt(rt, RNumeric.coerce(rt, x, y))) |pair| {
+        const res = unwrap(rt, rt.funcall(pair[0], cIdToSymId(rt, func), &.{pair[1]}));
+        if (!res.isNil()) return toC(rt, res);
+    }
+    raiseErr(rt, rt.raisef(rt.eArgumentError, "comparison of {s} with {s} failed", .{ rt.nameOfClassOf(toVal(rt, c_x)), rt.nameOfClassOf(toVal(rt, c_y)) }));
+}
+
+/// `rb_to_int`: an Integer as it is, anything else through `to_int`.
+pub export fn rb_to_int(c_val: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, RNumeric.toInteger(rt, toVal(rt, c_val))));
+}
+
+pub export fn rb_Rational(c_num: usize, c_den: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.funcall(rt.mKernel, unwrapSym(rt, rt.intern("Rational")), &.{ toVal(rt, c_num), toVal(rt, c_den) })));
+}
+
+pub export fn rb_rational_new(c_num: usize, c_den: usize) callconv(.c) usize {
+    return rb_Rational(c_num, c_den);
+}
+
+pub export fn rb_rational_num(c_rat: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_rat), "numerator", &.{})));
+}
+
+pub export fn rb_rational_den(c_rat: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_rat), "denominator", &.{})));
+}
+
+/// `rb_class_name`: the class's path, or `#<Class:0x...>` for an anonymous one.
+pub export fn rb_class_name(c_klass: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_klass), "to_s", &.{})));
+}
+
+pub export fn rb_class_path(c_klass: usize) callconv(.c) usize {
+    return rb_class_name(c_klass);
+}
+
+pub export fn rb_big_cmp(c_x: usize, c_y: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.funcall(toVal(rt, c_x), unwrapSym(rt, rt.intern("<=>")), &.{toVal(rt, c_y)})));
+}
+
+pub export fn rb_big2str(c_val: usize, base: c_int) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_val), "to_s", &.{Value.fromInt(base)})));
+}
+
+/// `RBIGNUM_SIGN`: 1 for a positive bignum, 0 for a negative one.
+pub export fn rb_big_sign(c_val: usize) callconv(.c) c_int {
+    const rt = getActiveRuntime();
+    const v = toVal(rt, c_val);
+    if (!v.isBignum()) raiseErr(rt, rt.raisef(rt.eTypeError, "wrong argument type {s} (expected Bignum)", .{rt.nameOfClassOf(v)}));
+    return @intFromBool(!v.cast(RBignum).isNegative());
+}
+
+pub export fn rb_float_value(c_val: usize) callconv(.c) f64 {
+    const rt = getActiveRuntime();
+    return toVal(rt, c_val).floatValue();
+}
+
+pub export fn rb_num2short(c_val: usize) callconv(.c) c_short {
+    const rt = getActiveRuntime();
+    const n = rb_num2long(c_val);
+    if (n < std.math.minInt(c_short) or n > std.math.maxInt(c_short))
+        raiseErr(rt, rt.raisef(rt.eRangeError, "integer {d} too {s} to convert to 'short'", .{ n, if (n < 0) "small" else "big" }));
+    return @intCast(n);
+}
+
+/// Like CRuby, a negative short wraps rather than raising.
+pub export fn rb_num2ushort(c_val: usize) callconv(.c) c_ushort {
+    const rt = getActiveRuntime();
+    const n = rb_num2long(c_val);
+    if (n < std.math.minInt(c_short) or n > std.math.maxInt(c_ushort))
+        raiseErr(rt, rt.raisef(rt.eRangeError, "integer {d} too {s} to convert to 'unsigned short'", .{ n, if (n < 0) "small" else "big" }));
+    return @truncate(@as(u64, @bitCast(n)));
+}
+
+/// `rb_must_asciicompat`: an Encoding::CompatibilityError for an ASCII-incompatible
+/// string.
+pub export fn rb_must_asciicompat(c_str: usize) callconv(.c) void {
+    const rt = getActiveRuntime();
+    const str = toVal(rt, c_str);
+    const enc = unwrap(rt, rt.callRuby(str, "encoding", &.{}));
+    if (unwrap(rt, rt.callRuby(enc, "ascii_compatible?", &.{})).isTruthy()) return;
+    const name = unwrap(rt, rt.callRuby(enc, "to_s", &.{}));
+    raiseErr(rt, rt.raisef(rt.eCompatibilityError, "ASCII incompatible encoding: {s}", .{name.cast(RString).slice()}));
 }
 
 pub export fn rb_exc_new_str(c_etype: usize, c_str: usize) callconv(.c) usize {
@@ -3519,6 +3731,17 @@ pub export fn rb_obj_call_init(c_obj: usize, argc: c_int, argv: ?[*]const usize)
     _ = unwrap(rt, rt.dispatch(.initialize, obj.get(), args));
 }
 
+/// `CLASS_OF` / `RBASIC_CLASS`: what CRuby's `klass` field holds. That is the
+/// singleton class when there is one, and every class or module has one, which
+/// is where `rb_define_singleton_method` and `rb_undef_method(CLASS_OF(k), ...)`
+/// expect to land.
+pub export fn rb_class_of(c_obj: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const obj = toVal(rt, c_obj);
+    if (obj.isClass() or obj.isModule()) return toC(rt, unwrap(rt, rt.singletonClassOf(obj)));
+    return toC(rt, rt.classOf(obj));
+}
+
 pub export fn rb_singleton_class(c_obj: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     return toC(rt, unwrap(rt, rt.singletonClassOf(toVal(rt, c_obj))));
@@ -3658,11 +3881,17 @@ const CBlockTarget = struct {
         const n = @min(args.len, c_args.len);
         for (0..n) |i| c_args[i] = toC(rt, args[i]);
         const yielded = if (n > 0) c_args[0] else Value.qnil.raw();
-        const res = proc(yielded, data2, @intCast(n), if (n > 0) &c_args else null, Value.qnil.raw());
+        var res: usize = Value.qnil.raw();
+        if (zruby_call_block_func(@ptrCast(proc), yielded, data2, @intCast(n), if (n > 0) &c_args else null, Value.qnil.raw(), &res) != 0)
+            return error.RubyException;
         return toVal(rt, res);
     }
 };
 
+/// The tag every `rb_block_call` catches, so `rb_iter_break` throws to the innermost.
+const iter_break_tag = "__zruby_iter_break__";
+
+/// `rb_block_call`, inside a `catch` that `rb_iter_break` can throw to.
 pub export fn rb_block_call(
     c_obj: usize,
     mid: usize,
@@ -3671,6 +3900,86 @@ pub export fn rb_block_call(
     proc: ?BlockCallFunc,
     data2: usize,
 ) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const call = scope.holdRef(unwrap(rt, RArray.init(rt, 5, rt.cArray)));
+    const args = scope.holdRef(unwrap(rt, RArray.init(rt, if (argc > 0) @intCast(argc) else 0, rt.cArray)));
+    for (0..if (argc > 0) @as(usize, @intCast(argc)) else 0) |i| args.get().cast(RArray).pushPresized(rt.heap, toVal(rt, argv.?[i]));
+    for ([_]Value{
+        toVal(rt, c_obj),
+        Value.fromInt(@intCast(mid)),
+        args.get(),
+        if (proc) |p| Value.fromInt(@intCast(@intFromPtr(p))) else Value.qnil,
+        toVal(rt, data2),
+    }) |v| call.get().cast(RArray).pushPresized(rt.heap, v);
+    const tag = Value.fromSymbolId(unwrapIntern(rt, iter_break_tag));
+    return blockCallRaw(toC(rt, rt.mKernel), symIdToCId(rt, unwrapIntern(rt, "catch")), 1, &.{tag.raw()}, &blockCallInCatch, toC(rt, call.get()));
+}
+
+/// The body of `rb_block_call`'s `catch`: `call` is `[recv, mid, args, proc, data2]`.
+fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const call = toVal(rt, c_call).cast(RArray).slice();
+    const args = call[2].cast(RArray).slice();
+    var c_args: [16]usize = undefined;
+    if (args.len > c_args.len) raiseErr(rt, rt.raisef(rt.eArgumentError, "too many arguments for rb_block_call ({d})", .{args.len}));
+    for (args, 0..) |a, i| c_args[i] = toC(rt, a);
+    const proc: ?BlockCallFunc = if (call[3].isNil()) null else @ptrFromInt(@as(usize, @intCast(call[3].toInt())));
+    return blockCallRaw(toC(rt, call[0]), @intCast(call[1].toInt()), @intCast(args.len), &c_args, proc, toC(rt, call[4]));
+}
+
+/// `rb_iter_break_value`: leave the innermost `rb_block_call` with `val`.
+pub export fn rb_iter_break_value(c_val: usize) callconv(.c) noreturn {
+    const rt = getActiveRuntime();
+    const tag = Value.fromSymbolId(unwrapIntern(rt, iter_break_tag));
+    for (rt.vm.ec.catch_tags.items) |entry| {
+        if (entry.tag == tag) {
+            _ = unwrap(rt, rt.funcall(rt.mKernel, unwrapIntern(rt, "throw"), &.{ tag, toVal(rt, c_val) }));
+            unreachable;
+        }
+    }
+    raiseErr(rt, rt.raiseWith(rt.eLocalJumpError, "break from proc-closure"));
+}
+
+pub export fn rb_iter_break() callconv(.c) noreturn {
+    rb_iter_break_value(Value.qnil.raw());
+}
+
+pub export fn rb_catch_obj(c_tag: usize, func: ?BlockCallFunc, data: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return blockCallRaw(toC(rt, rt.mKernel), symIdToCId(rt, unwrapIntern(rt, "catch")), 1, &.{c_tag}, func, data);
+}
+
+pub export fn rb_catch(tag: [*:0]const u8, func: ?BlockCallFunc, data: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return rb_catch_obj(Value.fromSymbolId(unwrapIntern(rt, std.mem.span(tag))).raw(), func, data);
+}
+
+pub export fn rb_throw_obj(c_tag: usize, c_val: usize) callconv(.c) noreturn {
+    const rt = getActiveRuntime();
+    _ = unwrap(rt, rt.funcall(rt.mKernel, unwrapIntern(rt, "throw"), &.{ toVal(rt, c_tag), toVal(rt, c_val) }));
+    unreachable;
+}
+
+pub export fn rb_throw(tag: [*:0]const u8, c_val: usize) callconv(.c) noreturn {
+    const rt = getActiveRuntime();
+    rb_throw_obj(Value.fromSymbolId(unwrapIntern(rt, std.mem.span(tag))).raw(), c_val);
+}
+
+pub export fn rb_ary_subseq(c_ary: usize, beg: c_long, len: c_long) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_ary), "[]", &.{ Value.fromInt(beg), Value.fromInt(len) })));
+}
+
+fn blockCallRaw(
+    c_obj: usize,
+    mid: usize,
+    argc: c_int,
+    argv: ?[*]const usize,
+    proc: ?BlockCallFunc,
+    data2: usize,
+) usize {
     const rt = getActiveRuntime();
     const scope = rt.newScope();
     defer scope.release();
@@ -3691,9 +4000,11 @@ pub export fn rb_block_call(
         break :blk unwrap(rt, rt.callRuby(m_obj.get(), "to_proc", &.{}));
     } else rt.vm.cextBlock());
 
+    // On the stack: a raise out of the call longjmps past any `defer` here.
+    var zargs_buf: [16]Value = undefined;
     const uargc: usize = if (argc > 0) @intCast(argc) else 0;
-    const zargs = rt.mem.alloc(Value, uargc) catch raiseErr(rt, error.OutOfMemory);
-    defer rt.mem.free(zargs);
+    if (uargc > zargs_buf.len) raiseErr(rt, rt.raisef(rt.eArgumentError, "too many arguments for rb_block_call ({d})", .{uargc}));
+    const zargs = zargs_buf[0..uargc];
     for (0..uargc) |i| zargs[i] = toVal(rt, argv.?[i]);
 
     return toC(rt, unwrap(rt, rt.dispatchWithBlock(id, recv.get(), zargs, blk.get())));

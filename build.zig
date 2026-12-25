@@ -690,6 +690,7 @@ fn builtinsDataSource(
     addPsychSource(b, builtins_mod);
     addRbsSource(b, builtins_mod);
     builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const mod = b.createModule(.{
         .root_source_file = b.path("tool/genbuiltins/main.zig"),
@@ -1066,6 +1067,7 @@ pub fn build(b: *std.Build) void {
     addPsychSource(b, exe_mod);
     addRbsSource(b, exe_mod);
     exe_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    exe_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const exe = b.addExecutable(.{
         .name = "zruby",
@@ -1191,6 +1193,7 @@ pub fn build(b: *std.Build) void {
     addPsychSource(b, exe_test_mod);
     addRbsSource(b, exe_test_mod);
     exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const exe_unit_tests = b.addTest(.{
         .root_module = exe_test_mod,
