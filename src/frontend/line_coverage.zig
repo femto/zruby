@@ -111,11 +111,43 @@ fn isSelfAssignment(node: *const Node) bool {
     return read.name == write.name and read.depth == write.depth;
 }
 
-/// Whether a predicate always goes one way, though its left side may still run.
-fn staticTruth(node: *const Node) ?bool {
+/// Which way a predicate that CRuby makes no instructions for goes, or null if it makes some.
+fn constantTruth(node: *const Node) ?bool {
     return switch (node.type) {
         c.PM_FALSE_NODE, c.PM_NIL_NODE => false,
-        c.PM_TRUE_NODE, c.PM_INTEGER_NODE, c.PM_FLOAT_NODE, c.PM_SYMBOL_NODE, c.PM_STRING_NODE => true,
+        c.PM_TRUE_NODE,
+        c.PM_INTEGER_NODE,
+        c.PM_FLOAT_NODE,
+        c.PM_RATIONAL_NODE,
+        c.PM_IMAGINARY_NODE,
+        c.PM_SYMBOL_NODE,
+        c.PM_STRING_NODE,
+        c.PM_LAMBDA_NODE,
+        c.PM_SOURCE_LINE_NODE,
+        c.PM_SOURCE_ENCODING_NODE,
+        => true,
+        // CRuby tests `(nil)` when it runs, but not `(1)`.
+        c.PM_PARENTHESES_NODE => if (constantTruth(opt(as(c.pm_parentheses_node_t, node).body) orelse return null) == true) true else null,
+        c.PM_STATEMENTS_NODE => {
+            const body = nodesOf(&as(c.pm_statements_node_t, node).body);
+            for (body[0 .. body.len - 1]) |s| if (!isPure(s)) return null;
+            return constantTruth(body[body.len - 1]);
+        },
+        c.PM_AND_NODE => {
+            const n = as(c.pm_and_node_t, node);
+            return if (constantTruth(n.left) orelse return null) constantTruth(n.right) else false;
+        },
+        c.PM_OR_NODE => {
+            const n = as(c.pm_or_node_t, node);
+            return if (constantTruth(n.left) orelse return null) true else constantTruth(n.right);
+        },
+        else => null,
+    };
+}
+
+/// Whether a predicate always goes one way, though its left side may still run.
+fn staticTruth(node: *const Node) ?bool {
+    return constantTruth(node) orelse switch (node.type) {
         c.PM_AND_NODE => {
             const n = as(c.pm_and_node_t, node);
             return if (staticTruth(n.left) == false or staticTruth(n.right) == false) false else null;
@@ -177,14 +209,14 @@ const Walker = struct {
             c.PM_IF_NODE => {
                 const n = as(c.pm_if_node_t, node);
                 const truth = staticTruth(n.predicate);
-                self.visit(n.predicate, false, last_line);
+                self.visitPredicate(n.predicate, last_line);
                 if (truth != false) self.visitOpt(n.statements, unused, last_line);
                 if (truth != true) self.visitOpt(n.subsequent, unused, last_line);
             },
             c.PM_UNLESS_NODE => {
                 const n = as(c.pm_unless_node_t, node);
                 const truth = staticTruth(n.predicate);
-                self.visit(n.predicate, false, last_line);
+                self.visitPredicate(n.predicate, last_line);
                 if (truth != true) self.visitOpt(n.statements, unused, last_line);
                 if (truth != false) self.visitOpt(n.else_clause, unused, last_line);
             },
@@ -192,12 +224,12 @@ const Walker = struct {
             c.PM_WHILE_NODE => {
                 const n = as(c.pm_while_node_t, node);
                 self.visitOpt(n.statements, true, last_line);
-                self.visit(n.predicate, false, last_line);
+                self.visitPredicate(n.predicate, last_line);
             },
             c.PM_UNTIL_NODE => {
                 const n = as(c.pm_until_node_t, node);
                 self.visitOpt(n.statements, true, last_line);
-                self.visit(n.predicate, false, last_line);
+                self.visitPredicate(n.predicate, last_line);
             },
             c.PM_CASE_NODE => {
                 const n = as(c.pm_case_node_t, node);
@@ -246,6 +278,10 @@ const Walker = struct {
             },
             else => self.visitChildren(node, last_line),
         }
+    }
+
+    fn visitPredicate(self: *Walker, node: *const Node, last_line: *i32) void {
+        if (constantTruth(node) == null) self.visit(node, false, last_line);
     }
 
     /// Only the values in a pattern are evaluated, so a guard counts through one or not
@@ -315,6 +351,16 @@ const Walker = struct {
         return if (node) |n| self.firstEvaluated(n, false) orelse otherwise else otherwise;
     }
 
+    /// In a predicate, CRuby makes nothing for the constant that starts `1 && x` or `nil || x`.
+    fn firstOfPredicate(self: *const Walker, node: *const Node, otherwise: *const Node) *const Node {
+        const left: *const Node, const right: *const Node, const skipped = switch (node.type) {
+            c.PM_AND_NODE => .{ as(c.pm_and_node_t, node).left, as(c.pm_and_node_t, node).right, true },
+            c.PM_OR_NODE => .{ as(c.pm_or_node_t, node).left, as(c.pm_or_node_t, node).right, false },
+            else => return self.firstOf(node, otherwise),
+        };
+        return self.firstOfPredicate(if (constantTruth(left) == skipped) right else left, otherwise);
+    }
+
     fn firstOfList(self: *const Walker, list: *const c.pm_node_list_t, otherwise: *const Node) *const Node {
         const nodes = nodesOf(list);
         return if (nodes.len == 0) otherwise else self.firstOf(nodes[0], otherwise);
@@ -348,14 +394,14 @@ const Walker = struct {
             },
             c.PM_IF_NODE => {
                 const n = as(c.pm_if_node_t, node);
-                if (!isPure(n.predicate) or staticTruth(n.predicate) == null) return self.firstOf(n.predicate, node);
-                const branch = if (staticTruth(n.predicate).?) opt(n.statements) else opt(n.subsequent);
+                const truth = constantTruth(n.predicate) orelse return self.firstOfPredicate(n.predicate, node);
+                const branch = if (truth) opt(n.statements) else opt(n.subsequent);
                 return self.firstEvaluated(branch orelse return if (unused) null else node, unused);
             },
             c.PM_UNLESS_NODE => {
                 const n = as(c.pm_unless_node_t, node);
-                if (!isPure(n.predicate) or staticTruth(n.predicate) == null) return self.firstOf(n.predicate, node);
-                const branch = if (staticTruth(n.predicate).?) opt(n.else_clause) else opt(n.statements);
+                const truth = constantTruth(n.predicate) orelse return self.firstOfPredicate(n.predicate, node);
+                const branch = if (truth) opt(n.else_clause) else opt(n.statements);
                 return self.firstEvaluated(branch orelse return if (unused) null else node, unused);
             },
             c.PM_ELSE_NODE => return self.firstEvaluated(opt(as(c.pm_else_node_t, node).statements) orelse return if (unused) null else node, unused),
@@ -367,7 +413,10 @@ const Walker = struct {
                 return if (whens.len == 0) node else self.firstOfList(&as(c.pm_when_node_t, whens[0]).conditions, node);
             },
             c.PM_AND_NODE => return self.firstOf(as(c.pm_and_node_t, node).left, node),
-            c.PM_OR_NODE => return self.firstOf(as(c.pm_or_node_t, node).left, node),
+            c.PM_OR_NODE => {
+                const n = as(c.pm_or_node_t, node);
+                return self.firstOf(if (constantTruth(n.left) == false) n.right else n.left, node);
+            },
             c.PM_RESCUE_MODIFIER_NODE => return self.firstOf(as(c.pm_rescue_modifier_node_t, node).expression, node),
             c.PM_SPLAT_NODE => return self.firstOf(opt(as(c.pm_splat_node_t, node).expression), node),
             c.PM_IMPLICIT_NODE => return self.firstOf(as(c.pm_implicit_node_t, node).value, node),

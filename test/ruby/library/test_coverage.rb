@@ -109,6 +109,40 @@ class TestCoverage < ZRuby::TestCase
     RUBY
   end
 
+  def test_constant_predicates_are_not_counted
+    ["1", "1r", "1i", ":a", "'a'", "__LINE__", "__ENCODING__", "-> { x }", "(1r)", "1 && 1r", "nil || 1", "1 || x"].each do |predicate|
+      assert_equal [nil, 1, nil, nil, nil], lines(<<~RUBY), predicate
+        if #{predicate}
+          String.new
+        else
+          String.new
+        end
+      RUBY
+      assert_equal [nil, nil, nil, 1, nil], lines(<<~RUBY), predicate
+        unless #{predicate}
+          String.new
+        else
+          String.new
+        end
+      RUBY
+    end
+    assert_equal [nil, nil, nil, 1, nil], lines("if nil && x\n  String.new\nelse\n  String.new\nend\n")
+    assert_equal [1, 0, nil, 1, nil], lines("if (nil)\n  String.new\nelse\n  String.new\nend\n")
+    assert_equal [1, 1, nil], lines("while (1r)\n  break\nend\n")
+    assert_equal [1, nil, 1, 1, nil], lines("x = 1\nif 1r &&\n    x\n  String.new\nend\n")
+    assert_equal [nil, 1], lines("x = nil ||\n  String.new\n")
+  end
+
+  def test_a_call_without_a_receiver_counts_where_it_starts
+    assert_equal [1, 1, nil, nil], lines("def self.foo(x) = x\nfoo(\n  String.new\n)\n")
+  end
+
+  # CRuby counts line endings, not lines.
+  def test_a_last_line_without_a_newline_is_left_out
+    assert_equal [], lines("x = 1")
+    assert_equal [1], lines("x = 1\ny = 2")
+  end
+
   def test_an_exception_keeps_what_ran
     Coverage.start
     assert_raise(RuntimeError) { run_source("x = 1\nraise 'x'\nx = 2\nx = 3\n") }
