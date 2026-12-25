@@ -1,7 +1,9 @@
-//! `ObjectSpace::WeakMap`. The map is an `RWeakMap`, whose entries live in a
-//! `WeakMapTable` only it points at, so nothing in Ruby can reach the table itself.
-//! Both halves of an entry are weak, and an entry is gone once either half's object
-//! dies.
+//! `ObjectSpace::WeakMap` and `ObjectSpace::WeakKeyMap`. A map is an `RWeakMap`,
+//! whose entries live in a `WeakMapTable` only it points at, so nothing in Ruby can
+//! reach the table itself. A WeakMap holds both halves of an entry weakly, and an
+//! entry is gone once either half's object dies. A WeakKeyMap holds its values
+//! strongly, so only the key's death ends an entry, and its keys compare by `eql?`:
+//! Ruby computes the hash and checks `eql?` on the candidates this hands back.
 const std = @import("std");
 const Value = @import("value.zig").Value;
 const object = @import("object.zig");
@@ -17,16 +19,27 @@ pub const RWeakMap = struct {
     /// The `WeakMapTable`, or nil until the first entry. Held strongly: the table
     /// holds the entries weakly.
     table: Value = Value.qnil,
+    /// A WeakKeyMap's: its table keeps values alive.
+    strong_values: bool = false,
 
     /// `ObjectSpace::WeakMap.allocate`
     fn alloc(rt: *Runtime, class: Value) Error!Value {
+        return allocWith(rt, class, false);
+    }
+
+    /// `ObjectSpace::WeakKeyMap.allocate`
+    fn allocKeyMap(rt: *Runtime, class: Value) Error!Value {
+        return allocWith(rt, class, true);
+    }
+
+    fn allocWith(rt: *Runtime, class: Value, strong_values: bool) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const cls = scope.holdRef(class);
 
         const words = try rt.heap.allocCell(@sizeOf(RWeakMap));
         const m: *RWeakMap = @ptrCast(words.ptr);
-        m.* = .{ .header = .{ .bits = .embedded(.weak_map, cls.get()), .class = cls.get() } };
+        m.* = .{ .header = .{ .bits = .embedded(.weak_map, cls.get()), .class = cls.get() }, .strong_values = strong_values };
         return Value.fromHeapPtr(m);
     }
 };
@@ -37,11 +50,20 @@ pub fn primSetup(rt: *Runtime, klass: Value) Error!Value {
     return Value.qnil;
 }
 
+/// `Primitive.rb_wkmap_setup(klass)`: `ObjectSpace::WeakKeyMap` allocates ones that
+/// hold their values strongly.
+pub fn primKeySetup(rt: *Runtime, klass: Value) Error!Value {
+    try rt.defineAllocFunc(klass, RWeakMap.allocKeyMap);
+    return Value.qnil;
+}
+
 pub const WeakMapTable = struct {
     header: ObjectHeader,
     cap: u32,
     /// Entries that aren't empty, deleted and dead ones included: what a probe walks past.
     used: u32,
+    /// Values are references the collector traces, not weak slots (WeakKeyMap).
+    strong_values: bool,
     // `cap` entries follow the header.
 
     pub const Entry = struct {
@@ -74,11 +96,11 @@ pub const WeakMapTable = struct {
         return @sizeOf(WeakMapTable) + @as(usize, cap) * @sizeOf(Entry);
     }
 
-    fn init(rt: *Runtime, cap: u32) !Value {
+    fn init(rt: *Runtime, cap: u32, strong_values: bool) !Value {
         std.debug.assert(std.math.isPowerOfTwo(cap));
         const words = try rt.heap.allocCell(cellSize(cap));
         const t: *WeakMapTable = @ptrCast(words.ptr);
-        t.* = .{ .header = .{ .bits = .{ .layout = .weak_map_table } }, .cap = cap, .used = 0 };
+        t.* = .{ .header = .{ .bits = .{ .layout = .weak_map_table } }, .cap = cap, .used = 0, .strong_values = strong_values };
         // All zero: `meta` says empty, and both slots are `absent`, which no
         // collector visits.
         @memset(std.mem.sliceAsBytes(t.entries()), 0);
@@ -128,13 +150,43 @@ pub const WeakMapTable = struct {
         return n;
     }
 
-    /// Both halves of every entry not deleted: a collector clears the ones whose object
-    /// died and repoints the rest.
+    /// The keys of every entry not deleted, and the values too unless they are held
+    /// strongly: a collector clears the ones whose object died and repoints the rest.
     pub fn forEachWeakRef(self: *WeakMapTable, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         for (self.entries()) |*e| {
             if (e.meta & Entry.occupied == 0 or e.meta & Entry.deleted != 0) continue;
             if (e.key.isHeapObject()) visit(ctx, &e.key);
+            if (!self.strong_values and e.value.isHeapObject()) visit(ctx, &e.value);
+        }
+    }
+
+    /// A WeakKeyMap's values, which the collector traces like any reference. A key
+    /// dying is only known after the trace, so its value lives one collection more
+    /// and is let go by the next, which finds the key cleared.
+    pub fn forEachStrongRef(self: *WeakMapTable, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        if (!self.strong_values) return;
+        for (self.entries()) |*e| {
+            if (e.meta & Entry.occupied == 0 or e.meta & Entry.deleted != 0) continue;
+            if (e.meta & Entry.key_heap != 0 and !e.key.isHeapObject()) {
+                e.value = Value.qnil;
+                continue;
+            }
             if (e.value.isHeapObject()) visit(ctx, &e.value);
+        }
+    }
+
+    /// The live entries on `hash`'s probe path whose stored hash matches.
+    fn countWithHash(self: *WeakMapTable, hash: u64) u32 {
+        var n: u32 = 0;
+        const mask = self.cap - 1;
+        var i = probeStart(hash, mask);
+        var d: u32 = 0;
+        while (true) {
+            const e = &self.entries()[i];
+            if (e.meta & Entry.occupied == 0) return n;
+            if (e.isLive() and e.meta & Entry.hash_mask == hash & Entry.hash_mask) n += 1;
+            d += 1;
+            i = (i + d) & mask;
         }
     }
 };
@@ -166,7 +218,7 @@ fn ensureRoom(rt: *Runtime, map: anytype) !*WeakMapTable {
     defer scope.release();
     const live = if (tableOf(map.get())) |t| t.liveCount() else 0;
     const cap = std.math.ceilPowerOfTwo(u32, @max(WeakMapTable.min_cap, (live + 1) * 2)) catch return error.OutOfMemory;
-    const fresh = scope.holdRef(try WeakMapTable.init(rt, cap));
+    const fresh = scope.holdRef(try WeakMapTable.init(rt, cap, map.get().cast(RWeakMap).strong_values));
 
     // A collection during `init` may have cleared or moved entries, so read the old
     // table only now. Nothing allocates from here on.
@@ -207,8 +259,11 @@ pub fn primAset(rt: *Runtime, map_arg: Value, key_arg: Value, value_arg: Value) 
     const key = scope.holdRef(key_arg);
     const value = scope.holdRef(value_arg);
     // Before anything allocates: a key that moves keeps the hash it had.
-    const hash = hashOf(key.get());
+    return asetHashed(rt, &map, &key, &value, hashOf(key.get()));
+}
 
+/// Stores `value` for the entry whose key is `key` itself, or adds one.
+fn asetHashed(rt: *Runtime, map: anytype, key: anytype, value: anytype, hash: u64) Error!Value {
     if (tableOf(map.get())) |t| {
         if (t.find(key.get(), hash)) |e| {
             e.meta = (e.meta & ~WeakMapTable.Entry.value_heap) | heapFlags(Value.qnil, value.get());
@@ -217,7 +272,7 @@ pub fn primAset(rt: *Runtime, map_arg: Value, key_arg: Value, value_arg: Value) 
         }
     }
 
-    const t = try ensureRoom(rt, &map);
+    const t = try ensureRoom(rt, map);
     const e = t.freeEntry(hash);
     if (e.meta & WeakMapTable.Entry.occupied == 0) t.used += 1;
     e.meta = (hash & WeakMapTable.Entry.hash_mask) | WeakMapTable.Entry.occupied | heapFlags(key.get(), value.get());
@@ -228,9 +283,13 @@ pub fn primAset(rt: *Runtime, map_arg: Value, key_arg: Value, value_arg: Value) 
 
 /// `Primitive.rb_weakmap_delete(map, key)` -> the value that was stored, or nil.
 pub fn primDelete(rt: *Runtime, map: Value, key: Value) Error!Value {
+    return deleteHashed(rt, map, key, hashOf(key));
+}
+
+fn deleteHashed(rt: *Runtime, map: Value, key: Value, hash: u64) Error!Value {
     if (map.isFrozen()) return rt.raiseFrozen(map);
     const t = tableOf(map) orelse return Value.qnil;
-    const e = t.find(key, hashOf(key)) orelse return Value.qnil;
+    const e = t.find(key, hash) orelse return Value.qnil;
     const value = e.value;
     e.meta |= WeakMapTable.Entry.deleted;
     // Immediates, so no barrier: the table just stops pointing at either object.
@@ -262,6 +321,69 @@ pub fn primEntries(rt: *Runtime, map_arg: Value) Error!Value {
         out.ptr().pushPresized(rt.heap, e.value);
     }
     return out.get();
+}
+
+/// A WeakKeyMap key's hash, from the Integer Ruby's `hash` gave.
+fn keyMapHash(rt: *Runtime, h: Value) Error!u64 {
+    if (!h.isFixnum()) return rt.raiseWith(rt.eTypeError, "hash must be an Integer");
+    return object.mix64(@bitCast(h.toInt()));
+}
+
+/// `Primitive.rb_wkmap_collectable(key)`: whether `key` can be a WeakKeyMap key.
+pub fn primKeyCollectable(_: *Runtime, key: Value) Error!Value {
+    return Value.fromBool(key.isHeapObject());
+}
+
+/// `Primitive.rb_wkmap_candidates(map, hash)` -> `[key, value, ...]`: the entries
+/// whose key hashed the same, for Ruby to pick the `eql?` one from.
+pub fn primKeyCandidates(rt: *Runtime, map_arg: Value, h: Value) Error!Value {
+    const hash = try keyMapHash(rt, h);
+    const scope = rt.newScope();
+    defer scope.release();
+    const map = scope.holdRef(map_arg);
+    const n = if (tableOf(map.get())) |t| t.countWithHash(hash) else 0;
+    const out = scope.hold(RArray, try RArray.init(rt, @as(usize, n) * 2, rt.cArray));
+    // The allocation may have collected, which only removes entries, so they fit.
+    const t = tableOf(map.get()) orelse return out.get();
+    const mask = t.cap - 1;
+    var i = WeakMapTable.probeStart(hash, mask);
+    var d: u32 = 0;
+    while (true) {
+        const e = &t.entries()[i];
+        if (e.meta & WeakMapTable.Entry.occupied == 0) break;
+        if (e.isLive() and e.meta & WeakMapTable.Entry.hash_mask == hash & WeakMapTable.Entry.hash_mask) {
+            out.ptr().pushPresized(rt.heap, e.key);
+            out.ptr().pushPresized(rt.heap, e.value);
+        }
+        d += 1;
+        i = (i + d) & mask;
+    }
+    return out.get();
+}
+
+/// `Primitive.rb_wkmap_store(map, hash, key, value)`: `key` is the stored key when
+/// Ruby found an `eql?` one, so its entry is the one updated.
+pub fn primKeyStore(rt: *Runtime, map_arg: Value, h: Value, key_arg: Value, value_arg: Value) Error!Value {
+    if (map_arg.isFrozen()) return rt.raiseFrozen(map_arg);
+    const hash = try keyMapHash(rt, h);
+    const scope = rt.newScope();
+    defer scope.release();
+    const map = scope.holdRef(map_arg);
+    const key = scope.holdRef(key_arg);
+    const value = scope.holdRef(value_arg);
+    return asetHashed(rt, &map, &key, &value, hash);
+}
+
+/// `Primitive.rb_wkmap_delete(map, hash, key)` -> the value, with `key` the stored key.
+pub fn primKeyDelete(rt: *Runtime, map: Value, h: Value, key: Value) Error!Value {
+    return deleteHashed(rt, map, key, try keyMapHash(rt, h));
+}
+
+/// `Primitive.rb_wkmap_clear(map)`
+pub fn primKeyClear(rt: *Runtime, map: Value) Error!Value {
+    if (map.isFrozen()) return rt.raiseFrozen(map);
+    if (map.isHeapObject() and map.header().bits.layout == .weak_map) map.cast(RWeakMap).table = Value.qnil;
+    return Value.qnil;
 }
 
 const testing = std.testing;
@@ -320,4 +442,25 @@ test "deleting reuses the entry and leaves other keys findable" {
         \\ks.each_with_index { |k, i| m[k] = i if i % 4 == 0 }
         \\[m.size, ks.each_with_index.all? { |k, i| i.odd? ? m[k].equal?(k) : (i % 4 == 0 ? m[k] == i : !m.key?(k)) }].inspect
     , "[38, true]");
+}
+
+test "a WeakKeyMap keeps a value alive while its key lives, and drops the entry when the key dies" {
+    try expectEval(
+        \\m = ObjectSpace::WeakKeyMap.new
+        \\k = Object.new
+        \\m[k] = "only the map holds this value"
+        \\1.times { m[Object.new] = "dies with its key" }
+        \\3.times { GC.start }
+        \\[m.inspect[/size=\d+/], m[k], m.key?(k)].inspect
+    , "[\"size=1\", \"only the map holds this value\", true]");
+}
+
+test "WeakKeyMap keys compare by eql? through collections that move them" {
+    try expectEval(
+        \\m = ObjectSpace::WeakKeyMap.new
+        \\keys = (0...200).map { |i| "key#{i}" }
+        \\keys.each_with_index { |k, i| m[k] = i }
+        \\3.times { GC.start }
+        \\[keys.each_with_index.all? { |k, i| m["key#{i}"] == i && m.getkey("key#{i}").equal?(k) }, m["nope"]].inspect
+    , "[true, nil]");
 }

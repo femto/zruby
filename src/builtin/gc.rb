@@ -179,4 +179,101 @@ module ObjectSpace
       end
     end
   end
+
+  # A map whose keys are held weakly and compared by +eql?+: an entry goes away once
+  # its key is garbage collected. Values are held strongly while their key lives.
+  class WeakKeyMap
+    Primitive.rb_wkmap_setup(self)
+
+    # @frozen
+    #: (untyped) -> untyped
+    def [] key
+      __find(key)&.at(1)
+    end
+
+    # @frozen
+    #: (untyped, untyped) -> untyped
+    def []= key, value
+      raise FrozenError.new("can't modify frozen #{::Kernel.instance_method(:class).bind_call(self)}", receiver: self) if frozen?
+      raise ArgumentError, "WeakKeyMap keys must be garbage collectable" unless Primitive.rb_wkmap_collectable(key)
+      hash = __hash(key)
+      found = __find_hashed(key, hash)
+      Primitive.rb_wkmap_store(self, hash, found ? found[0] : key, value)
+      value
+    end
+
+    # The key stored for an +eql?+ +key+, or nil.
+    # @frozen
+    #: (untyped) -> untyped
+    def getkey key
+      __find(key)&.at(0)
+    end
+
+    # @frozen
+    #: (untyped) -> bool
+    def key? key
+      !__find(key).nil?
+    end
+
+    # @frozen
+    #: (untyped) ?{ (untyped) -> untyped } -> untyped
+    def delete key
+      found = __find(key)
+      if found
+        Primitive.rb_wkmap_delete(self, found[2], found[0])
+      elsif block_given?
+        yield key
+      end
+    end
+
+    # @frozen
+    #: () -> self
+    def clear
+      Primitive.rb_wkmap_clear(self)
+      self
+    end
+
+    # @frozen
+    #: () -> String
+    def inspect
+      cls = ::Kernel.instance_method(:class).bind_call(self)
+      "#<#{cls}:0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self)) + " size=#{Primitive.rb_weakmap_size(self)}>"
+    end
+
+    private
+
+    #: (untyped) -> Integer
+    def __hash key
+      hash = Primitive.send(key, :hash)
+      raise TypeError, "can't convert #{hash.class} into Integer" unless ::Integer === hash
+      hash & 0x3fff_ffff_ffff_ffff
+    end
+
+    # [stored key, value, hash] for the entry +key+ names, or nil.
+    #: (untyped) -> Array[untyped]?
+    def __find key
+      return nil unless Primitive.rb_wkmap_collectable(key)
+      hash = __hash(key)
+      found = __find_hashed(key, hash)
+      found && found << hash
+    end
+
+    # An identical key needs no +eql?+; otherwise +key+'s own +eql?+ decides, and
+    # only for keys whose hash matched.
+    #: (untyped, Integer) -> Array[untyped]?
+    def __find_hashed key, hash
+      candidates = Primitive.rb_wkmap_candidates(self, hash)
+      i = 0
+      while i < candidates.size
+        return [candidates[i], candidates[i + 1]] if candidates[i].equal?(key)
+        i += 2
+      end
+      i = 0
+      while i < candidates.size
+        return [candidates[i], candidates[i + 1]] if Primitive.send(key, :eql?, candidates[i])
+        i += 2
+      end
+      nil
+    end
+  end
 end
