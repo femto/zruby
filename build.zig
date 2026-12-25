@@ -79,6 +79,12 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         .windows => "dll",
         else => "so",
     };
+    // What a shared library ends in, where DLEXT is what an extension does.
+    const soext = switch (target.result.os.tag) {
+        .macos => "dylib",
+        .windows => "dll",
+        else => "so",
+    };
     const dldflags = if (target.result.os.tag.isDarwin()) "-Wl,-undefined,dynamic_lookup" else "";
     // With `dynamic_lookup` in LDFLAGS, mkmf's link test passes for any function, so
     // each test also builds the conftest as a bundle and has a child zruby bind it
@@ -149,6 +155,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["topdir"] = CONFIG["archdir"]
         \\  CONFIG["configure_args"] = ""
         \\  CONFIG["DLEXT"] = {[dlext]s}
+        \\  CONFIG["SOEXT"] = {[soext]s}
         \\  CONFIG["includedir"] = CONFIG["prefix"] + "/include"
         \\  CONFIG["rubyhdrdir"] = CONFIG["includedir"] + "/zruby-" + CONFIG["ruby_version"]
         \\  CONFIG["rubyarchhdrdir"] = CONFIG["rubyhdrdir"]
@@ -258,6 +265,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         .api_version = rubyString(b, b.fmt("{s}.{s}", .{ major, minor })),
         .exeext = rubyString(b, target.result.exeFileExt()),
         .dlext = rubyString(b, dlext),
+        .soext = rubyString(b, soext),
         .dldflags = rubyString(b, dldflags),
         .try_link = rubyString(b, try_link),
         .arch = rubyString(b, arch),
