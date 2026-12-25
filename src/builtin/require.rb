@@ -23,6 +23,9 @@ module RubyVM
       "fcntl" => Primitive.rb_lazy_builtin_index(:fcntl),
       "fcntl.rb" => Primitive.rb_lazy_builtin_index(:fcntl),
       "fcntl.so" => Primitive.rb_lazy_builtin_index(:fcntl),
+      "coverage" => Primitive.rb_lazy_builtin_index(:coverage),
+      "coverage.rb" => Primitive.rb_lazy_builtin_index(:coverage),
+      "coverage.so" => Primitive.rb_lazy_builtin_index(:coverage),
       "psych.so" => Primitive.rb_lazy_builtin_index(:"zruby/psych"),
     }.freeze
 

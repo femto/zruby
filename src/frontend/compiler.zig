@@ -26,6 +26,8 @@ const c = @import("prism_c");
 /// Synthetic local holding the `...` block (positional args ride `forward_slots`).
 /// `%`-prefixed so it can't collide with a Ruby identifier, like `%cref`/`%ep`.
 const primitive = @import("../primitive.zig");
+const coverage = @import("../coverage.zig");
+const line_coverage = @import("line_coverage.zig");
 const source = @import("../source.zig");
 const encoding = @import("../encoding.zig");
 const regexp = @import("../regexp.zig");
@@ -71,6 +73,10 @@ pub const Compiler = struct {
     not_implemented: ?[]const u8 = null,
 
     warnings: std.ArrayList(Warning) = .empty,
+
+    /// The counter for each statement `Coverage` counts, by Prism `node_id`.
+    line_counters: std.AutoHashMapUnmanaged(u32, *coverage.Counter) = .empty,
+    coverage_enabled: bool = false,
 
     /// The file being compiled
     file: source.FileId,
@@ -161,6 +167,7 @@ pub const Compiler = struct {
             .frozen_string_literal = rt.frozen_string_literal,
             .top_label = top_label,
             .command_line = command_line,
+            .coverage_for = rt,
         }, &message, &warnings) catch |err| switch (err) {
             error.SyntaxError => return rt.raiseWith(rt.eSyntaxError, message.?),
             error.TypeError => return rt.raiseWith(rt.eTypeError, message.?),
@@ -200,6 +207,8 @@ pub const Compiler = struct {
         record_passes: bool = false,
         top_label: []const u8 = "<main>",
         command_line: CommandLine = .{},
+        /// Count lines for this runtime's `Coverage`, if it is set up.
+        coverage_for: ?*Runtime = null,
     };
 
     /// The `ruby -n` / `-p` / `-e` switches, which only the main program is compiled under.
@@ -259,6 +268,10 @@ pub const Compiler = struct {
         cc.record_passes = opts.record_passes;
         cc.top_label = opts.top_label;
         cc.command_line_loop = opts.command_line.loop or opts.command_line.print;
+        if (opts.coverage_for) |rt| {
+            cc.coverage_enabled = rt.shared.coverage.enabled.load(.acquire);
+            if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser), .file)) |file| try cc.countLines(file, root_node);
+        }
 
         const res = cc.compile(&scope_node, null) catch |err| {
             message.* = cc.takeErrorMessage(err);
@@ -284,7 +297,9 @@ pub const Compiler = struct {
     /// first), whose locals it sees. A SyntaxError is raised, not returned.
     /// `through_binding`: the string's block takes the `Binding` as its argument, and
     /// makes itself the binding's innermost scope if it defines locals.
-    pub fn compileEval(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, line: i32, outer: []const EvalScope, through_binding: bool) !Value {
+    /// `count_lines`: `Coverage` lists every `eval` it is asked to, but as in CRuby has no
+    /// counts for a plain one that isn't given a file.
+    pub fn compileEval(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, line: i32, outer: []const EvalScope, through_binding: bool, count_lines: bool) !Value {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
@@ -313,6 +328,10 @@ pub const Compiler = struct {
         cc.sealed = !rt.relaxed;
         cc.frozen_string_literal = rt.frozen_string_literal;
         cc.eval_binding = through_binding;
+        cc.coverage_enabled = rt.shared.coverage.enabled.load(.acquire);
+        if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser) + line - 1, .eval)) |file| {
+            if (count_lines) try cc.countLines(file, root_node);
+        }
 
         var parent: ?*Scope = null;
         defer while (parent) |p| {
@@ -348,6 +367,42 @@ pub const Compiler = struct {
 
         const encoded = try vm_interp.compileISeq(alloc, cfg, lir.num_regs);
         return try loadISeq(alloc, rt, encoded);
+    }
+
+    fn newlineCount(parser: *const c.pm_parser_t) i64 {
+        return @as(i64, @intCast(c.pm_parser_line_offsets(parser).*.size)) - 1;
+    }
+
+    fn countLines(cc: *Compiler, file: *coverage.File, root: *const c.pm_node_t) !void {
+        var lines = try line_coverage.find(cc.allocator, cc.parser, root);
+        defer lines.deinit(cc.allocator);
+        for (lines.by_node.keys(), lines.by_node.values()) |node_id, line| {
+            const counter = file.track(line) orelse continue;
+            try cc.line_counters.put(cc.allocator, node_id, counter);
+        }
+    }
+
+    fn countLine(scope: *Scope, counter: *coverage.Counter) !void {
+        const index = comptime primitive.indexOf(&primitive.table, "rb_coverage_line").?;
+        const address = try scope.pushLoadi(@intFromPtr(counter));
+        _ = try scope.pushInvokeBuiltin(index, "rb_coverage_line", &.{address});
+    }
+
+    /// The lines `Coverage` would count in `code`, for `Coverage.line_stub`.
+    pub fn coverageLines(alloc: std.mem.Allocator, code: []const u8, path: []const u8, message: *?[]const u8) error{ OutOfMemory, SyntaxError }![]const i32 {
+        const pm_opts = try prism.Options.init();
+        defer pm_opts.deinit();
+        pm_opts.filepath(try alloc.dupeSentinel(u8, path, 0));
+        const parser = try prism.Prism.init(alloc, code, pm_opts);
+        defer parser.deinit();
+        const root = parser.parse();
+        if (parser.hasErrors()) {
+            message.* = try prism.errorsText(parser.parser, alloc);
+            return error.SyntaxError;
+        }
+        var lines = try line_coverage.find(alloc, parser.parser, root);
+        defer lines.deinit(alloc);
+        return alloc.dupe(i32, lines.by_node.values());
     }
 
     /// A compile-time `SyntaxError`, like CRuby's `COMPILE_ERROR`.
@@ -430,6 +485,7 @@ pub const Compiler = struct {
         }
         self.sym_procs.deinit(allocator);
         self.sym_procs_set.deinit(allocator);
+        self.line_counters.deinit(allocator);
         var finals = self.finals.keyIterator();
         while (finals.next()) |key| allocator.free(key.*);
         self.finals.deinit(allocator);
@@ -508,6 +564,7 @@ pub const Compiler = struct {
         const saved_origin = scope.current_origin;
         defer scope.current_origin = saved_origin;
         if (scope.origins != null) scope.current_origin = try cc.originOf(node);
+        if (cc.line_counters.get(node.*.node_id)) |counter| try countLine(scope, counter);
 
         const opnd = switch (node.*.type) {
             c.PM_ALIAS_GLOBAL_VARIABLE_NODE => try cc.compileAliasGlobalVariableNode(scope, @ptrCast(@alignCast(node))),
@@ -1699,6 +1756,8 @@ pub const Compiler = struct {
     fn compileInlineEval(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !?*Insn {
         const argnode = node.*.arguments orelse return null;
         if (argnode.*.arguments.size != 1) return null;
+        // The run-time `eval` knows how to count its lines, or not to.
+        if (cc.coverage_enabled) return null;
         const code = try cc.literalText(argnode.*.arguments.nodes[0]) orelse return null;
         defer cc.allocator.free(code);
 

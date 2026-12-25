@@ -4,11 +4,6 @@ timeout	spec/ruby/core/module/alias_method_spec.rb
 timeout	spec/ruby/core/thread/raise_spec.rb
 crash	spec/ruby/core/thread/status_spec.rb
 crash	spec/ruby/core/thread/to_s_spec.rb
-load_error	spec/ruby/library/coverage/peek_result_spec.rb
-load_error	spec/ruby/library/coverage/result_spec.rb
-load_error	spec/ruby/library/coverage/running_spec.rb
-load_error	spec/ruby/library/coverage/start_spec.rb
-load_error	spec/ruby/library/coverage/supported_spec.rb
 load_error	spec/ruby/library/drb/start_service_spec.rb
 load_error	spec/ruby/library/fiddle/handle/initialize_spec.rb
 load_error	spec/ruby/library/objectspace/dump_all_spec.rb
