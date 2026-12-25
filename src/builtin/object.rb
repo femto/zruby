@@ -12,6 +12,16 @@ class BasicObject
   end
 
   # @frozen
+  #: () -> bool
+  def !
+    if self
+      false
+    else
+      true
+    end
+  end
+
+  # @frozen
   #: (untyped) -> bool
   def != other
     !Primitive.send(self, :==, other)
@@ -61,18 +71,6 @@ class BasicObject
   #: (Symbol) -> nil
   def singleton_method_undefined name
     nil
-  end
-end
-
-class Object
-  # @frozen
-  #: () -> bool
-  def !
-    if self
-      false
-    else
-      true
-    end
   end
 end
 
