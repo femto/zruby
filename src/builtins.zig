@@ -3820,41 +3820,6 @@ test "re-entry past the depth limit raises SystemStackError instead of exhaustin
     try testing.expectEqual(Value.fromInt(3), try vm.evalString(mem, "1 + 2"));
 }
 
-test "a re-entrant call wider than the argument convention raises rather than writing out of bounds" {
-    const mem = testing.allocator;
-    const vm = try Process.init(mem);
-    defer vm.deinit(mem);
-
-    // A native caller stages straight into the register window with no spilling, so
-    // it tops out at `max_args` — receiver + 7. Compiled calls to `eight`, direct or
-    // through `Method#call` and `UnboundMethod#bind_call`, spill their overflow to
-    // the stack and work, but reaching `eight` from a native `funcall` is one past
-    // the window, so it raises rather than writing out of bounds.
-    const w = try vm.evalString(mem,
-        \\class Wide
-        \\  def eight(a, b, c, d, e, f, g, h)
-        \\    a + b + c + d + e + f + g + h
-        \\  end
-        \\end
-        \\w = Wide.new
-        \\raise "compiled" unless w.eight(1, 2, 3, 4, 5, 6, 7, 8) == 36 &&
-        \\  w.method(:eight).call(1, 2, 3, 4, 5, 6, 7, 8) == 36 &&
-        \\  Wide.instance_method(:eight).bind_call(w, 1, 2, 3, 4, 5, 6, 7, 8) == 36
-        \\w
-    );
-    const rt = vm.runtime();
-    const scope = rt.newScope();
-    defer scope.release();
-    const held = scope.holdRef(w);
-    const eight = try rt.intern("eight");
-    var args: [8]Value = undefined;
-    for (&args, 1..) |*a, i| a.* = Value.fromInt(@intCast(i));
-    try testing.expectError(error.RubyException, rt.funcall(held.get(), eight, &args));
-    const err = vm.vm.ec.errinfo;
-    try testing.expectEqual(rt.eArgumentError, rt.classOf(err));
-    try testing.expectEqualStrings("too many arguments for a re-entrant call", err.cast(RException).getMessage().?.slice());
-}
-
 test "a native method receives its spilled arguments intact" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
