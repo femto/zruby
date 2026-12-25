@@ -2723,9 +2723,12 @@ pub export fn rb_rational_den(c_rat: usize) callconv(.c) usize {
 /// The class's own name, never a `to_s` or `name` it defines.
 pub export fn rb_class_name(c_klass: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    const klass = toVal(rt, c_klass).cast(RClass);
+    // A named class's path is a heap String, which allocating a copy could move,
+    // so it's duplicated as a Value; the other names are built in `buf`.
+    if (klass.classpath.isHeapObject()) return toC(rt, unwrap(rt, rt.dupString(klass.classpath)));
     var buf: [256]u8 = undefined;
-    const name = toVal(rt, c_klass).cast(RClass).class2name(&buf);
-    return toC(rt, unwrap(rt, rt.newString(name)));
+    return toC(rt, unwrap(rt, rt.newString(klass.class2name(&buf))));
 }
 
 pub export fn rb_class_path(c_klass: usize) callconv(.c) usize {
@@ -3930,22 +3933,27 @@ pub export fn rb_block_call(
         toVal(rt, c_obj),
         Value.fromInt(@intCast(mid)),
         args.get(),
-        if (proc) |p| Value.fromInt(@intCast(@intFromPtr(p))) else Value.qnil,
+        // Without a function, the block is this C method's, which inside the
+        // `catch` below would be `catch`'s own.
+        if (proc) |p| Value.fromInt(@intCast(@intFromPtr(p))) else rt.vm.cextBlock(),
         toVal(rt, data2),
     }) |v| call.get().cast(RArray).pushPresized(rt.heap, v);
     const tag = Value.fromSymbolId(unwrapIntern(rt, iter_break_tag));
     return blockCallRaw(toC(rt, rt.mKernel), symIdToCId(rt, unwrapIntern(rt, "catch")), 1, &.{tag.raw()}, &blockCallInCatch, toC(rt, call.get()));
 }
 
-/// The body of `rb_block_call`'s `catch`: `call` is `[recv, mid, args, proc, data2]`.
+/// The body of `rb_block_call`'s `catch`: `call` is `[recv, mid, args, proc, data2]`,
+/// where `proc` is the C function's address, or the block to pass when there's none.
 fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     const scope = rt.newScope();
     defer scope.release();
     const call = scope.holdRef(toVal(rt, c_call));
     const parts = call.get().cast(RArray).slice();
-    const proc: ?BlockCallFunc = if (parts[3].isNil()) null else @ptrFromInt(@as(usize, @intCast(parts[3].toInt())));
-    const blk = scope.holdRef(cBlockFor(rt, proc, toC(rt, parts[4])));
+    const blk = scope.holdRef(if (parts[3].isFixnum())
+        cBlockFor(rt, @ptrFromInt(@as(usize, @intCast(parts[3].toInt()))), toC(rt, parts[4]))
+    else
+        parts[3]);
     const p = call.get().cast(RArray).slice();
     return toC(rt, unwrap(rt, dispatchArgsArray(rt, cIdToSymId(rt, @intCast(p[1].toInt())), p[0], p[2], blk.get())));
 }

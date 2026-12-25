@@ -239,19 +239,23 @@ int st_update(st_table *tab, st_data_t key, st_update_callback_func *func, st_da
     return existing;
 }
 
-/* Walks entries in insertion order. As with CRuby's, the callback may delete the
- * current entry (ST_DELETE) but not otherwise change the table. */
-int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg) {
-    tab->iter_lev++;
+struct st_walk {
+    st_table *tab;
+    st_foreach_callback_func *func;
+    st_data_t arg;
+};
+
+static VALUE st_walk_entries(VALUE data) {
+    struct st_walk *w = (struct st_walk *)data;
+    st_table *tab = w->tab;
     for (st_index_t i = 0; i < tab->entries_bound; i++) {
         if (tab->entries[i].deleted) continue;
         st_data_t key = tab->entries[i].key;
         st_data_t record = tab->entries[i].record;
-        int ret = func(key, record, arg);
+        int ret = w->func(key, record, w->arg);
         switch (ret) {
           case ST_STOP:
-            tab->iter_lev--;
-            return 0;
+            return Qnil;
           case ST_DELETE:
             if (i < tab->entries_bound && !tab->entries[i].deleted && tab->entries[i].key == key) {
                 tab->entries[i].deleted = 1;
@@ -264,7 +268,19 @@ int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg) {
             break;
         }
     }
+    return Qnil;
+}
+
+/* Walks entries in insertion order. The callback may insert and delete: while a
+ * walk is on, a rebuild keeps entries in place (`iter_lev`). The walk runs under
+ * rb_protect, so a callback that raises still ends it before the raise goes on. */
+int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg) {
+    struct st_walk w = { tab, func, arg };
+    int state = 0;
+    tab->iter_lev++;
+    rb_protect(st_walk_entries, (VALUE)&w, &state);
     tab->iter_lev--;
+    if (state) rb_jump_tag(state);
     return 0;
 }
 

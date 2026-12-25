@@ -860,28 +860,35 @@ unsigned long ruby_scan_hex(const char *start, size_t len, size_t *retlen) {
     return ruby_scan_digits(start, (long)len, 16, retlen, &overflow);
 }
 
-#if defined(__APPLE__) || defined(__FreeBSD__)
-struct zruby_qsort_thunk {
-    int (*cmp)(const void *, const void *, void *);
-    void *arg;
-};
-
-static int zruby_qsort_cmp(void *thunk, const void *a, const void *b) {
-    struct zruby_qsort_thunk *t = thunk;
-    return t->cmp(a, b, t->arg);
+/* ruby_qsort sorts itself: qsort_r has a different signature on BSD, macOS and
+ * glibc, and isn't everywhere. A heapsort needs no extra memory, and a raising
+ * comparator just leaves the array partly sorted. */
+static void zruby_qsort_swap(char *a, char *b, size_t size) {
+    while (size--) {
+        char t = *a;
+        *a++ = *b;
+        *b++ = t;
+    }
 }
-#else
-/* glibc declares it only under _GNU_SOURCE. */
-extern void qsort_r(void *, size_t, size_t, int (*)(const void *, const void *, void *), void *);
-#endif
+
+static void zruby_qsort_sift(char *base, size_t root, size_t end, size_t size, int (*cmp)(const void *, const void *, void *), void *d) {
+    while (2 * root + 1 < end) {
+        size_t child = 2 * root + 1;
+        if (child + 1 < end && cmp(base + child * size, base + (child + 1) * size, d) < 0) child++;
+        if (cmp(base + root * size, base + child * size, d) >= 0) return;
+        zruby_qsort_swap(base + root * size, base + child * size, size);
+        root = child;
+    }
+}
 
 void ruby_qsort(void *base, const size_t nel, const size_t size, int (*cmp)(const void *, const void *, void *), void *d) {
-#if defined(__APPLE__) || defined(__FreeBSD__)
-    struct zruby_qsort_thunk thunk = { cmp, d };
-    qsort_r(base, nel, size, &thunk, zruby_qsort_cmp);
-#else
-    qsort_r(base, nel, size, cmp, d);
-#endif
+    char *b = base;
+    if (nel < 2 || size == 0) return;
+    for (size_t i = nel / 2; i-- > 0;) zruby_qsort_sift(b, i, nel, size, cmp, d);
+    for (size_t end = nel - 1; end > 0; end--) {
+        zruby_qsort_swap(b, b + end * size, size);
+        zruby_qsort_sift(b, 0, end, size, cmp, d);
+    }
 }
 
 extern int setenv(const char *, const char *, int);
