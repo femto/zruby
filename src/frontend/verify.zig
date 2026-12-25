@@ -132,7 +132,9 @@ fn checkClosure(mem: std.mem.Allocator, func: *Function, assigned: *const BitSet
 }
 
 /// The env slots `func` reads `depth` frames out, including through its own closures.
+/// An `eval` or `binding` in it can read them all.
 pub fn outerReads(mem: std.mem.Allocator, func: *Function, depth: u16, into: *BitSet) Error!void {
+    if (func.locals_escape) return into.setAll();
     for (func.blocks) |bb| {
         var it = bb.instructionIter(.{});
         while (it.next()) |insn| {
