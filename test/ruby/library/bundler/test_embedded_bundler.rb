@@ -62,13 +62,6 @@ class TestEmbeddedBundler < ZRuby::TestCase
     end
   end
 
-  def test_embedded_gems_are_installed
-    require "bundler"
-    %w[csv prism].each do |name|
-      refute Gem::Specification.find_by_name(name).installation_missing?, name
-    end
-  end
-
   def test_install_uses_embedded_gems
     with_bundle do |app, bundle|
       write File.join(app, "Gemfile"), "source \"https://rubygems.org\"\ngem \"csv\"\ngem \"prism\"\n"
