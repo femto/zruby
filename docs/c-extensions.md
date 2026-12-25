@@ -29,7 +29,8 @@ Rather than pinning heap cells in place or duplicating object fields inside a fa
 ```
 
 ### 1. Value & Handle Encoding
-- **Immediates**: Fixnums, Flonums, `true` (`0x14`), `false` (`0x04`), `nil` (`0x24`), `undef` (`0x1c1c...`), and static symbols pass through **verbatim** between ZRuby `Value` and C `VALUE` without allocating a handle or branching on special constants.
+- **Immediates**: Fixnums, Flonums, `true` (`0x14`), `nil` (`0x24`), `undef` (`0x1c1c...`), and static symbols pass through **verbatim** between ZRuby `Value` and C `VALUE` without allocating a handle.
+- **`false` is 0 in C**: ZRuby's `false` is `0x04`, but `toCValue` hands C `Qfalse = 0` and `toValue` maps 0 back. Extensions test a returned `VALUE` with a bare `if`, as in `if (!rb_obj_is_kind_of(obj, klass))`, which only works when `false` is zero. Inside the VM the bit layout is unchanged.
 - **Heap Objects**: Encoded as `HANDLE_TAG | (slot_index << 3)`, where `HANDLE_TAG = 0x8000_0000_0000_0000`:
   - The low 3 bits are `0b000` (`Value.TAG_MASK`), keeping handles completely disjoint from immediates.
   - Bit 63 (`HANDLE_TAG`) is set, which is never set on user-space native pointers or small stack integers on 64-bit platforms, avoiding false positives during conservative C stack scanning.

@@ -61,6 +61,13 @@ pub const RUBY_T_BIGNUM: usize = 0x0a;
 pub const RUBY_T_FILE: usize = 0x0b;
 pub const RUBY_T_DATA: usize = 0x0c;
 pub const RUBY_T_MATCH: usize = 0x0d;
+/// C sees false as 0, as extensions written for 0 expect (#323).
+pub const c_qfalse: usize = 0;
+
+/// What C sees for an immediate: itself, except `false`, which is `c_qfalse`.
+pub fn immediateToC(v: Value) usize {
+    return if (v == Value.qfalse) c_qfalse else v.raw();
+}
 pub const RUBY_T_COMPLEX: usize = 0x0e;
 pub const RUBY_T_RATIONAL: usize = 0x0f;
 pub const RUBY_T_NIL: usize = 0x11;
@@ -329,13 +336,13 @@ pub const HandlePool = struct {
     }
 
     fn entryMatchesUnlocked(self: *const HandlePool, c_val: usize, v: Value) bool {
-        if (!v.isHeapObject()) return c_val == v.raw();
+        if (!v.isHeapObject()) return c_val == immediateToC(v);
         const slot = self.getSlot(c_val) orelse return false;
         return slot.value == v;
     }
 
     fn toCValueUnlocked(self: *HandlePool, rt: *Runtime, val: Value) !usize {
-        if (!val.isHeapObject()) return val.raw();
+        if (!val.isHeapObject()) return immediateToC(val);
         const idx = try self.acquireIndexUnlocked(rt, val);
         return encodeHandle(idx);
     }
@@ -494,7 +501,7 @@ pub const HandlePool = struct {
     }
 
     pub fn toCValue(self: *HandlePool, rt: *Runtime, val: Value) !usize {
-        if (!val.isHeapObject()) return val.raw();
+        if (!val.isHeapObject()) return immediateToC(val);
         self.acquireLock();
         defer self.releaseLock();
         const idx = try self.acquireIndexUnlocked(rt, val);
@@ -502,7 +509,7 @@ pub const HandlePool = struct {
     }
 
     pub fn toGlobalCValue(self: *HandlePool, rt: *Runtime, val: Value) !usize {
-        if (!val.isHeapObject()) return val.raw();
+        if (!val.isHeapObject()) return immediateToC(val);
         self.acquireLock();
         defer self.releaseLock();
         const idx = try self.acquireIndexUnlocked(rt, val);
@@ -781,12 +788,15 @@ test "handle pool allocates index-based handles, deduplicates, and converts back
     try testing.expect(!pool.isHandleSlot(c_fixnum));
     try testing.expectEqual(fixnum, pool.toValue(c_fixnum));
 
-    // Special constants share ZRuby's native representation
-    for ([_]Value{ .qfalse, .qnil, .qtrue, .qundef }) |special| {
+    // Special constants share ZRuby's native representation, except `false`, which
+    // C sees as 0 so `if (v)` and `RTEST` agree.
+    for ([_]Value{ .qnil, .qtrue, .qundef }) |special| {
         const c_spec = try pool.toCValue(rt, special);
         try testing.expectEqual(special.raw(), c_spec);
         try testing.expectEqual(special, pool.toValue(c_spec));
     }
+    try testing.expectEqual(c_qfalse, try pool.toCValue(rt, Value.qfalse));
+    try testing.expectEqual(Value.qfalse, pool.toValue(c_qfalse));
 }
 
 test "handle pool keeps registered addresses alive even when assigned after registration" {

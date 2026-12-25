@@ -1,5 +1,6 @@
 //! C ABI shims for compiling vendored Onigmo with `-DRUBY`.
-//! Implements CRuby's `st_table` subset via `std.HashMapUnmanaged` and
+//! Implements CRuby's `st_table` subset via `std.HashMapUnmanaged`, as
+//! `zruby_onig_st_*` (see `onigmo-shim/ruby/st.h`), and
 //! provides the few runtime hooks Onigmo references under `#ifdef RUBY`.
 
 const std = @import("std");
@@ -39,7 +40,7 @@ const st_delete: c_int = 2;
 
 const alloc = std.heap.c_allocator;
 
-export fn st_init_table_with_size(hash_type: *const StHashType, size: usize) callconv(.c) ?*StTable {
+export fn zruby_onig_st_init_table_with_size(hash_type: *const StHashType, size: usize) callconv(.c) ?*StTable {
     const impl = alloc.create(StTableImpl) catch return null;
     impl.* = .{ .ctx = .{ .hash_type = hash_type } };
     if (size > 0) {
@@ -57,7 +58,7 @@ export fn st_init_table_with_size(hash_type: *const StHashType, size: usize) cal
     return table;
 }
 
-export fn st_lookup(table: *StTable, key: usize, value: ?*usize) callconv(.c) c_int {
+export fn zruby_onig_st_lookup(table: *StTable, key: usize, value: ?*usize) callconv(.c) c_int {
     const impl = table.impl;
     if (impl.map.getContext(key, impl.ctx)) |v| {
         if (value) |out| out.* = v;
@@ -66,7 +67,7 @@ export fn st_lookup(table: *StTable, key: usize, value: ?*usize) callconv(.c) c_
     return 0;
 }
 
-export fn st_insert(table: *StTable, key: usize, value: usize) callconv(.c) c_int {
+export fn zruby_onig_st_insert(table: *StTable, key: usize, value: usize) callconv(.c) c_int {
     const impl = table.impl;
     const gop = impl.map.getOrPutContext(alloc, key, impl.ctx) catch return 0;
     gop.value_ptr.* = value;
@@ -74,7 +75,7 @@ export fn st_insert(table: *StTable, key: usize, value: usize) callconv(.c) c_in
     return if (gop.found_existing) 1 else 0;
 }
 
-export fn st_foreach(
+export fn zruby_onig_st_foreach(
     table: *StTable,
     func: *const fn (usize, usize, usize) callconv(.c) c_int,
     arg: usize,
@@ -94,7 +95,7 @@ export fn st_foreach(
     return 0;
 }
 
-export fn st_free_table(table: *StTable) callconv(.c) void {
+export fn zruby_onig_st_free_table(table: *StTable) callconv(.c) void {
     table.impl.map.deinit(alloc);
     alloc.destroy(table.impl);
     alloc.destroy(table);

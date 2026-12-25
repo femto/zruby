@@ -94,6 +94,13 @@ typedef pid_t rb_pid_t;
 #define PRIuVALUE PRI_LONG_PREFIX"u"
 #define PRIxVALUE PRI_LONG_PREFIX"x"
 #define PRIsVALUE PRI_LONG_PREFIX"i"
+#define PRI_SIZE_PREFIX "z"
+#define PRIdSIZE PRI_SIZE_PREFIX"d"
+#define PRIiSIZE PRI_SIZE_PREFIX"i"
+#define PRIoSIZE PRI_SIZE_PREFIX"o"
+#define PRIuSIZE PRI_SIZE_PREFIX"u"
+#define PRIxSIZE PRI_SIZE_PREFIX"x"
+#define PRIXSIZE PRI_SIZE_PREFIX"X"
 
 #ifndef ANYARGS
 #ifdef __cplusplus
@@ -104,9 +111,48 @@ typedef pid_t rb_pid_t;
 #endif
 #define RUBY_METHOD_FUNC(func) ((VALUE (*)(ANYARGS))(func))
 
-/* Special constants matching ZRuby's Value tags */
+#ifndef LONG_LONG
+#define LONG_LONG long long
+#endif
+
+/* Locale-insensitive ctype: ASCII only, whatever the C locale says. */
+static inline int rb_isascii(int c) { return '\0' <= c && c <= '\x7f'; }
+static inline int rb_isupper(int c) { return 'A' <= c && c <= 'Z'; }
+static inline int rb_islower(int c) { return 'a' <= c && c <= 'z'; }
+static inline int rb_isalpha(int c) { return rb_isupper(c) || rb_islower(c); }
+static inline int rb_isdigit(int c) { return '0' <= c && c <= '9'; }
+static inline int rb_isalnum(int c) { return rb_isalpha(c) || rb_isdigit(c); }
+static inline int rb_isxdigit(int c) { return rb_isdigit(c) || ('A' <= c && c <= 'F') || ('a' <= c && c <= 'f'); }
+static inline int rb_isblank(int c) { return c == ' ' || c == '\t'; }
+static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
+static inline int rb_iscntrl(int c) { return ('\0' <= c && c < ' ') || c == '\x7f'; }
+static inline int rb_isprint(int c) { return ' ' <= c && c <= '\x7e'; }
+static inline int rb_isgraph(int c) { return '!' <= c && c <= '\x7e'; }
+static inline int rb_ispunct(int c) { return rb_isgraph(c) && !rb_isalnum(c); }
+static inline int rb_toupper(int c) { return rb_islower(c) ? (c & 0x5f) : c; }
+static inline int rb_tolower(int c) { return rb_isupper(c) ? (c | 0x20) : c; }
+#ifndef ISPRINT
+#define ISASCII  rb_isascii
+#define ISPRINT  rb_isprint
+#define ISGRAPH  rb_isgraph
+#define ISSPACE  rb_isspace
+#define ISUPPER  rb_isupper
+#define ISLOWER  rb_islower
+#define ISALNUM  rb_isalnum
+#define ISALPHA  rb_isalpha
+#define ISDIGIT  rb_isdigit
+#define ISXDIGIT rb_isxdigit
+#define ISBLANK  rb_isblank
+#define ISCNTRL  rb_iscntrl
+#define ISPUNCT  rb_ispunct
+#endif
+#define TOUPPER rb_toupper
+#define TOLOWER rb_tolower
+
+/* Special constants matching ZRuby's Value tags, except false: C sees it as 0,
+   so `if (v)` on a returned VALUE tests truthiness the way extensions expect. */
 enum ruby_special_consts {
-    RUBY_Qfalse = 0x04,
+    RUBY_Qfalse = 0x00,
     RUBY_Qtrue  = 0x14,
     RUBY_Qnil   = 0x24,
 
@@ -190,7 +236,7 @@ enum ruby_value_type {
 #define T_MASK   RUBY_T_MASK
 
 /* Immediate and type predicates */
-#define RB_TEST(v) ((VALUE)(v) != 0 && (VALUE)(v) != RUBY_Qfalse && (VALUE)(v) != RUBY_Qnil && (VALUE)(v) != RUBY_Qundef)
+#define RB_TEST(v) ((VALUE)(v) != RUBY_Qfalse && (VALUE)(v) != RUBY_Qnil && (VALUE)(v) != RUBY_Qundef)
 #define RTEST(v) RB_TEST(v)
 #define RB_NIL_P(v) ((VALUE)(v) == RUBY_Qnil)
 #define NIL_P(v) RB_NIL_P(v)
@@ -344,6 +390,7 @@ VALUE rb_Integer(VALUE val);
 VALUE rb_Float(VALUE val);
 
 #define NUM2LONG(v) (RB_FIXNUM_P(v) ? RB_FIX2LONG(v) : rb_num2long(v))
+#define RB_NUM2LONG(v) NUM2LONG(v)
 #define NUM2ULONG(v) rb_num2ulong(v)
 #define NUM2INT(v) (RB_FIXNUM_P(v) ? RB_FIX2INT(v) : rb_num2int(v))
 #define NUM2UINT(v) rb_num2uint(v)
@@ -482,6 +529,7 @@ const VALUE *rb_rarray_const_ptr(VALUE ary);
 VALUE rb_ary_entry(VALUE ary, long offset);
 
 #define RARRAY_LEN(a) rb_rarray_len(a)
+static inline long rb_array_len(VALUE ary) { return RARRAY_LEN(ary); }
 #define RARRAY_LENINT(a) ((int)RARRAY_LEN(a))
 #define RARRAY_CONST_PTR(a) rb_rarray_const_ptr(a)
 #define RARRAY_AREF(a, i) rb_ary_entry((a), (i))
@@ -500,6 +548,8 @@ VALUE rb_usascii_str_new_cstr(const char *ptr);
 VALUE rb_utf8_str_new(const char *ptr, long len);
 VALUE rb_utf8_str_new_cstr(const char *ptr);
 #define rb_utf8_str_new_lit(str) rb_utf8_str_new((str), (long)sizeof(str) - 1)
+/* ZRuby strings own their bytes, so a static one is a copy like any other. */
+#define rb_utf8_str_new_static(str, len) rb_utf8_str_new((str), (len))
 VALUE rb_filesystem_str_new_cstr(const char *ptr);
 
 VALUE rb_str_buf_new(long capa);
@@ -515,6 +565,7 @@ VALUE rb_str_append(VALUE str, VALUE str2);
 VALUE rb_str_concat(VALUE str, VALUE str2);
 VALUE rb_str_plus(VALUE str1, VALUE str2);
 VALUE rb_str_dup(VALUE str);
+VALUE rb_str_freeze(VALUE str);
 VALUE rb_str_new_frozen(VALUE str);
 #define rb_str_new4 rb_str_new_frozen
 #define rb_str_dup_frozen rb_str_new_frozen
@@ -677,6 +728,13 @@ VALUE rb_funcallv_kw(VALUE recv, ID mid, int argc, const VALUE *argv, int kw_spl
 #define RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg) \
     VALUE yielded_arg, VALUE callback_arg, int argc, const VALUE *argv, VALUE blockarg
 typedef VALUE (*rb_block_call_func_t)(VALUE yielded_arg, VALUE callback_arg, int argc, const VALUE *argv, VALUE blockarg);
+typedef VALUE rb_block_call_func(VALUE yielded_arg, VALUE callback_arg, int argc, const VALUE *argv, VALUE blockarg);
+VALUE rb_catch(const char *tag, rb_block_call_func_t func, VALUE data);
+VALUE rb_catch_obj(VALUE tag, rb_block_call_func_t func, VALUE data);
+NORETURN(void rb_throw(const char *tag, VALUE val));
+NORETURN(void rb_throw_obj(VALUE tag, VALUE val));
+NORETURN(void rb_iter_break(void));
+NORETURN(void rb_iter_break_value(VALUE val));
 VALUE rb_block_call(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_call_func_t proc, VALUE data2);
 
 #define INTEGER_PACK_MSWORD_FIRST 0x01
@@ -733,7 +791,19 @@ VALUE rb_ivar_defined(VALUE obj, ID id);
 VALUE rb_attr_get(VALUE obj, ID id);
 VALUE rb_obj_alloc(VALUE klass);
 VALUE rb_obj_class(VALUE obj);
-#define CLASS_OF(obj) rb_obj_class(obj)
+VALUE rb_class_of(VALUE obj);
+VALUE rb_ary_subseq(VALUE ary, long beg, long len);
+VALUE rb_ary_includes(VALUE ary, VALUE item);
+VALUE rb_hash_clear(VALUE hash);
+VALUE rb_str_split(VALUE str, const char *sep);
+int rb_range_values(VALUE range, VALUE *begp, VALUE *endp, int *exclp);
+VALUE rb_range_beg_len(VALUE range, long *begp, long *lenp, long len, int err);
+void rb_need_block(void);
+NORETURN(void rb_memerror(void));
+#define CONST_ID(var, str) \
+    do { static ID zruby_const_id_; if (!zruby_const_id_) zruby_const_id_ = rb_intern(str); (var) = zruby_const_id_; } while (0)
+#define CLASS_OF(obj) rb_class_of(obj)
+#define RBASIC_CLASS(obj) rb_class_of(obj)
 const char *rb_obj_classname(VALUE obj);
 const char *rb_class2name(VALUE klass);
 VALUE rb_obj_is_kind_of(VALUE obj, VALUE klass);
@@ -766,6 +836,37 @@ VALUE rb_exc_new(VALUE etype, const char *ptr, long len);
 VALUE rb_exc_new_cstr(VALUE etype, const char *s);
 #define rb_exc_new2 rb_exc_new_cstr
 VALUE rb_exc_new_str(VALUE etype, VALUE str);
+#define rb_exc_new3 rb_exc_new_str
+
+/* Numeric coercion, Rational, Bignum */
+VALUE rb_num_coerce_bin(VALUE x, VALUE y, ID func);
+VALUE rb_num_coerce_cmp(VALUE x, VALUE y, ID func);
+VALUE rb_num_coerce_relop(VALUE x, VALUE y, ID func);
+VALUE rb_to_int(VALUE val);
+VALUE rb_Rational(VALUE num, VALUE den);
+#define rb_Rational1(x) rb_Rational((x), INT2FIX(1))
+#define rb_Rational2(x, y) rb_Rational((x), (y))
+VALUE rb_rational_new(VALUE num, VALUE den);
+#define rb_rational_new1(x) rb_rational_new((x), INT2FIX(1))
+#define rb_rational_new2(x, y) rb_rational_new((x), (y))
+VALUE rb_rational_num(VALUE rat);
+VALUE rb_rational_den(VALUE rat);
+VALUE rb_big_cmp(VALUE x, VALUE y);
+VALUE rb_big2str(VALUE x, int base);
+int rb_big_sign(VALUE x);
+#define RBIGNUM_SIGN(b) rb_big_sign(b)
+#define RBIGNUM_POSITIVE_P(b) (RBIGNUM_SIGN(b) != 0)
+#define RBIGNUM_NEGATIVE_P(b) (RBIGNUM_SIGN(b) == 0)
+double rb_float_value(VALUE v);
+#define RFLOAT_VALUE(v) rb_float_value(v)
+short rb_num2short(VALUE v);
+unsigned short rb_num2ushort(VALUE v);
+#define NUM2SHORT(v) rb_num2short(v)
+#define NUM2USHORT(v) rb_num2ushort(v)
+VALUE rb_class_name(VALUE klass);
+VALUE rb_class_path(VALUE klass);
+void rb_must_asciicompat(VALUE str);
+static inline VALUE rb_special_const_p(VALUE v) { return RB_SPECIAL_CONST_P(v) ? Qtrue : Qfalse; }
 NORETURN(void rb_sys_fail(const char *mesg));
 NORETURN(void rb_sys_fail_str(VALUE mesg));
 NORETURN(void rb_syserr_fail(int e, const char *mesg));
@@ -805,6 +906,8 @@ extern VALUE rb_cRange;
 extern VALUE rb_cStruct;
 extern VALUE rb_cIO;
 extern VALUE rb_cTime;
+extern VALUE rb_cRational;
+extern VALUE rb_cRandom;
 extern VALUE rb_cEncoding;
 
 extern VALUE rb_mKernel;
@@ -824,6 +927,7 @@ extern VALUE rb_eArgError;
 extern VALUE rb_eIndexError;
 extern VALUE rb_eKeyError;
 extern VALUE rb_eRangeError;
+extern VALUE rb_eFloatDomainError;
 extern VALUE rb_eNameError;
 extern VALUE rb_eNoMethodError;
 extern VALUE rb_eNotImpError;

@@ -160,6 +160,9 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["CPP"] = {[cpp]s}
         \\  CONFIG["CXX"] = {[cxx]s}
         \\  CONFIG["CFLAGS"] = ""
+        \\  # Empty, but there: an extconf may read or append to them.
+        \\  %w[optflags debugflags cflags cxxflags cppflags].each {{ |k| CONFIG[k] = "" }}
+        \\  CONFIG["ARFLAGS"] = "rcu "
         \\  CONFIG["CCDLFLAGS"] = "-fPIC"
         \\  CONFIG["CXXFLAGS"] = ""
         \\  CONFIG["ARCH_FLAG"] = ""
@@ -710,6 +713,7 @@ fn builtinsDataSource(
     addPsychSource(b, builtins_mod);
     addRbsSource(b, builtins_mod);
     builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const mod = b.createModule(.{
         .root_source_file = b.path("tool/genbuiltins/main.zig"),
@@ -787,6 +791,9 @@ fn builtinsDataSource(
     run.addFileArg(b.path("test/cruby/ext/pty/lib/expect.rb"));
     run.addArgs(&.{ "--embed-files", "headers", ".h" });
     run.addDirectoryArg(b.path("src/capi/include"));
+    // A directory argument is hashed by its path, so edits to a header would
+    // otherwise leave the embedded copy stale.
+    addDirectoryInputs(b, run, "src/capi/include");
     // Bundler reads these relative to its own source, which isn't on disk.
     run.addArgs(&.{ "--embed-files", "bundler_templates", "" });
     run.addDirectoryArg(b.path("test/cruby/lib/bundler/templates"));
@@ -1086,6 +1093,7 @@ pub fn build(b: *std.Build) void {
     addPsychSource(b, exe_mod);
     addRbsSource(b, exe_mod);
     exe_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    exe_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const exe = b.addExecutable(.{
         .name = "zruby",
@@ -1211,6 +1219,7 @@ pub fn build(b: *std.Build) void {
     addPsychSource(b, exe_test_mod);
     addRbsSource(b, exe_test_mod);
     exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const exe_unit_tests = b.addTest(.{
         .root_module = exe_test_mod,

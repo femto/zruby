@@ -34,6 +34,7 @@ void rb_enc_coderange_clear(VALUE obj);
 rb_encoding *rb_enc_get(VALUE obj);
 rb_encoding *rb_enc_from_index(int idx);
 int rb_enc_to_index(const rb_encoding *enc);
+ID rb_intern3(const char *name, long len, rb_encoding *enc);
 int rb_enc_find_index(const char *name);
 rb_encoding *rb_enc_find(const char *name);
 VALUE rb_enc_from_encoding(const rb_encoding *enc);

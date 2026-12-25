@@ -1,0 +1,18 @@
+#ifndef ZRUBY_RUBY_RE_H
+#define ZRUBY_RUBY_RE_H 1
+
+#include "../ruby.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+VALUE rb_reg_new_str(VALUE src, int opts);
+VALUE rb_reg_new(const char *src, long len, int opts);
+VALUE rb_reg_match(VALUE re, VALUE str);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ZRUBY_RUBY_RE_H */

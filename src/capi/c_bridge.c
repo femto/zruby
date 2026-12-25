@@ -36,6 +36,25 @@ __attribute__((noreturn)) void zruby_raise_jump(void) {
 /* argv[i], or nil past argc. */
 #define ARG(i) (argc > (i) ? argv[(i)] : ZRUBY_Qnil)
 
+/* `zruby_call_c_func` for an `rb_block_call_func`: the block runs under its own
+ * jump point, so a raise or throw out of it lands back in the Zig that called it. */
+int zruby_call_block_func(void *func_ptr, VALUE yielded, VALUE data2, int argc, const VALUE *argv, VALUE blockarg, VALUE *out_val) {
+    jmp_buf jb;
+    void **volatile slot = zruby_current_jmp_slot();
+    void *volatile prev = slot ? *slot : NULL;
+    if (slot) *slot = &jb;
+
+    if (setjmp(jb) != 0) {
+        if (slot) *slot = prev;
+        return 1;
+    }
+
+    VALUE (*f)(VALUE, VALUE, int, const VALUE *, VALUE) = (VALUE (*)(VALUE, VALUE, int, const VALUE *, VALUE))func_ptr;
+    *out_val = f(yielded, data2, argc, argv, blockarg);
+    if (slot) *slot = prev;
+    return 0;
+}
+
 int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VALUE *argv, VALUE *out_val) {
     jmp_buf jb;
     void **volatile slot = zruby_current_jmp_slot();
@@ -717,8 +736,307 @@ extern VALUE rb_cTime;
 extern VALUE rb_mWaitReadable;
 extern VALUE rb_mWaitWritable;
 extern VALUE ruby_verbose;
+extern void rb_num_coerce_bin(void);
+extern void rb_num_coerce_cmp(void);
+extern void rb_num_coerce_relop(void);
+extern void rb_to_int(void);
+extern void rb_Rational(void);
+extern void rb_rational_new(void);
+extern void rb_rational_num(void);
+extern void rb_rational_den(void);
+extern void rb_class_name(void);
+extern void rb_class_path(void);
+extern void rb_big_cmp(void);
+extern void rb_big2str(void);
+extern void rb_big_sign(void);
+extern void rb_float_value(void);
+extern void rb_num2short(void);
+extern void rb_num2ushort(void);
+extern void rb_must_asciicompat(void);
+extern void rb_class_of(void);
+extern void rb_str_freeze(void);
+extern void rb_ary_includes(void);
+extern void rb_intern3(void);
+extern void rb_hash_clear(void);
+extern void rb_reg_new_str(void);
+extern void rb_reg_new(void);
+extern void rb_reg_match(void);
+extern void rb_need_block(void);
+extern void rb_memerror(void);
+extern void rb_str_split(void);
+extern void rb_range_values(void);
+extern void rb_range_beg_len(void);
+extern void st_init_table(void);
+extern void st_init_table_with_size(void);
+extern void st_init_numtable(void);
+extern void st_init_numtable_with_size(void);
+extern void st_init_strtable(void);
+extern void st_init_strtable_with_size(void);
+extern void st_init_strcasetable(void);
+extern void st_init_strcasetable_with_size(void);
+extern void st_free_table(void);
+extern void st_clear(void);
+extern void st_memsize(void);
+extern void st_copy(void);
+extern void st_insert(void);
+extern void st_add_direct(void);
+extern void st_lookup(void);
+extern void st_get_key(void);
+extern void st_delete(void);
+extern void st_update(void);
+extern void st_foreach(void);
+extern void st_foreach_safe(void);
+extern void st_numcmp(void);
+extern void st_numhash(void);
+extern void st_locale_insensitive_strcasecmp(void);
+extern void st_locale_insensitive_strncasecmp(void);
+extern void rb_iter_break_value(void);
+extern void rb_iter_break(void);
+extern void rb_catch_obj(void);
+extern void rb_catch(void);
+extern void rb_throw_obj(void);
+extern void rb_throw(void);
+extern void rb_ary_subseq(void);
+extern void rb_check_funcall(void);
+extern void rb_filesystem_str_new_cstr(void);
+extern void rb_io_fmode_oflags(void);
+extern VALUE rb_eFloatDomainError;
+extern VALUE rb_cRational;
+extern VALUE rb_cRandom;
+
+/* ruby/util.h, after CRuby's util.c. `ruby_xmalloc` is declared above only to be
+ * kept, so call it through its real type. */
+#define zruby_xmalloc(n) (((void *(*)(size_t))ruby_xmalloc)(n))
+
+static const signed char zruby_digit36[256] = {
+    ['0'] = 0, ['1'] = 1, ['2'] = 2, ['3'] = 3, ['4'] = 4, ['5'] = 5, ['6'] = 6, ['7'] = 7, ['8'] = 8, ['9'] = 9,
+    ['a'] = 10, ['b'] = 11, ['c'] = 12, ['d'] = 13, ['e'] = 14, ['f'] = 15, ['g'] = 16, ['h'] = 17, ['i'] = 18,
+    ['j'] = 19, ['k'] = 20, ['l'] = 21, ['m'] = 22, ['n'] = 23, ['o'] = 24, ['p'] = 25, ['q'] = 26, ['r'] = 27,
+    ['s'] = 28, ['t'] = 29, ['u'] = 30, ['v'] = 31, ['w'] = 32, ['x'] = 33, ['y'] = 34, ['z'] = 35,
+    ['A'] = 10, ['B'] = 11, ['C'] = 12, ['D'] = 13, ['E'] = 14, ['F'] = 15, ['G'] = 16, ['H'] = 17, ['I'] = 18,
+    ['J'] = 19, ['K'] = 20, ['L'] = 21, ['M'] = 22, ['N'] = 23, ['O'] = 24, ['P'] = 25, ['Q'] = 26, ['R'] = 27,
+    ['S'] = 28, ['T'] = 29, ['U'] = 30, ['V'] = 31, ['W'] = 32, ['X'] = 33, ['Y'] = 34, ['Z'] = 35,
+};
+
+static int zruby_digit_value(unsigned char c) {
+    int d = zruby_digit36[c];
+    /* The table is zero-filled: only '0' really means 0. */
+    return (d == 0 && c != '0') ? -1 : d;
+}
+
+unsigned long ruby_scan_digits(const char *str, long len, int base, size_t *retlen, int *overflow) {
+    const char *start = str;
+    unsigned long ret = 0, x;
+    unsigned long mul_overflow = (~(unsigned long)0) / base;
+
+    *overflow = 0;
+    if (!len) {
+        *retlen = 0;
+        return 0;
+    }
+    do {
+        int d = zruby_digit_value((unsigned char)*str++);
+        if (d == -1 || base <= d) {
+            --str;
+            break;
+        }
+        if (mul_overflow < ret) *overflow = 1;
+        ret *= base;
+        x = ret;
+        ret += d;
+        if (ret < x) *overflow = 1;
+    } while (len < 0 || --len);
+    *retlen = str - start;
+    return ret;
+}
+
+unsigned long ruby_scan_oct(const char *start, size_t len, size_t *retlen) {
+    int overflow;
+    return ruby_scan_digits(start, (long)len, 8, retlen, &overflow);
+}
+
+unsigned long ruby_scan_hex(const char *start, size_t len, size_t *retlen) {
+    int overflow;
+    return ruby_scan_digits(start, (long)len, 16, retlen, &overflow);
+}
+
+/* ruby_qsort sorts itself: qsort_r has a different signature on BSD, macOS and
+ * glibc, and isn't everywhere. A heapsort needs no extra memory, and a raising
+ * comparator just leaves the array partly sorted. */
+static void zruby_qsort_swap(char *a, char *b, size_t size) {
+    while (size--) {
+        char t = *a;
+        *a++ = *b;
+        *b++ = t;
+    }
+}
+
+static void zruby_qsort_sift(char *base, size_t root, size_t end, size_t size, int (*cmp)(const void *, const void *, void *), void *d) {
+    while (2 * root + 1 < end) {
+        size_t child = 2 * root + 1;
+        if (child + 1 < end && cmp(base + child * size, base + (child + 1) * size, d) < 0) child++;
+        if (cmp(base + root * size, base + child * size, d) >= 0) return;
+        zruby_qsort_swap(base + root * size, base + child * size, size);
+        root = child;
+    }
+}
+
+void ruby_qsort(void *base, const size_t nel, const size_t size, int (*cmp)(const void *, const void *, void *), void *d) {
+    char *b = base;
+    if (nel < 2 || size == 0) return;
+    for (size_t i = nel / 2; i-- > 0;) zruby_qsort_sift(b, i, nel, size, cmp, d);
+    for (size_t end = nel - 1; end > 0; end--) {
+        zruby_qsort_swap(b, b + end * size, size);
+        zruby_qsort_sift(b, 0, end, size, cmp, d);
+    }
+}
+
+extern int setenv(const char *, const char *, int);
+extern int unsetenv(const char *);
+extern char *getcwd(char *, size_t);
+
+void ruby_setenv(const char *key, const char *val) {
+    if (val) setenv(key, val, 1);
+    else unsetenv(key);
+}
+
+void ruby_unsetenv(const char *key) {
+    unsetenv(key);
+}
+
+char *ruby_strdup(const char *str) {
+    size_t len = strlen(str) + 1;
+    char *dst = zruby_xmalloc(len);
+    memcpy(dst, str, len);
+    return dst;
+}
+
+char *ruby_getcwd(void) {
+    char *cwd = getcwd(NULL, 0);
+    if (!cwd) return NULL;
+    char *dst = ruby_strdup(cwd);
+    free(cwd);
+    return dst;
+}
+
+double ruby_strtod(const char *str, char **endptr) {
+    return strtod(str, endptr);
+}
+
+void ruby_each_words(const char *str, void (*func)(const char *, int, void *), void *arg) {
+    const char *end;
+    if (!str) return;
+    for (; *str; str = end) {
+        while (*str == ' ' || ('\t' <= *str && *str <= '\r') || *str == ',') str++;
+        if (!*str) break;
+        end = str;
+        while (*end && !(*end == ' ' || ('\t' <= *end && *end <= '\r')) && *end != ',') end++;
+        func(str, (int)(end - str), arg);
+    }
+}
+
+/* ruby/vm.h: hooks for when the VM goes away, run from libc's atexit. */
+typedef struct rb_vm_struct ruby_vm_t;
+typedef void zruby_vm_exit_hook(ruby_vm_t *);
+static zruby_vm_exit_hook **zruby_vm_exit_hooks;
+static int zruby_vm_exit_hook_count, zruby_vm_exit_hook_capa;
+
+static void zruby_run_vm_exit_hooks(void) {
+    while (zruby_vm_exit_hook_count > 0) zruby_vm_exit_hooks[--zruby_vm_exit_hook_count](NULL);
+}
+
+void ruby_vm_at_exit(zruby_vm_exit_hook *func) {
+    if (zruby_vm_exit_hook_count == zruby_vm_exit_hook_capa) {
+        int capa = zruby_vm_exit_hook_capa ? zruby_vm_exit_hook_capa * 2 : 8;
+        zruby_vm_exit_hook **hooks = realloc(zruby_vm_exit_hooks, (size_t)capa * sizeof(*hooks));
+        if (!hooks) rb_memerror();
+        if (!zruby_vm_exit_hooks) atexit(zruby_run_vm_exit_hooks);
+        zruby_vm_exit_hooks = hooks;
+        zruby_vm_exit_hook_capa = capa;
+    }
+    zruby_vm_exit_hooks[zruby_vm_exit_hook_count++] = func;
+}
 
 __attribute__((used)) void * const zruby_keep_symbols[] = {
+    (void *)ruby_vm_at_exit,
+    (void *)rb_num_coerce_bin,
+    (void *)rb_num_coerce_cmp,
+    (void *)rb_num_coerce_relop,
+    (void *)rb_to_int,
+    (void *)rb_Rational,
+    (void *)rb_rational_new,
+    (void *)rb_rational_num,
+    (void *)rb_rational_den,
+    (void *)rb_class_name,
+    (void *)rb_class_path,
+    (void *)rb_big_cmp,
+    (void *)rb_big2str,
+    (void *)rb_big_sign,
+    (void *)rb_float_value,
+    (void *)rb_num2short,
+    (void *)rb_num2ushort,
+    (void *)rb_must_asciicompat,
+    (void *)rb_class_of,
+    (void *)rb_str_freeze,
+    (void *)rb_ary_includes,
+    (void *)rb_intern3,
+    (void *)rb_hash_clear,
+    (void *)rb_reg_new_str,
+    (void *)rb_reg_new,
+    (void *)rb_reg_match,
+    (void *)rb_need_block,
+    (void *)rb_memerror,
+    (void *)rb_str_split,
+    (void *)rb_range_values,
+    (void *)rb_range_beg_len,
+    (void *)st_init_table,
+    (void *)st_init_table_with_size,
+    (void *)st_init_numtable,
+    (void *)st_init_numtable_with_size,
+    (void *)st_init_strtable,
+    (void *)st_init_strtable_with_size,
+    (void *)st_init_strcasetable,
+    (void *)st_init_strcasetable_with_size,
+    (void *)st_free_table,
+    (void *)st_clear,
+    (void *)st_memsize,
+    (void *)st_copy,
+    (void *)st_insert,
+    (void *)st_add_direct,
+    (void *)st_lookup,
+    (void *)st_get_key,
+    (void *)st_delete,
+    (void *)st_update,
+    (void *)st_foreach,
+    (void *)st_foreach_safe,
+    (void *)st_numcmp,
+    (void *)st_numhash,
+    (void *)st_locale_insensitive_strcasecmp,
+    (void *)st_locale_insensitive_strncasecmp,
+    (void *)rb_iter_break_value,
+    (void *)rb_iter_break,
+    (void *)rb_catch_obj,
+    (void *)rb_catch,
+    (void *)rb_throw_obj,
+    (void *)rb_throw,
+    (void *)rb_ary_subseq,
+    (void *)zruby_call_block_func,
+    (void *)rb_check_funcall,
+    (void *)rb_filesystem_str_new_cstr,
+    (void *)rb_io_fmode_oflags,
+    (void *)&rb_eFloatDomainError,
+    (void *)&rb_cRational,
+    (void *)&rb_cRandom,
+    (void *)ruby_scan_digits,
+    (void *)ruby_scan_oct,
+    (void *)ruby_scan_hex,
+    (void *)ruby_qsort,
+    (void *)ruby_setenv,
+    (void *)ruby_unsetenv,
+    (void *)ruby_strdup,
+    (void *)ruby_getcwd,
+    (void *)ruby_strtod,
+    (void *)ruby_each_words,
     (void *)zruby_call_c_func,
     (void *)zruby_raise_jump,
     (void *)rb_raise,
