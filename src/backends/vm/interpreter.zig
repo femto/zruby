@@ -4505,35 +4505,23 @@ pub const VM = struct {
             const def = method.cast(RMethod).body();
             if (def.kind == .bmethod) try def.checkRactor(self.rt);
         }
-        // `arg(0)` is the receiver, so args get one slot fewer. This re-entrant entry
-        // stages straight into the register window and does not spill, so it caps at
-        // `max_args`. A Ruby call never reaches here — those go through the interpreter's
-        // Call opcode, which spills a wide call to the stack — so only a native caller
-        // can arrive over-wide, and this turns that into a raise rather than an
-        // out-of-bounds write.
-        if (args.len + 1 > lir.max_args) {
-            return self.rt.raiseWith(self.rt.eArgumentError, "too many arguments for a re-entrant call");
-        }
-
+        const window = CallConv.window;
         var iseq = method_mod.codeIseq(method).cast(RISeq);
         const bm = isBmethod(method);
         const ar = iseq.arity;
         const callee_argc = ar.argc();
-        const callee_overflow = if (callee_argc > lir.max_args) callee_argc - lir.max_args else 0;
+        const callee_overflow = CallConv.overflowFor(callee_argc -| 1);
 
         if (@frameAddress() < self.ec.cstack_limit +| cstack_headroom) return self.overflow();
-
-        // The saved register file sits at `entry_sp`; the frame goes above it (with room
-        // for any overflow parameters the callee expects).
-        const base_sp = self.ec.sp + lir.total_regs;
-        const frame_at = base_sp + (if (callee_overflow > 0) callee_overflow + 1 else 0);
-        if (frame_at + frame_header_len > self.ec.stack.len) return self.overflow();
 
         // Read out before the file is touched: `args` may alias `self.ec.regs`, and
         // one argument's register can be another's destination.
         var staged: [lir.max_args]Value = undefined;
         staged[0] = recv;
-        for (args, 0..) |a, i| staged[i + 1] = a;
+        const in_regs = @min(args.len, window);
+        @memcpy(staged[1..][0..in_regs], args[0..in_regs]);
+        // The arguments past the window, which go to the stack below the frame.
+        var tail = args[in_regs..];
 
         const is_lambda = method.isLayout(.block) and method.cast(RBlock).isLambda();
         var given = args.len;
@@ -4569,22 +4557,33 @@ pub const VM = struct {
                     staged[1] = only.get();
                 }
                 if (blockAutosplatLen(ar, staged[1])) |n| {
-                    if (n + 1 > lir.max_args) {
-                        return self.rt.raisef(self.rt.eNotImplementedError, "a block auto-splat wider than {d} arguments is not supported yet", .{lir.max_args - 1});
-                    }
-                    for (staged[1].cast(RArray).slice(), 0..) |elem, i| staged[i + 1] = elem;
+                    const items = staged[1].cast(RArray).slice()[0..n];
+                    const lead = @min(n, window);
+                    @memcpy(staged[1..][0..lead], items[0..lead]);
+                    tail = items[lead..];
                     given = n;
                 }
             }
             // With optionals or posts after a rest, the posts need their nils too,
             // and a rest-less proc drops what it has no parameter for.
             const wanted: usize = if (ar.optional > 0 or (ar.has_rest and ar.post > 0)) ar.minPositional() else ar.required;
-            const fill_to = @min(wanted, lir.max_args - 1);
+            const fill_to = @min(wanted, window);
             while (given < fill_to) : (given += 1) staged[given + 1] = .qnil;
-            if (ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {
+            if (given > window or ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {
                 if (ar.maxPositional()) |max| given = @min(given, max);
             }
         }
+
+        // The saved register file sits at `entry_sp`, then the overflow arguments with
+        // their count on top, then the frame.
+        const given_overflow = CallConv.overflowFor(given);
+        const overflow_len = @max(given_overflow, callee_overflow);
+        const base_sp = self.ec.sp + lir.total_regs;
+        const frame_at = base_sp + (if (overflow_len > 0) overflow_len + 1 else 0);
+        if (frame_at + frame_header_len > self.ec.stack.len or given + 1 > FrameCall.max_argc) return self.overflow();
+        @memset(self.ec.stack[base_sp..frame_at], .qnil);
+        @memcpy(self.ec.stack[base_sp..][0..given_overflow], tail[0..given_overflow]);
+        if (given_overflow > 0) self.ec.stack[base_sp + given_overflow] = Value.fromInt(@intCast(given_overflow));
 
         const entry_sp = self.ec.sp;
         const entry_fp = self.ec.fp;
@@ -4595,7 +4594,7 @@ pub const VM = struct {
         }
         @memcpy(self.ec.stack[entry_sp..][0..lir.total_regs], &self.ec.regs);
 
-        for (staged[0 .. given + 1], 0..) |val, i| {
+        for (staged[0..@min(given + 1, lir.max_args)], 0..) |val, i| {
             self.ec.regs[lir.arg(@intCast(i))] = val;
         }
 
@@ -4631,7 +4630,7 @@ pub const VM = struct {
         var cc = CallConv{
             .vm = self,
             .base_sp = base_sp,
-            .sp = base_sp,
+            .sp = if (given_overflow > 0) base_sp + given_overflow + 1 else base_sp,
             .given = @intCast(given),
         };
         const callee_kw = iseq.kwNameSlice();
@@ -4645,11 +4644,11 @@ pub const VM = struct {
         } else if (callee_kw.len > 0) {
             if (is_lambda and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.bindKeywords(ar, given, &.{}, callee_kw);
-            if (method.isLayout(.block) and !is_lambda) cc.fill(CallConv.window, ar.required, .qnil);
+            if (method.isLayout(.block) and !is_lambda) cc.fill(@max(window, given), ar.required, .qnil);
         } else {
             if (is_lambda and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.fillAbsentParams(ar, given);
-            if (method.isLayout(.block) and !is_lambda) cc.fill(CallConv.window, ar.required, .qnil);
+            if (method.isLayout(.block) and !is_lambda) cc.fill(@max(window, given), ar.required, .qnil);
         }
         if (cc.rest_prebuilt) {
             self.ec.stack[frame_at + frame_ret_pc] = (FrameCall{
@@ -4659,6 +4658,10 @@ pub const VM = struct {
                 .callee_overflow = @intCast(@min(callee_overflow, 255)),
             }).toValue();
         }
+
+        // The callee finds its overflow by counting back from its frame.
+        const incoming = if (ar.has_rest and !cc.rest_prebuilt) given_overflow else callee_overflow;
+        if (incoming < overflow_len) @memmove(self.ec.stack[frame_at - 1 - incoming ..][0..incoming], self.ec.stack[base_sp..][0..incoming]);
 
         return self.runToEntry(frame_at) catch |err| switch (err) {
             error.RubyException => error.RubyException,
