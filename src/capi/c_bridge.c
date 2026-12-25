@@ -870,6 +870,9 @@ static int zruby_qsort_cmp(void *thunk, const void *a, const void *b) {
     struct zruby_qsort_thunk *t = thunk;
     return t->cmp(a, b, t->arg);
 }
+#else
+/* glibc declares it only under _GNU_SOURCE. */
+extern void qsort_r(void *, size_t, size_t, int (*)(const void *, const void *, void *), void *);
 #endif
 
 void ruby_qsort(void *base, const size_t nel, const size_t size, int (*cmp)(const void *, const void *, void *), void *d) {
