@@ -187,6 +187,35 @@ ZRuby also has subcommands:
   * `-n`, `--top <count>`: Rows in the printed table (default `20`).
   * You can also control profiling from Ruby via `ZRuby::Profiler.start`, `ZRuby::Profiler.stop`, and `ZRuby::Profiler.run(out: "profile.json") { ... }`.
 * `zruby fmt`: Format Ruby code (see below).
+* `zruby install`, `zruby add` and `zruby exec`: Manage gems and run their executables (see below).
+
+## Gems
+
+RubyGems and Bundler are built in to the `zruby` binary:
+
+```
+$ zruby install          # install the gems in the Gemfile, like `bundle install`
+$ zruby install sqlite3  # install a gem, like `gem install sqlite3`
+$ zruby add sqlite3      # add a gem to the Gemfile, like `bundle add sqlite3`
+$ zruby exec rake test   # run a gem's executable
+```
+
+With `zruby install`, options for a gem go after its name: `zruby install rake --no-document`.
+
+Gems are installed in `$XDG_DATA_HOME/gem/zruby/4.1.0` (`~/.local/share/gem/zruby/4.1.0` if `XDG_DATA_HOME` isn't set).
+Set `GEM_HOME` to install them somewhere else.
+
+`zruby exec` uses the gems in your Gemfile if there is one, and all installed gems if there isn't.
+Pass `--no-gemfile` before the command to ignore the Gemfile.
+If no gem has the executable, it runs the command from your `PATH`.
+`ruby` always means ZRuby, and so does a `ruby` shebang in a script it finds.
+
+`gem` and `bundle` run without loading the Gemfile's gems, so the rest of their commands work too:
+
+```
+$ zruby exec gem list
+$ zruby exec bundle update
+```
 
 ## Formatting Code
 
