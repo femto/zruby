@@ -32,8 +32,8 @@ class Array
   #: (untyped) -> Array?
   def self.try_convert obj
     return obj if Primitive.rb_builtin_is_array(obj)
-    return nil unless Primitive.rb_respond_to(obj, :to_ary)
-    res = obj.to_ary
+    # An implicit conversion, so a private to_ary counts.
+    res = Primitive.rb_check_funcall(obj, :to_ary, nil)
     return res if res.nil? || Primitive.rb_builtin_is_array(res)
     raise TypeError, "can't convert #{obj.class} into Array (#{obj.class}#to_ary gives #{res.class})"
   end
