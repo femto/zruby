@@ -2252,7 +2252,13 @@ pub const Runtime = struct {
             const saved_pc = self.ec().pc;
             if (caller_pc) |pc| self.ec().pc = pc;
             defer self.ec().pc = saved_pc;
+            const previous = target.get().cast(RClass).constLocation(id);
             try self.warnAtCaller(message);
+            if (previous) |loc| {
+                const was = try std.fmt.allocPrint(self.mem, "previous definition of {s} was here", .{self.id2name(id)});
+                defer self.mem.free(was);
+                try self.warn(self.id2name(loc.path), loc.line, was);
+            }
         };
         try self.constSet(target.get(), id, val.get());
 
@@ -3003,6 +3009,13 @@ pub const Runtime = struct {
         return self.raiseWith(self.eTypeError, msg);
     }
 
+    fn raiseRedefinition(self: *Runtime, comptime kind: []const u8, base: Value, id: SymbolId) Error {
+        const name = self.id2name(id);
+        const loc = base.cast(RClass).constLocation(id) orelse
+            return self.raisef(self.eTypeError, "{s} is not a " ++ kind, .{name});
+        return self.raisef(self.eTypeError, "{s} is not a " ++ kind ++ "\n{s}:{d}: previous definition of {s} was here", .{ name, self.id2name(loc.path), loc.line, name });
+    }
+
     pub fn defineModuleISeq(self: *Runtime, cbase: Value, id: SymbolId, outer_cref: Value, iseq: Value) !Value {
         const scope = self.newScope();
         defer scope.release();
@@ -3034,7 +3047,7 @@ pub const Runtime = struct {
         self.ec().pc = pc;
         const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
             if (!existing.isModule()) {
-                return self.raisef(self.eTypeError, "{s} is not a module", .{self.shared.symbols.nameOf(id)});
+                return self.raiseRedefinition("module", base.get(), id);
             }
             break :reopen scope.holdRef(existing);
         } else create: {
@@ -3091,7 +3104,7 @@ pub const Runtime = struct {
         self.ec().pc = pc;
         const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
             if (!existing.isClass()) {
-                return self.raisef(self.eTypeError, "{s} is not a class", .{self.shared.symbols.nameOf(id)});
+                return self.raiseRedefinition("class", base.get(), id);
             }
             if (sup.get() != Value.qnil and existing.superclassOf() != sup.get()) {
                 return self.raisef(
@@ -5518,7 +5531,7 @@ test "define class when original wasn't a class" {
     // set Foo to 1
     const result = try vm.expectRaises(mem, vm.eTypeError(), "Foo = 1; class Foo < Object; end");
 
-    try testing.expectEqualStrings("Foo is not a class", result.getMessage().?.slice());
+    try testing.expectEqualStrings("Foo is not a class\n-e:1: previous definition of Foo was here", result.getMessage().?.slice());
 }
 
 test "define class twice returns same value" {
@@ -5544,7 +5557,7 @@ test "modules are tagged distinctly from classes" {
 
     // ...so reopening it as a class is a TypeError.
     const err = try vm.expectRaises(mem, vm.eTypeError(), "class Foo; end");
-    try testing.expectEqualStrings("Foo is not a class", err.getMessage().?.slice());
+    try testing.expectEqualStrings("Foo is not a class\n-e:1: previous definition of Foo was here", err.getMessage().?.slice());
 }
 
 test "method dispatch: definition, inheritance, and miss" {

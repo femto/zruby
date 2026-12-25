@@ -275,6 +275,21 @@ Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizatio
 
 Similarly, `Proc#binding` sees the snapshot of uncaptured locals captured when the proc was created; writes through `Proc#binding` (such as `local_variable_set`) or writes in the defining scope after the proc was created do not sync with uncaptured SSA local variables.
 
+### `TOPLEVEL_BINDING` only has locals when the main script uses it
+
+`TOPLEVEL_BINDING` can see the main script's local variables only if the main script itself mentions `TOPLEVEL_BINDING`.
+Otherwise the compiler keeps those locals in registers, and a library that reads them through `TOPLEVEL_BINDING` won't find them:
+
+```ruby
+# lib.rb
+def main_locals = TOPLEVEL_BINDING.local_variables
+
+# main.rb
+require_relative "lib"
+x = 1
+p main_locals # CRuby: [:x], ZRuby: []
+```
+
 ### `$~` is a local variable
 
 ZRuby treats `$~` as a hidden local variable of the method that uses it, and

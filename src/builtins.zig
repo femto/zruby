@@ -3566,7 +3566,7 @@ test "a class or module definition that cannot stand raises TypeError" {
         ),
     );
 
-    try testing.expectEqualStrings("Taken is not a class", try rescuedMessage(vm,
+    try testing.expectEqualStrings("Taken is not a class\n-e:1: previous definition of Taken was here", try rescuedMessage(vm,
         \\Taken = 5
         \\begin
         \\  class Taken
@@ -3576,7 +3576,7 @@ test "a class or module definition that cannot stand raises TypeError" {
         \\end
     ));
 
-    try testing.expectEqualStrings("Held is not a module", try rescuedMessage(vm,
+    try testing.expectEqualStrings("Held is not a module\n-e:1: previous definition of Held was here", try rescuedMessage(vm,
         \\Held = 5
         \\begin
         \\  module Held

@@ -825,7 +825,7 @@ pub const RClass = extern struct {
         _ = self.constLocationTable().cast(IdTable).remove(heap, name);
     }
 
-    fn constLocation(self: *RClass, name: SymbolId) ?ConstLocation {
+    pub fn constLocation(self: *RClass, name: SymbolId) ?ConstLocation {
         if (!self.constLocationTable().isHeapObject()) return null;
         return .fromValue(self.constLocationTable().cast(IdTable).get(name) orelse return null);
     }
@@ -2012,10 +2012,7 @@ pub const RClass = extern struct {
             const reach: ConstReach = if (inherit) .ancestry_or_object else .here;
             return Value.fromBool(constNodeFor(rt, mod.get(), id, reach) != null);
         }
-        if (!args[0].isString()) {
-            return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
-        }
-        const str = scope.hold(RString, args[0]);
+        const str = scope.hold(RString, try encoding.REncoding.coerceToStr(rt, args[0]));
         var path = try ConstPath.init(rt, str);
         if (ConstPath.isAbsolute(str)) mod.set(rt.cObject);
 
@@ -2080,10 +2077,7 @@ pub const RClass = extern struct {
             };
             return constGetIn(rt, mod.get(), id, if (inherit) .ancestry_or_object else .here);
         }
-        if (!args[0].isString()) {
-            return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
-        }
-        const str = scope.hold(RString, args[0]);
+        const str = scope.hold(RString, try encoding.REncoding.coerceToStr(rt, args[0]));
         var path = try ConstPath.init(rt, str);
         if (ConstPath.isAbsolute(str)) mod.set(rt.cObject);
 

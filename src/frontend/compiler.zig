@@ -58,6 +58,8 @@ pub const Compiler = struct {
     record_passes: bool = false,
     eval_binding: bool = false,
     in_eval: bool = false,
+    /// The main script names `TOPLEVEL_BINDING`, so it gets the script's locals.
+    main_binding: bool = false,
     top_label: []const u8 = "<main>",
     /// `-n` or `-p`: the program is wrapped in a `while gets` loop, and `$_` is
     /// a local of each frame.
@@ -271,6 +273,8 @@ pub const Compiler = struct {
         loop: bool = false,
         print: bool = false,
         eval: bool = false,
+        /// Off for everything but the main program.
+        main: bool = false,
     };
 
     pub fn compileCFG(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options) !*Function {
@@ -334,6 +338,7 @@ pub const Compiler = struct {
             try cc.startCoverage(rt, path);
             if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser), .file)) |file| try cc.addCounters(rt, file, code, root_node);
         }
+        cc.main_binding = opts.command_line.main and c.pm_parser_constant_find(parser.parser, "TOPLEVEL_BINDING", "TOPLEVEL_BINDING".len) != 0;
 
         const res = cc.compile(&scope_node, null) catch |err| {
             if (warnings_out) |out| {
@@ -3958,6 +3963,12 @@ pub const Compiler = struct {
             try cc.spillLocals(scope);
             _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "binding_extend", &.{b});
         };
+        if (cc.main_binding and parent == null and scope.locals.len > 0) {
+            cc.main_binding = false;
+            try cc.prepareEscapeSite(scope);
+            scope.env_from_entry = true;
+            _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "main_binding", &.{});
+        }
 
         // Now that every local exists, take each destructuring parameter apart —
         // before the optional defaults, so a default may read what it bound.
