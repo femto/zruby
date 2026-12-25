@@ -1947,9 +1947,9 @@ pub export fn rb_type(c_val: usize) callconv(.c) c_int {
             .io => @intCast(hp.RUBY_T_FILE),
             .data => @intCast(hp.RUBY_T_DATA),
             // Plain objects here, but extensions test for them by type.
-            .object => if (val.classOf() == readVal(rb_cRational))
+            .object => if (val.realClassOf() == readVal(rb_cRational))
                 @intCast(hp.RUBY_T_RATIONAL)
-            else if (val.classOf() == readVal(rb_cComplex))
+            else if (val.realClassOf() == readVal(rb_cComplex))
                 @intCast(hp.RUBY_T_COMPLEX)
             else
                 @intCast(hp.RUBY_T_OBJECT),
