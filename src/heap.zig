@@ -23,6 +23,8 @@ pub const Heap = struct {
     bump_pointer: ?*BumpPointer = null,
 
     allocation_count: u64 = 0,
+    /// Keeps this Ractor's allocations from arming collections under `Gc.gc_stress`.
+    stress_paused: bool = false,
 
     pub fn init(mem: std.mem.Allocator, gc: *Gc, rt: *Runtime) !*Heap {
         const heap = try mem.create(Heap);
@@ -134,6 +136,18 @@ pub fn primGcEnable(rt: *Runtime) Error!Value {
 
 pub fn primGcDisable(rt: *Runtime) Error!Value {
     return Value.fromBool(rt.heap.disableGc());
+}
+
+/// Sets stress mode unless `flag` is nil, and returns the mode.
+pub fn primGcStress(rt: *Runtime, flag: Value) Error!Value {
+    const gc = rt.heap.gc;
+    if (flag != Value.qnil) @atomicStore(bool, &gc.gc_stress, flag.isTruthy(), .monotonic);
+    return Value.fromBool(@atomicLoad(bool, &gc.gc_stress, .monotonic));
+}
+
+pub fn primGcPauseStress(rt: *Runtime, paused: Value) Error!Value {
+    rt.heap.stress_paused = paused.isTruthy();
+    return Value.qnil;
 }
 
 pub fn primGcCount(rt: *Runtime) Error!Value {

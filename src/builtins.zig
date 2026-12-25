@@ -4863,13 +4863,16 @@ test "GC.stress remembers the flag it was given" {
     defer vm.deinit(mem);
 
     const v = try vm.evalString(mem,
+        \\GC.stress = false
         \\before = GC.stress
         \\set = (GC.stress = true)
         \\during = GC.stress
-        \\GC.stress = false
-        \\[before, set, during, GC.stress].inspect
+        \\GC.stress = 1
+        \\one = GC.stress
+        \\GC.stress = nil
+        \\[before, set, during, one, GC.stress].inspect
     );
-    try testing.expectEqualStrings("[false, true, true, false]", v.cast(RString).slice());
+    try testing.expectEqualStrings("[false, true, true, 1, false]", v.cast(RString).slice());
 }
 
 test "String#lines splits after each separator, into paragraphs on \"\", and not at all on nil" {

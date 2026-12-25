@@ -166,7 +166,13 @@ module RubyVM
     def self.load_rubygems
       return false unless @lazy_gems
       @lazy_gems = false
-      ::Kernel.require("rubygems")
+      # Like boot, loading RubyGems is too slow to stress.
+      Primitive.rb_gc_pause_stress(true)
+      begin
+        ::Kernel.require("rubygems")
+      ensure
+        Primitive.rb_gc_pause_stress(false)
+      end
     end
   end
 end
