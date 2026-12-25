@@ -2947,7 +2947,8 @@ pub const VM = struct {
             .strconst => {
                 const x: SetConstant = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src], pc) catch |err| {
+                const setter: Runtime.ConstSetter = if (x.line == 0) .statement else .{ .at = .{ .path = v.iseq.origin_path, .line = x.line } };
+                self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src], pc, setter) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -5085,7 +5086,9 @@ pub const Defined = bitpack struct(u64) { op: Op, dst: u8, on: u8, sym: u16, kin
 /// Same three operand widths as `GetConstant` and deliberately a different type: the
 /// register here is read, not written, and a site that reads `x.dst` off one of these
 /// is a bug the names should catch.
-pub const SetConstant = bitpack struct(u64) { op: Op, owner: u8, src: u8, sym: u16, _pad: u24 = 0 };
+/// `line` is the assignment's own, so that recording it needn't decode the line program.
+/// Zero when unknown or too big. `encodeAssembly` fills it in from the origins.
+pub const SetConstant = bitpack struct(u64) { op: Op, owner: u8, src: u8, sym: u16, line: u24 = 0 };
 pub const CbaseGet = bitpack struct(u64) { op: Op, dst: u8, cref: u8, _pad: u40 = 0 };
 /// `sym`, here and in `Call`, indexes the ISeq's symbol pool: a method name is an id,
 /// resolved once at encode time rather than looked up per call.
@@ -6204,7 +6207,16 @@ pub fn encodeAssembly(alloc: std.mem.Allocator, spec: Assembly) !EncodedISeq {
     defer pools.deinit();
 
     const words = try alloc.alloc(u64, insns.len);
-    for (insns, words) |insn, *slot| slot.* = try pools.encodeInsn(insn);
+    for (insns, words, 0..) |insn, *slot, pc| {
+        slot.* = try pools.encodeInsn(insn);
+        if (insn == .strconst and pc < spec.origin_ids.len) if (spec.origin_table) |table| {
+            if (table.locate(spec.origin_ids[pc])) |loc| {
+                var word: SetConstant = @bitCast(slot.*);
+                word.line = std.math.cast(u24, loc.pos.line) orelse 0;
+                slot.* = @bitCast(word);
+            }
+        };
+    }
 
     const consts = if (pools.consts.items.len == 0) &[_]lir.Immediate{} else blk: {
         const out = try alloc.alloc(lir.Immediate, pools.consts.items.len);

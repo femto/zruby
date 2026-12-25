@@ -2047,7 +2047,7 @@ pub const Runtime = struct {
         try self.constSet(try cref.cast(RCRef).lexical().definitionTarget(self), id, val);
     }
 
-    pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val_in: Value, caller_pc: ?usize) Error!void {
+    pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val_in: Value, caller_pc: ?usize, setter: ConstSetter) Error!void {
         const scope = self.newScope();
         defer scope.release();
         const val = scope.holdRef(val_in);
@@ -2079,7 +2079,7 @@ pub const Runtime = struct {
         const saved_pc = self.ec().pc;
         if (caller_pc) |pc| self.ec().pc = pc;
         defer self.ec().pc = saved_pc;
-        try self.constAdded(target.get(), id, if (caller_pc == null) .call else .statement);
+        try self.constAdded(target.get(), id, setter);
     }
 
     fn checkConstRebindable(self: *Runtime, target: Value, id: SymbolId) Error!void {
@@ -2367,8 +2367,9 @@ pub const Runtime = struct {
     }
 
     /// What set a constant: code running in the innermost frame, or a method it called,
-    /// whose own internal frames are not the location.
-    pub const ConstSetter = enum { statement, call };
+    /// whose own internal frames are not the location. `at` is a statement whose line the
+    /// compiler already worked out.
+    pub const ConstSetter = union(enum) { statement, call, at: RClass.ConstLocation };
 
     /// Records where a constant that is already set was set, then calls `const_added` on
     /// `mod`. The default does nothing, so it isn't called.
@@ -2388,13 +2389,19 @@ pub const Runtime = struct {
     }
 
     fn constLocationHere(self: *Runtime, setter: ConstSetter) !?RClass.ConstLocation {
-        const at = switch (setter) {
-            .statement => try interp.innermostFrame(self.mem, self.ec(), self, anyFrame),
-            .call => try interp.innermostFrame(self.mem, self.ec(), self, isUserPath),
-        } orelse return null;
-        const path = at.path orelse return null;
-        if (path == @as(SymbolId, @fromBackingInt(0)) or !isUserPath(self, path)) return null;
-        return .{ .path = path, .line = std.math.lossyCast(u29, at.line orelse 0) };
+        const at: RClass.ConstLocation = switch (setter) {
+            .at => |loc| loc,
+            .statement, .call => blk: {
+                const frame = try if (setter == .call)
+                    interp.innermostFrame(self.mem, self.ec(), self, isUserPath)
+                else
+                    interp.innermostFrame(self.mem, self.ec(), self, anyFrame);
+                const f = frame orelse return null;
+                break :blk .{ .path = f.path orelse return null, .line = std.math.lossyCast(u29, f.line orelse 0) };
+            },
+        };
+        if (at.path == @as(SymbolId, @fromBackingInt(0)) or !isUserPath(self, at.path)) return null;
+        return at;
     }
 
     fn anyFrame(_: *Runtime, _: SymbolId) bool {

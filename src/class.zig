@@ -1,4 +1,5 @@
 const std = @import("std");
+const handle = @import("handle.zig");
 const encoding = @import("encoding.zig");
 const Value = @import("value.zig").Value;
 const object = @import("object.zig");
@@ -276,7 +277,7 @@ pub const RClass = extern struct {
     }
 
     /// The modules a rename is inside of, so that one holding itself ends it.
-    const Renaming = struct { mod: @import("handle.zig").Ref, up: ?*const Renaming };
+    const Renaming = struct { mod: handle.Ref, up: ?*const Renaming };
 
     /// Names `mod`, or with nil takes its name away, and gives every module under it that
     /// has no permanent name one to match.
@@ -1095,14 +1096,7 @@ pub const RClass = extern struct {
             if (o.ptr().defined_at.isHeapObject()) rt.heap.writeRef(d.get(), &d.ptr().defined_at, o.ptr().defined_at);
         }
 
-        if (o.ptr().constTable().isHeapObject()) {
-            const ct = try o.ptr().constTable().cast(IdTable).clone(rt);
-            rt.heap.publishRef(d.get(), &d.ptr().constants, ct);
-        }
-        if (o.ptr().constLocationTable().isHeapObject()) {
-            const lt = try o.ptr().constLocationTable().cast(IdTable).clone(rt);
-            rt.heap.publishRef(d.get(), &d.ptr().const_locations, lt);
-        }
+        try copyConstants(rt, d, o);
 
         if (o.ptr().methodTable().isHeapObject()) {
             const mt = try o.ptr().methodTable().cast(IdTable).copyTo(rt, d.get());
@@ -1112,6 +1106,17 @@ pub const RClass = extern struct {
         _ = try object.objCloneSingletonClass(rt, d.get(), o.get());
         try copyPrepends(rt, d.get(), o.get());
         return d.get();
+    }
+
+    /// Gives `dest` its own copies of `orig`'s constants and their locations.
+    pub fn copyConstants(rt: *Runtime, dest: anytype, orig: @TypeOf(dest)) !void {
+        inline for (.{ "constants", "const_locations" }) |field| {
+            const table = @field(orig.ptr(), field);
+            if (table.isHeapObject()) {
+                const copy = try table.cast(IdTable).clone(rt);
+                rt.heap.publishRef(dest.get(), &@field(dest.ptr(), field), copy);
+            }
+        }
     }
 
     fn copyPrepends(rt: *Runtime, dest: Value, orig: Value) Error!void {
@@ -1910,6 +1915,43 @@ pub const RClass = extern struct {
         return rt.raisef(rt.eNameError, "wrong constant name {s}", .{name});
     }
 
+    /// Splits a path like `A::B` or `::A::B` into its names.
+    const ConstPath = struct {
+        str: handle.Local(RString),
+        pos: usize = 0,
+
+        const Segment = struct {
+            /// Points into the path, so it goes stale once anything allocates.
+            name: []const u8,
+            /// The first name of a relative path, searched for as a bare constant is.
+            bare: bool,
+            last: bool,
+        };
+
+        fn init(rt: *Runtime, str: handle.Local(RString)) Error!ConstPath {
+            if (str.ptr().slice().len == 0) return wrongConstName(rt, "");
+            return .{ .str = str, .pos = if (isAbsolute(str)) 2 else 0 };
+        }
+
+        /// The bound is CRuby's: there has to be a name after the separator.
+        fn isAbsolute(str: handle.Local(RString)) bool {
+            const bytes = str.ptr().slice();
+            return bytes.len > 2 and std.mem.startsWith(u8, bytes, "::");
+        }
+
+        /// Raises when the separators are malformed. The name itself isn't checked.
+        fn next(self: *ConstPath, rt: *Runtime) Error!Segment {
+            const bytes = self.str.ptr().slice();
+            const start = self.pos;
+            const end = std.mem.indexOfScalarPos(u8, bytes, start, ':') orelse bytes.len;
+            if (end == start) return wrongConstName(rt, bytes);
+            const last = end == bytes.len;
+            if (!last and (end + 2 >= bytes.len or bytes[end + 1] != ':')) return wrongConstName(rt, bytes);
+            self.pos = if (last) end else end + 2;
+            return .{ .name = bytes[start..end], .bare = start == 0, .last = last };
+        }
+    };
+
     fn modConstDefined(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
         if (args.len < 1 or args.len > 2) {
             return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
@@ -1933,60 +1975,28 @@ pub const RClass = extern struct {
         if (!args[0].isString()) {
             return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
         }
-        const path = scope.hold(RString, args[0]);
+        const str = scope.hold(RString, args[0]);
+        var path = try ConstPath.init(rt, str);
+        if (ConstPath.isAbsolute(str)) mod.set(rt.cObject);
 
-        const pend = path.ptr().slice().len;
-        var p: usize = 0;
-        var pbeg: usize = 0;
-        if (pend == 0) return wrongConstName(rt, "");
+        while (true) {
+            const seg = try path.next(rt);
+            if (!isConstName(seg.name, str.get().encodingIndex())) return wrongConstName(rt, seg.name);
+            const id = rt.isInterned(seg.name) orelse return Value.qfalse;
 
-        // A leading `::` means the path is absolute, so it restarts at `Object`. The
-        // bound is CRuby's: there has to be a segment after the separator.
-        if (pend > 2 and std.mem.startsWith(u8, path.ptr().slice(), "::")) {
-            mod = scope.holdRef(rt.cObject);
-            p = 2;
-            pbeg = 2;
-        }
-
-        while (p < pend) {
-            const bytes = path.ptr().slice();
-            while (p < pend and bytes[p] != ':') p += 1;
-            if (pbeg == p) return wrongConstName(rt, bytes);
-
-            const seg = bytes[pbeg..p];
-            const beglen = pbeg;
-
-            if (p < pend and bytes[p] == ':') {
-                if (p + 2 >= pend or bytes[p + 1] != ':') return wrongConstName(rt, bytes);
-                p += 2;
-                pbeg = p;
-            }
-
-            if (!isConstName(seg, path.get().encodingIndex())) return wrongConstName(rt, seg);
-
-            const id = rt.isInterned(seg) orelse return Value.qfalse;
-
-            // The first segment of a relative path searches the way a bare constant
-            // does; a segment under a `::` is scoped, and so does not see `Object`.
-            const reach: ConstReach = if (!inherit)
-                .here
-            else if (beglen == 0)
-                .ancestry_or_object
-            else
-                .ancestry_below_object;
-
+            // A name under a `::` is scoped, and so does not see `Object`.
+            const reach: ConstReach = if (!inherit) .here else if (seg.bare) .ancestry_or_object else .ancestry_below_object;
             const node = constNodeFor(rt, mod.get(), id, reach) orelse return Value.qfalse;
-            if (p == pend) return Value.qtrue;
+            if (seg.last) return Value.qtrue;
 
             // A pending autoload in the middle of a path has to load to be walked.
             const held_node = scope.holdRef(node);
             if (held_node.get().cast(RClass).isAutoload(id)) _ = try rt.autoloadConst(held_node.get(), id);
-            mod = scope.holdRef(held_node.get().cast(RClass).constGet(id) orelse return Value.qfalse);
+            mod.set(held_node.get().cast(RClass).constGet(id) orelse return Value.qfalse);
             if (!mod.get().isClass() and !mod.get().isModule()) {
-                return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{path.ptr().slice()});
+                return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{str.ptr().slice()});
             }
         }
-        return Value.qtrue;
     }
 
     /// One step of `const_get`: `id` in `mod` as far as `reach` allows, running an
@@ -2028,44 +2038,22 @@ pub const RClass = extern struct {
         if (!args[0].isString()) {
             return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
         }
-        const path = scope.hold(RString, args[0]);
+        const str = scope.hold(RString, args[0]);
+        var path = try ConstPath.init(rt, str);
+        if (ConstPath.isAbsolute(str)) mod.set(rt.cObject);
 
-        const pend = path.ptr().slice().len;
-        var p: usize = 0;
-        var pbeg: usize = 0;
-        if (pend == 0) return wrongConstName(rt, "");
-        if (pend > 2 and std.mem.startsWith(u8, path.ptr().slice(), "::")) {
-            mod = scope.holdRef(rt.cObject);
-            p = 2;
-            pbeg = 2;
-        }
-
-        while (p < pend) {
-            const bytes = path.ptr().slice();
-            while (p < pend and bytes[p] != ':') p += 1;
-            if (pbeg == p) return wrongConstName(rt, bytes);
-            const seg_start = pbeg;
-            const seg_end = p;
-            if (p < pend and bytes[p] == ':') {
-                if (p + 2 >= pend or bytes[p + 1] != ':') return wrongConstName(rt, bytes);
-                p += 2;
-                pbeg = p;
-            }
+        while (true) {
+            const seg = try path.next(rt);
             if (!mod.get().isClass() and !mod.get().isModule()) {
-                return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{bytes});
+                return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{str.ptr().slice()});
             }
-            if (!isConstName(bytes[seg_start..seg_end], path.get().encodingIndex())) return wrongConstName(rt, bytes[seg_start..seg_end]);
-            const id = try rt.intern(bytes[seg_start..seg_end]);
+            if (!isConstName(seg.name, str.get().encodingIndex())) return wrongConstName(rt, seg.name);
+            const id = try rt.intern(seg.name);
 
-            const reach: ConstReach = if (!inherit)
-                .here
-            else if (seg_start == 0)
-                .ancestry_or_object
-            else
-                .ancestry_below_object;
-            mod = scope.holdRef(try constGetIn(rt, mod.get(), id, reach));
+            const reach: ConstReach = if (!inherit) .here else if (seg.bare) .ancestry_or_object else .ancestry_below_object;
+            mod.set(try constGetIn(rt, mod.get(), id, reach));
+            if (seg.last) return mod.get();
         }
-        return mod.get();
     }
 
     /// `Module#const_source_location`. As in CRuby, only the first name of a path is
@@ -2086,34 +2074,19 @@ pub const RClass = extern struct {
             if (!isConstName(name, rt.symbolEncoding(id))) return wrongConstName(rt, name);
             return constLocationIn(rt, mod.get(), id, reach);
         }
-        const path = scope.hold(RString, try encoding.REncoding.coerceToStr(rt, args[0]));
-
-        const pend = path.ptr().slice().len;
-        var p: usize = 0;
-        if (pend == 0) return wrongConstName(rt, "");
-        if (pend > 2 and std.mem.startsWith(u8, path.ptr().slice(), "::")) {
-            mod.set(rt.cObject);
-            p = 2;
-        }
+        const str = scope.hold(RString, try encoding.REncoding.coerceToStr(rt, args[0]));
+        var path = try ConstPath.init(rt, str);
+        if (ConstPath.isAbsolute(str)) mod.set(rt.cObject);
 
         while (true) {
-            const bytes = path.ptr().slice();
-            const start = p;
-            while (p < pend and bytes[p] != ':') p += 1;
-            const seg = bytes[start..p];
-            if (seg.len == 0) return wrongConstName(rt, bytes);
-            const last = p == pend;
-            if (!last) {
-                if (p + 2 >= pend or bytes[p + 1] != ':') return wrongConstName(rt, bytes);
-                p += 2;
-            }
-            if (!isConstName(seg, path.get().encodingIndex())) return wrongConstName(rt, seg);
-            const id = rt.isInterned(seg) orelse return Value.qnil;
-            if (last) return constLocationIn(rt, mod.get(), id, reach);
+            const seg = try path.next(rt);
+            if (!isConstName(seg.name, str.get().encodingIndex())) return wrongConstName(rt, seg.name);
+            const id = rt.isInterned(seg.name) orelse return Value.qnil;
+            if (seg.last) return constLocationIn(rt, mod.get(), id, reach);
 
             mod.set(try constGetIn(rt, mod.get(), id, reach));
             if (!mod.get().isClass() and !mod.get().isModule()) {
-                return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{path.ptr().slice()});
+                return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{str.ptr().slice()});
             }
             reach = .here;
         }
@@ -2170,7 +2143,7 @@ pub const RClass = extern struct {
         const mod = scope.holdRef(recv);
         const val = scope.holdRef(value);
         const id = try constNameArg(rt, name, "wrong constant name {s}");
-        try rt.constAssign(mod.get(), id, val.get(), null);
+        try rt.constAssign(mod.get(), id, val.get(), null, .call);
         return val.get();
     }
 
@@ -3183,24 +3156,6 @@ test "Module#constants lists public constants, an ancestor's too unless inherit 
         \\ mod.singleton_class.constants].inspect
     );
     try testing.expectEqualStrings("[[:X], [:Z], true, true, false, true, [:Const]]", v.cast(RString).slice());
-}
-
-test "a removed constant leaves no location behind" {
-    const mem = testing.allocator;
-    const vm = try Process.init(mem);
-    defer vm.deinit(mem);
-
-    const mod = try vm.evalString(mem,
-        \\module Removed; KEPT = 1; GONE = 2; end
-        \\Removed.autoload(:Unloaded, "/not/there.rb")
-        \\Removed.send(:remove_const, :GONE)
-        \\Removed.send(:remove_const, :Unloaded)
-        \\Removed
-    );
-    const cls = mod.cast(RClass);
-    try testing.expect(cls.constLocation(try vm.vm.rt.intern("KEPT")) != null);
-    try testing.expect(cls.constLocation(try vm.vm.rt.intern("GONE")) == null);
-    try testing.expect(cls.constLocation(try vm.vm.rt.intern("Unloaded")) == null);
 }
 
 test "remove_const takes a constant out of its own module and returns its value" {

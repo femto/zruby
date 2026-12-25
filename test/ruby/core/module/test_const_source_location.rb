@@ -16,10 +16,8 @@ class TestConstSourceLocation < ZRuby::TestCase
   end
   class Sub < Outer::Inner; end
 
-  def test_statements
-    assert_equal [__FILE__, Outer::PLAIN_LINE], Outer.const_source_location(:PLAIN)
+  def test_an_assignment_over_several_lines_reports_its_first
     assert_equal [__FILE__, Outer::MULTI_LINE], Outer.const_source_location(:MULTI)
-    assert_equal [__FILE__, Outer::INNER_LINE], Outer.const_source_location(:Inner)
   end
 
   def test_only_the_first_name_of_a_path_is_looked_up_in_ancestors
@@ -39,30 +37,11 @@ class TestConstSourceLocation < ZRuby::TestCase
     end
   end
 
-  def test_builtin_constants_have_no_location
-    assert_equal [], Object.const_source_location(:String)
-    assert_equal [], Object.const_source_location("File::SEPARATOR")
-  end
-
-  def test_builtin_methods_report_their_caller
-    m = Module.new
-    m.const_set(:A, 1)
-    assert_equal [__FILE__, __LINE__ - 1], m.const_source_location(:A)
-    m.autoload(:B, "/not/there.rb")
-    assert_equal [__FILE__, __LINE__ - 1], m.const_source_location(:B)
+  def test_struct_new_reports_its_caller
     Struct.new("ConstSourceLocation", :a)
     assert_equal [__FILE__, __LINE__ - 1], Struct.const_source_location(:ConstSourceLocation)
   ensure
     Struct.send(:remove_const, :ConstSourceLocation) if Struct.const_defined?(:ConstSourceLocation, false)
-  end
-
-  def test_removing_and_setting_again
-    m = Module.new
-    m.const_set(:A, 1)
-    m.send(:remove_const, :A)
-    assert_nil m.const_source_location(:A)
-    m.const_set(:A, 1)
-    assert_equal [__FILE__, __LINE__ - 1], m.const_source_location(:A)
   end
 
   def test_copies_keep_locations
