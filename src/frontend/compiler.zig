@@ -1737,7 +1737,10 @@ pub const Compiler = struct {
         flags.self_call = true;
         flags.super = true;
 
-        if (escapesEnvironment(scope.name)) try cc.prepareEscapeSite(scope);
+        if (escapesEnvironment(scope.name)) {
+            flags.reads_env = true;
+            try cc.prepareEscapeSite(scope);
+        }
 
         if (literal_block) {
             try cc.spillLocals(scope);
@@ -2053,7 +2056,10 @@ pub const Compiler = struct {
             (std.mem.eql(u8, name, "instance_eval") or std.mem.eql(u8, name, "class_eval") or std.mem.eql(u8, name, "module_eval"))) or
             std.mem.eql(u8, name, "eval");
         const binding_site = std.mem.eql(u8, name, "binding");
-        if (!flags.super and (eval_site or binding_site)) try cc.prepareEscapeSite(scope);
+        if (!flags.super and (eval_site or binding_site)) {
+            flags.reads_env = true;
+            try cc.prepareEscapeSite(scope);
+        }
 
         if (block_op != null and literal_block) {
             // We need to spill locals because the callee could refer to them.
@@ -2561,11 +2567,11 @@ pub const Compiler = struct {
             // Once a spill has stored a captured local, it is read and written through
             // the env, where a closure may have changed it since its last SSA
             // definition; storing that again would undo the change. Only a write this
-            // block made before the capture was known is newer than the env. Where
-            // `eval` or `binding` reads the env unseen, everything is stored as before.
+            // block made before the capture was known is newer than the env.
+            // `spill_captured` adds the store on any path that still lacks one.
             if (scope.isCaptured(lv)) {
                 const stale = i < dirty.bit_length and dirty.isSet(i);
-                if (scope.isEnvSynced(lv) and !stale and !scope.env_read_unseen) continue;
+                if (scope.isEnvSynced(lv) and !stale) continue;
                 scope.markEnvSynced(lv);
             }
             const env = ep orelse blk: {
@@ -2617,13 +2623,11 @@ pub const Compiler = struct {
     /// stay there so a binding or a block made by the eval sees later writes too.
     fn prepareEscapeSite(cc: *Compiler, scope: *Scope) !void {
         scope.locals_escape = true;
-        scope.env_read_unseen = true;
         scope.markAllCaptured();
         var s = scope;
         while (s.is_block) {
             s = s.parent orelse break;
             s.markAllCaptured();
-            s.env_read_unseen = true;
         }
         try cc.spillLocals(scope);
     }
@@ -3777,7 +3781,6 @@ pub const Compiler = struct {
         // Locals an `eval` defines through a binding outlive it in the binding, so
         // they live in an env the binding takes over before anything writes them.
         if (binding_param) |b| if (scope.locals.len > 0) {
-            scope.env_read_unseen = true;
             scope.markAllCaptured();
             try cc.spillLocals(scope);
             _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "binding_extend", &.{b});

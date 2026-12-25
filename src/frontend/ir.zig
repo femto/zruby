@@ -39,6 +39,8 @@ pub const CallFlags = struct {
     dispatch: bool = false,
     /// A bare name, `foo`, with no receiver, arguments or parentheses.
     vcall: bool = false,
+    /// An `eval` or `binding`, which can read every local in the frame's env.
+    reads_env: bool = false,
 };
 
 /// A builtin class an `isbuiltin` can name, each one a field on `Runtime`.

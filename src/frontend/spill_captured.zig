@@ -60,6 +60,9 @@ fn syncOnce(scope: *Scope, order: Numbered) error{OutOfMemory}!bool {
                 .makeblock => |m| if (verify.isEscaped(m.ep) and try own.is(m.ep)) {
                     try closureReads(a, m.func, &needs, f);
                 },
+                inline .call, .callself => |x| if (x.flags.reads_env) {
+                    for (0..n) |k| if (!f.stores.isSet(k)) f.reads.set(k);
+                },
                 else => {},
             }
             if (verify.blockOperand(insn)) |blk| {
