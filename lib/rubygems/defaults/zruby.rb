@@ -29,6 +29,11 @@ module Gem
         end
       end
 
+      # Bundler reinstalls a gem whose directory doesn't exist.
+      def installation_missing?
+        false
+      end
+
       private
 
       def have_file? file, suffixes
@@ -99,7 +104,9 @@ module Gem
       end
 
       def spec
-        loaded_spec || (@spec ||= build_spec)
+        # Bundler activates a wrapper around this stub, which calls this for the real spec.
+        loaded = loaded_spec
+        Gem::Specification === loaded ? loaded : (@spec ||= build_spec)
       end
       alias_method :to_spec, :spec
 
@@ -197,8 +204,38 @@ module Gem
         stubs
       end
     end
+
+    # Installs to the user's data directory, so gems don't depend on where the
+    # binary is or whether that's writable.
+    module PathSupportExtension
+      def initialize env
+        super
+        return if env["GEM_HOME"]
+        return unless Gem.xdg_data_home || File.exist?(Gem.user_home)
+
+        @home = normalize_home_dir(Gem.user_dir)
+        # The embedded gems are in `default_dir`.
+        @path = split_gem_path(env["GEM_PATH"], @home) | [expand(Gem.default_dir)]
+      end
+    end
+  end
+
+  # An empty variable counts as unset.
+  def self.xdg_data_home
+    dir = ENV["XDG_DATA_HOME"]
+    dir unless dir.nil? || dir.empty?
+  end
+
+  def self.data_home
+    @data_home ||= xdg_data_home || File.join(user_home, ".local", "share")
+  end
+
+  # Only the XDG location, even if there is a ~/.gem.
+  def self.user_dir
+    File.join(data_home, "gem", ruby_engine, RbConfig::CONFIG["ruby_version"])
   end
 end
 
+Gem::PathSupport.prepend(Gem::ZRubyEmbedded::PathSupportExtension)
 Gem::SpecificationRecord.prepend(Gem::ZRubyEmbedded::SpecificationRecordExtension)
 Gem::Specification.singleton_class.prepend(Gem::ZRubyEmbedded::SpecificationClassExtension)

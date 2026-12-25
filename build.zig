@@ -743,12 +743,19 @@ fn builtinsDataSource(
         .{ "cli/init.rb", "File.expand_path(\"../templates/Gemfile\", __dir__)", "File.join(" ++ bundler_templates ++ ", \"Gemfile\")" },
         .{ "installer.rb", "File.expand_path(\"templates/Executable\", __dir__)", "File.join(" ++ bundler_templates ++ ", \"Executable\")" },
         .{ "installer.rb", "File.expand_path(\"templates/Executable.standalone\", __dir__)", "File.join(" ++ bundler_templates ++ ", \"Executable.standalone\")" },
+        // Restarting under another Bundler has to repeat `zruby exec` and friends.
+        .{
+            "self_manager.rb",
+            "cmd = [argv0, *ARGV]\n      unless File.executable?(argv0)",
+            "cmd = defined?(::ZRuby::CLI) ? ::ZRuby::CLI.command_line.dup : [argv0, *ARGV]\n      if defined?(::ZRuby::CLI) || !File.executable?(argv0)",
+        },
     }) |patch| {
         run.addArgs(&.{ "--patch", b.fmt("{s}/bundler/{s}", .{ ruby_version, patch[0] }), patch[1], patch[2] });
     }
     // ZRuby's own lib/ takes precedence over test/cruby/lib.
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("lib"));
+    addDirectoryInputs(b, run, "lib");
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("test/cruby/lib"));
     // psych's Ruby, from the same commit as the C in `addPsychSource`. The C
@@ -789,6 +796,25 @@ fn builtinsDataSource(
     }
     for (builtinRubySources(b)) |rel| run.addFileArg(b.path(rel));
     return out_dir.path(b, "builtins_data.zig");
+}
+
+/// `addDirectoryArg` alone doesn't rerun a step when a file in the directory changes.
+fn addDirectoryInputs(b: *std.Build, run: *std.Build.Step.Run, rel: []const u8) void {
+    const io = b.graph.io;
+    const abs = b.root().joinString(b.allocator, rel) catch @panic("OOM");
+    var dir = std.Io.Dir.cwd().openDir(io, abs, .{ .iterate = true }) catch |err|
+        std.debug.panic("cannot read {s}: {t}", .{ rel, err });
+    defer dir.close(io);
+    b.dependOnDirectoryContents(b.path(rel));
+    var it = dir.iterate();
+    while (it.next(io) catch |err| std.debug.panic("cannot walk {s}: {t}", .{ rel, err })) |e| {
+        const path = b.pathJoin(&.{ rel, e.name });
+        switch (e.kind) {
+            .directory => addDirectoryInputs(b, run, path),
+            .file => run.addFileInput(b.path(path)),
+            else => {},
+        }
+    }
 }
 
 /// The C RBS parser: every `.c` under `rbs/src`. It has no dependency on Ruby.

@@ -40,6 +40,9 @@ const SubCommands = enum {
     profile,
     compile,
     fmt,
+    install,
+    add,
+    exec,
 };
 
 const main_parsers = .{
@@ -81,7 +84,7 @@ pub fn main(init: std.process.Init) !void {
             (dump_symbols and std.mem.eql(u8, first, "--dump-symbols")) or
             ((std.mem.eql(u8, first, "-v") or std.mem.eql(u8, first, "-vv")) and peek.next() == null);
         if (!is_subcommand and !is_top_flag) {
-            return runMain(init.io, init.gpa, init.minimal.environ, &iter, false);
+            return runMain(init.io, init.gpa, init.minimal.environ, &iter, null, false);
         }
     }
 
@@ -116,10 +119,11 @@ pub fn main(init: std.process.Init) !void {
 
     const command = res.positionals[0] orelse return error.MissingCommand;
     switch (command) {
-        .run => try runMain(init.io, init.gpa, init.minimal.environ, &iter, false),
-        .profile => try runMain(init.io, init.gpa, init.minimal.environ, &iter, true),
+        .run => try runMain(init.io, init.gpa, init.minimal.environ, &iter, null, false),
+        .profile => try runMain(init.io, init.gpa, init.minimal.environ, &iter, null, true),
         .compile => try runCompile(init.io, init.gpa, init.minimal.environ, &iter),
         .fmt => try runFmt(init.io, init.gpa, &iter),
+        .install, .add, .exec => try runMain(init.io, init.gpa, init.minimal.environ, &iter, @tagName(command), false),
     }
 }
 
@@ -501,8 +505,9 @@ fn takesSeparateValue(arg: []const u8, comptime profile: bool) bool {
 
 /// `run`, or with `profile` set, `profile`: the same program run under the sampling
 /// profiler, which writes its samples out once the program and its `at_exit` handlers
-/// are done.
-fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, iter: *std.process.Args.Iterator, comptime profile: bool) !void {
+/// are done. With `gem_command` set, the program is `ZRuby::CLI`, which gets that name
+/// and every argument after it.
+fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, iter: *std.process.Args.Iterator, gem_command: ?[]const u8, comptime profile: bool) !void {
     const params = comptime clap.parseParamsComptime(
         \\-h, --help       Display this help and exit.
         \\-v, --verbose    Print the version banner and run with $VERBOSE set to true.
@@ -543,11 +548,14 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     const InplaceIter = struct {
         inner: *std.process.Args.Iterator,
         inplace: *?[]const u8,
+        /// Leaves every argument for `ARGV`.
+        no_flags: bool,
         done_flags: bool = false,
         skip_next: bool = false,
         buf: [32]u8 = undefined,
 
         pub fn next(self: *@This()) ?[:0]const u8 {
+            if (self.no_flags) return null;
             while (self.inner.next()) |arg| {
                 if (profile or self.done_flags) return arg;
                 if (self.skip_next) {
@@ -591,7 +599,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     var flag_iter = iter.*;
     var inplace: ?[]const u8 = null;
-    var parse_iter = InplaceIter{ .inner = iter, .inplace = &inplace };
+    var parse_iter = InplaceIter{ .inner = iter, .inplace = &inplace, .no_flags = gem_command != null };
     var diag = clap.Diagnostic{};
     // Parsing stops at the first positional, so a flag after the script name belongs
     // to the script and not to us — `zruby run foo.rb -v` is `ruby foo.rb -v`. What
@@ -622,7 +630,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         return printVersion(io, res.args.verbose >= 2);
 
     // With no program named, or `-`, the program is stdin, as in Ruby.
-    const from_stdin = eval.len == 0 and (res.positionals[0] == null or std.mem.eql(u8, res.positionals[0].?, "-"));
+    const from_stdin = gem_command == null and eval.len == 0 and (res.positionals[0] == null or std.mem.eql(u8, res.positionals[0].?, "-"));
 
     // Checked before the VM exists, so a typo is a usage error rather than a boot.
     // A bare `-W` would need a value clap cannot leave off, so only the attached
@@ -643,7 +651,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     // `label` stands in for the filename in error reports — "-e" for eval, matching
     // how `ruby -e` names its own frames.
-    const label: []const u8 = if (eval.len != 0) "-e" else if (from_stdin) "-" else res.positionals[0].?;
+    const label: []const u8 = if (gem_command != null) "zruby" else if (eval.len != 0) "-e" else if (from_stdin) "-" else res.positionals[0].?;
 
     // The source text, parse tree and HIR all die together the moment the ISeq exists,
     // so they go in an arena. The ISeq does not: it is a GC-managed object in the VM's
@@ -651,7 +659,9 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
 
-    const source: ?[]const u8 = if (eval.len != 0)
+    const source: ?[]const u8 = if (gem_command != null)
+        "require \"zruby/cli\"\nZRuby::CLI.start\n"
+    else if (eval.len != 0)
         try std.mem.join(arena.allocator(), "\n", eval)
     else if (from_stdin) blk: {
         var ibuf: [4096]u8 = undefined;
@@ -665,7 +675,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     // Apply `--enable`/`--disable` flags in CLI order so the last flag wins.
     var gems_enabled = true;
-    while (flag_iter.next()) |arg| {
+    while (if (gem_command == null) flag_iter.next() else null) |arg| {
         if (std.mem.eql(u8, arg, "--") or arg.len <= 1 or arg[0] != '-') break;
         if (std.mem.eql(u8, arg, "--enable-frozen-string-literal")) {
             vm.runtime().frozen_string_literal = true;
@@ -703,6 +713,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     if (eval.len != 0) {
         if (res.positionals[0]) |first| try vm.pushArgv(first);
     }
+    if (gem_command) |name| try vm.pushArgv(name);
     while (iter.next()) |arg| try vm.pushArgv(arg);
 
     // `$0` is the script path as given, or "-e" (`$PROGRAM_NAME` aliases it at boot).

@@ -148,6 +148,12 @@ module ZRuby
         Primitive.rb_openssl_digest_reset(self)
       end
 
+      # An empty digest that uses the same algorithm.
+      #: () -> self
+      def new
+        clone.reset
+      end
+
       #: (untyped) -> self
       def update data
         s = OpenSSL.__coerce_str(data)
