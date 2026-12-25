@@ -927,17 +927,24 @@ void ruby_each_words(const char *str, void (*func)(const char *, int, void *), v
 
 /* ruby/vm.h: hooks for when the VM goes away, run from libc's atexit. */
 typedef struct rb_vm_struct ruby_vm_t;
-static void (*zruby_vm_exit_hooks[64])(ruby_vm_t *);
-static int zruby_vm_exit_hook_count;
+typedef void zruby_vm_exit_hook(ruby_vm_t *);
+static zruby_vm_exit_hook **zruby_vm_exit_hooks;
+static int zruby_vm_exit_hook_count, zruby_vm_exit_hook_capa;
 
 static void zruby_run_vm_exit_hooks(void) {
     while (zruby_vm_exit_hook_count > 0) zruby_vm_exit_hooks[--zruby_vm_exit_hook_count](NULL);
 }
 
-void ruby_vm_at_exit(void (*func)(ruby_vm_t *)) {
-    if (zruby_vm_exit_hook_count == 0) atexit(zruby_run_vm_exit_hooks);
-    if (zruby_vm_exit_hook_count < (int)(sizeof(zruby_vm_exit_hooks) / sizeof(zruby_vm_exit_hooks[0])))
-        zruby_vm_exit_hooks[zruby_vm_exit_hook_count++] = func;
+void ruby_vm_at_exit(zruby_vm_exit_hook *func) {
+    if (zruby_vm_exit_hook_count == zruby_vm_exit_hook_capa) {
+        int capa = zruby_vm_exit_hook_capa ? zruby_vm_exit_hook_capa * 2 : 8;
+        zruby_vm_exit_hook **hooks = realloc(zruby_vm_exit_hooks, (size_t)capa * sizeof(*hooks));
+        if (!hooks) rb_memerror();
+        if (!zruby_vm_exit_hooks) atexit(zruby_run_vm_exit_hooks);
+        zruby_vm_exit_hooks = hooks;
+        zruby_vm_exit_hook_capa = capa;
+    }
+    zruby_vm_exit_hooks[zruby_vm_exit_hook_count++] = func;
 }
 
 __attribute__((used)) void * const zruby_keep_symbols[] = {

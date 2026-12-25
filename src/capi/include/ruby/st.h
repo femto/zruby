@@ -25,6 +25,7 @@ struct st_table {
     st_table_entry *entries;
     st_index_t bins_capa;
     st_index_t *bins;
+    unsigned int iter_lev;
 };
 
 /* `enum st_retval` is in ruby.h, for rb_hash_foreach. */
@@ -52,7 +53,7 @@ int st_get_key(st_table *tab, st_data_t key, st_data_t *result);
 int st_delete(st_table *tab, st_data_t *key, st_data_t *value);
 int st_update(st_table *tab, st_data_t key, st_update_callback_func *func, st_data_t arg);
 int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg);
-int st_foreach_safe(st_table *tab, st_foreach_callback_func *func, st_data_t arg);
+void st_foreach_safe(st_table *tab, st_foreach_callback_func *func, st_data_t arg);
 #define st_is_member(table, key) st_lookup((table), (key), (st_data_t *)0)
 
 int st_numcmp(st_data_t x, st_data_t y);

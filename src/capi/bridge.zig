@@ -1226,20 +1226,21 @@ pub export fn zruby_funcallv(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]c
 pub export fn zruby_funcallv_kw(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize, kw_splat: c_int) callconv(.c) usize {
     const rt = getActiveRuntime();
     if (kw_splat == 0 or argc <= 0 or !toVal(rt, argv.?[@intCast(argc - 1)]).isHash()) return zruby_funcallv(c_recv, mid, argc, argv);
-    return toC(rt, unwrap(rt, sendWithKeywords(rt, toVal(rt, c_recv), cIdToSymId(rt, mid), argv.?[0..@intCast(argc)])));
+    return toC(rt, unwrap(rt, sendWithKeywords(rt, toVal(rt, c_recv), cIdToSymId(rt, mid), argv.?[0..@intCast(argc)], .qnil)));
 }
 
 /// `recv.mid(*c_args[0...-1], **c_args[-1])`. Keywords exist only at a Ruby call
 /// site, so this goes through `ZRuby.__send_kw`.
-fn sendWithKeywords(rt: *Runtime, recv_arg: Value, id: SymbolId, c_args: []const usize) Error!Value {
+fn sendWithKeywords(rt: *Runtime, recv_arg: Value, id: SymbolId, c_args: []const usize, blk_arg: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const recv = scope.holdRef(recv_arg);
+    const blk = scope.holdRef(blk_arg);
     const positional = scope.holdRef(try RArray.init(rt, c_args.len - 1, rt.cArray));
     for (c_args[0 .. c_args.len - 1]) |a| positional.get().cast(RArray).pushPresized(rt.heap, toVal(rt, a));
     const kw = scope.holdRef(toVal(rt, c_args[c_args.len - 1]));
     const zruby = rt.lookupConstant("ZRuby") orelse return rt.raiseWith(rt.eRuntimeError, "ZRuby module missing");
-    return rt.callRuby(zruby, "__send_kw", &.{ recv.get(), Value.fromSymbolId(id), positional.get(), kw.get() });
+    return rt.dispatchWithBlock(try rt.intern("__send_kw"), zruby, &.{ recv.get(), Value.fromSymbolId(id), positional.get(), kw.get() }, blk.get());
 }
 
 pub export fn rb_check_funcall(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
@@ -1290,7 +1291,7 @@ pub export fn rb_class_new_instance_kw(argc: c_int, argv: ?[*]const usize, c_kla
     const scope = rt.newScope();
     defer scope.release();
     const obj = scope.holdRef(unwrap(rt, RClass.classAllocate(rt, toVal(rt, c_klass))));
-    _ = unwrap(rt, sendWithKeywords(rt, obj.get(), .initialize, argv.?[0..@intCast(argc)]));
+    _ = unwrap(rt, sendWithKeywords(rt, obj.get(), .initialize, argv.?[0..@intCast(argc)], rt.vm.cextBlock()));
     return toC(rt, obj.get());
 }
 
@@ -1355,7 +1356,7 @@ pub export fn rb_range_beg_len(c_range: usize, begp: *c_long, lenp: *c_long, len
             if (beg < 0) break :out_of_range;
         }
         if (end < 0) end += len;
-        if (excl == 0) end += 1;
+        if (excl == 0) end +|= 1;
         if (err == 0 or err == 2) {
             if (beg > len) break :out_of_range;
             if (end > len) end = len;
@@ -2156,8 +2157,11 @@ pub export fn rb_intern(name: [*:0]const u8) callconv(.c) usize {
 
 /// Symbols are UTF-8 or binary, so the encoding adds nothing to the name.
 pub export fn rb_intern3(name: [*]const u8, len: c_long, enc: ?*anyopaque) callconv(.c) usize {
-    _ = enc;
-    return rb_intern2(name, len);
+    if (enc == null) return rb_intern2(name, len);
+    const rt = getActiveRuntime();
+    if (len < 0) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "negative string size (or size too big)"));
+    const sym_id = rt.internWithEncoding(name[0..@intCast(len)], strEncOf(enc)) catch |err| raiseErr(rt, err);
+    return symIdToCId(rt, sym_id);
 }
 
 pub export fn rb_intern2(name: [*]const u8, len: c_long) callconv(.c) usize {
@@ -2716,9 +2720,12 @@ pub export fn rb_rational_den(c_rat: usize) callconv(.c) usize {
 }
 
 /// `rb_class_name`: the class's path, or `#<Class:0x...>` for an anonymous one.
+/// The class's own name, never a `to_s` or `name` it defines.
 pub export fn rb_class_name(c_klass: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_klass), "to_s", &.{})));
+    var buf: [256]u8 = undefined;
+    const name = toVal(rt, c_klass).cast(RClass).class2name(&buf);
+    return toC(rt, unwrap(rt, rt.newString(name)));
 }
 
 pub export fn rb_class_path(c_klass: usize) callconv(.c) usize {
@@ -3933,13 +3940,27 @@ pub export fn rb_block_call(
 /// The body of `rb_block_call`'s `catch`: `call` is `[recv, mid, args, proc, data2]`.
 fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const call = toVal(rt, c_call).cast(RArray).slice();
-    const args = call[2].cast(RArray).slice();
-    var c_args: [16]usize = undefined;
-    if (args.len > c_args.len) raiseErr(rt, rt.raisef(rt.eArgumentError, "too many arguments for rb_block_call ({d})", .{args.len}));
-    for (args, 0..) |a, i| c_args[i] = toC(rt, a);
-    const proc: ?BlockCallFunc = if (call[3].isNil()) null else @ptrFromInt(@as(usize, @intCast(call[3].toInt())));
-    return blockCallRaw(toC(rt, call[0]), @intCast(call[1].toInt()), @intCast(args.len), &c_args, proc, toC(rt, call[4]));
+    const scope = rt.newScope();
+    defer scope.release();
+    const call = scope.holdRef(toVal(rt, c_call));
+    const parts = call.get().cast(RArray).slice();
+    const proc: ?BlockCallFunc = if (parts[3].isNil()) null else @ptrFromInt(@as(usize, @intCast(parts[3].toInt())));
+    const blk = scope.holdRef(cBlockFor(rt, proc, toC(rt, parts[4])));
+    const p = call.get().cast(RArray).slice();
+    return toC(rt, unwrap(rt, dispatchArgsArray(rt, cIdToSymId(rt, @intCast(p[1].toInt())), p[0], p[2], blk.get())));
+}
+
+/// `recv.id(*ary, &blk)`, staged on the stack like `dispatchCArgs`, or spilled
+/// through `ZRuby.__send_splat` when wider than a native entry into Ruby allows.
+fn dispatchArgsArray(rt: *Runtime, id: SymbolId, recv: Value, ary: Value, blk: Value) Error!Value {
+    const args = ary.cast(RArray).slice();
+    if (args.len + 1 <= lir.max_args) {
+        var buf: [lir.max_args - 1]Value = undefined;
+        @memcpy(buf[0..args.len], args);
+        return rt.dispatchWithBlock(id, recv, buf[0..args.len], blk);
+    }
+    const zruby = rt.lookupConstant("ZRuby") orelse return rt.raiseWith(rt.eRuntimeError, "ZRuby module missing");
+    return rt.dispatchWithBlock(try rt.intern("__send_splat"), zruby, &.{ recv, Value.fromSymbolId(id), ary }, blk);
 }
 
 /// `rb_iter_break_value`: leave the innermost `rb_block_call` with `val`.
@@ -4026,29 +4047,26 @@ fn blockCallRaw(
     defer scope.release();
 
     const recv = scope.holdRef(toVal(rt, c_obj));
-    const id = cIdToSymId(rt, mid);
+    const blk = scope.holdRef(cBlockFor(rt, proc, data2));
+    return toC(rt, unwrap(rt, dispatchCArgs(rt, cIdToSymId(rt, mid), recv.get(), cArgs(argc, argv), blk.get())));
+}
 
-    const blk = scope.holdRef(if (proc) |p| blk: {
-        const cls = scope.holdRef(unwrap(rt, CBlockTarget.ensureClass(rt)));
-        var fn_buf: [@sizeOf(usize)]u8 = undefined;
-        std.mem.writeInt(usize, &fn_buf, @intFromPtr(p), .little);
-        const fn_str = scope.holdRef(unwrap(rt, rt.newString(&fn_buf)));
-        const d2 = scope.holdRef(toVal(rt, data2));
-        const pair = scope.holdRef(unwrap(rt, RArray.init(rt, 2, cls.get())));
-        pair.get().cast(RArray).pushPresized(rt.heap, fn_str.get());
-        pair.get().cast(RArray).pushPresized(rt.heap, d2.get());
-        const m_obj = scope.holdRef(unwrap(rt, rt.callRuby(pair.get(), "method", &.{Value.fromSymbolId(unwrapIntern(rt, "call"))})));
-        break :blk unwrap(rt, rt.callRuby(m_obj.get(), "to_proc", &.{}));
-    } else rt.vm.cextBlock());
-
-    // On the stack: a raise out of the call longjmps past any `defer` here.
-    var zargs_buf: [16]Value = undefined;
-    const uargc: usize = if (argc > 0) @intCast(argc) else 0;
-    if (uargc > zargs_buf.len) raiseErr(rt, rt.raisef(rt.eArgumentError, "too many arguments for rb_block_call ({d})", .{uargc}));
-    const zargs = zargs_buf[0..uargc];
-    for (0..uargc) |i| zargs[i] = toVal(rt, argv.?[i]);
-
-    return toC(rt, unwrap(rt, rt.dispatchWithBlock(id, recv.get(), zargs, blk.get())));
+/// The block a C `rb_block_call_func` stands for: a Proc over `CBlockTarget#call`,
+/// or with no function, the block the current C method was given.
+fn cBlockFor(rt: *Runtime, proc: ?BlockCallFunc, data2: usize) Value {
+    const p = proc orelse return rt.vm.cextBlock();
+    const scope = rt.newScope();
+    defer scope.release();
+    const cls = scope.holdRef(unwrap(rt, CBlockTarget.ensureClass(rt)));
+    var fn_buf: [@sizeOf(usize)]u8 = undefined;
+    std.mem.writeInt(usize, &fn_buf, @intFromPtr(p), .little);
+    const fn_str = scope.holdRef(unwrap(rt, rt.newString(&fn_buf)));
+    const d2 = scope.holdRef(toVal(rt, data2));
+    const pair = scope.holdRef(unwrap(rt, RArray.init(rt, 2, cls.get())));
+    pair.get().cast(RArray).pushPresized(rt.heap, fn_str.get());
+    pair.get().cast(RArray).pushPresized(rt.heap, d2.get());
+    const m_obj = scope.holdRef(unwrap(rt, rt.callRuby(pair.get(), "method", &.{Value.fromSymbolId(unwrapIntern(rt, "call"))})));
+    return unwrap(rt, rt.callRuby(m_obj.get(), "to_proc", &.{}));
 }
 
 fn unwrapIntern(rt: *Runtime, name: []const u8) SymbolId {

@@ -70,20 +70,27 @@ static void *st_xcalloc(size_t n, size_t size) {
     return p;
 }
 
-/* Bins hold entry index + 1, so zero means empty. */
+/* Bins hold entry index + 1, so zero means empty. While an st_foreach walks the
+ * table, deleted entries keep their place so the walk's index stays valid. */
 static void st_rebuild(st_table *tab, st_index_t want) {
+    int keep = tab->iter_lev > 0;
+    if (keep && want < tab->entries_bound + 1) want = tab->entries_bound + 1;
     st_index_t capa = st_pow2_at_least(want);
     st_table_entry *entries = st_xcalloc(capa, sizeof(st_table_entry));
     st_index_t bins_capa = capa * 2;
     st_index_t *bins = st_xcalloc(bins_capa, sizeof(st_index_t));
     st_index_t n = 0;
+    st_index_t live = 0;
     for (st_index_t i = 0; i < tab->entries_bound; i++) {
         st_table_entry *e = &tab->entries[i];
-        if (e->deleted) continue;
+        if (e->deleted && !keep) continue;
         entries[n] = *e;
-        st_index_t b = e->hash & (bins_capa - 1);
-        while (bins[b] != ST_EMPTY_BIN) b = (b + 1) & (bins_capa - 1);
-        bins[b] = n + 1;
+        if (!e->deleted) {
+            st_index_t b = e->hash & (bins_capa - 1);
+            while (bins[b] != ST_EMPTY_BIN) b = (b + 1) & (bins_capa - 1);
+            bins[b] = n + 1;
+            live++;
+        }
         n++;
     }
     free(tab->entries);
@@ -91,7 +98,7 @@ static void st_rebuild(st_table *tab, st_index_t want) {
     tab->entries = entries;
     tab->entries_capa = capa;
     tab->entries_bound = n;
-    tab->num_entries = n;
+    tab->num_entries = live;
     tab->bins = bins;
     tab->bins_capa = bins_capa;
 }
@@ -235,6 +242,7 @@ int st_update(st_table *tab, st_data_t key, st_update_callback_func *func, st_da
 /* Walks entries in insertion order. As with CRuby's, the callback may delete the
  * current entry (ST_DELETE) but not otherwise change the table. */
 int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg) {
+    tab->iter_lev++;
     for (st_index_t i = 0; i < tab->entries_bound; i++) {
         if (tab->entries[i].deleted) continue;
         st_data_t key = tab->entries[i].key;
@@ -242,6 +250,7 @@ int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg) {
         int ret = func(key, record, arg);
         switch (ret) {
           case ST_STOP:
+            tab->iter_lev--;
             return 0;
           case ST_DELETE:
             if (i < tab->entries_bound && !tab->entries[i].deleted && tab->entries[i].key == key) {
@@ -255,10 +264,12 @@ int st_foreach(st_table *tab, st_foreach_callback_func *func, st_data_t arg) {
             break;
         }
     }
+    tab->iter_lev--;
     return 0;
 }
 
-int st_foreach_safe(st_table *tab, st_foreach_callback_func *func, st_data_t arg) { return st_foreach(tab, func, arg); }
+/* st_foreach is already safe against the callback inserting and deleting. */
+void st_foreach_safe(st_table *tab, st_foreach_callback_func *func, st_data_t arg) { st_foreach(tab, func, arg); }
 
 int st_locale_insensitive_strcasecmp(const char *s1, const char *s2) {
     for (;; s1++, s2++) {

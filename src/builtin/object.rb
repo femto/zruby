@@ -610,18 +610,23 @@ class << self
 end
 
 module ZRuby
+  # The C API calls the method itself, so not through a `__send__` the receiver
+  # defines.
+  SEND = ::BasicObject.instance_method(:__send__)
+  private_constant :SEND
+
   # A call with keywords for the C API (`rb_funcallv_kw` and friends): only a Ruby
   # call site can pass a Hash as keywords.
   # @frozen
-  #: (untyped, Symbol, Array[untyped], Hash[untyped, untyped]) -> untyped
-  def self.__send_kw recv, mid, args, kw
-    recv.__send__(mid, *args, **kw)
+  #: (untyped, Symbol, Array[untyped], Hash[untyped, untyped]) ?{ (*untyped) -> untyped } -> untyped
+  def self.__send_kw recv, mid, args, kw, &blk
+    SEND.bind_call(recv, mid, *args, **kw, &blk)
   end
 
   # A C call wider than a native entry into Ruby can stage: a Ruby call site spills.
   # @frozen
   #: (untyped, Symbol, Array[untyped]) ?{ (*untyped) -> untyped } -> untyped
   def self.__send_splat recv, mid, args, &blk
-    recv.__send__(mid, *args, &blk)
+    SEND.bind_call(recv, mid, *args, &blk)
   end
 end
