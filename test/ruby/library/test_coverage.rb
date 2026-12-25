@@ -133,6 +133,34 @@ class TestCoverage < ZRuby::TestCase
     assert_equal [nil, 1], lines("x = nil ||\n  String.new\n")
   end
 
+  # CRuby leaves out the body of a lambda that is tested directly.
+  def test_a_lambda_tested_directly_is_left_out
+    ["if", "unless"].each do |keyword|
+      assert_equal [nil, nil, nil, nil, 1], lines("#{keyword} -> {\n  foo\n}\nend\nString.new\n"), keyword
+    end
+    assert_equal [1, 1, nil, nil, 1, nil], lines("x = 1\nif x && -> {\n  foo\n}\n  String.new\nend\n")
+    assert_equal [1, nil, nil, 1, 1, nil], lines("x = 1\nif -> {\n  foo\n} && x\n  String.new\nend\n")
+  end
+
+  def test_other_lambdas_in_a_predicate_are_counted
+    assert_equal [1, 0, nil, 1, nil, 0, nil], lines("if (-> {\n  foo\n})\n  String.new\nelse\n  String.new\nend\n")
+    assert_equal [1, 1, 0, nil, 1, nil], lines("x = 1\nif x && (-> {\n  foo\n})\n  String.new\nend\n")
+    assert_equal [nil, 0, nil, 1, nil, nil, nil], lines("if 1 || (-> {\n  foo\n})\n  String.new\nelse\n  String.new\nend\n")
+    assert_equal [nil, 0, nil, 1, nil, nil, nil], lines("if 1 || foo {\n  bar\n}\n  String.new\nelse\n  String.new\nend\n")
+  end
+
+  # In parentheses, only what CRuby makes ahead of time is constant.
+  def test_constants_in_parentheses
+    ["('a')", "(-> { x })", "(1 && 1)", "(nil || 1)"].each do |predicate|
+      assert_equal [1, 1, nil, 0, nil], lines("if #{predicate}\n  String.new\nelse\n  String.new\nend\n"), predicate
+    end
+    ["(:a)", "((1))", "(begin; 1; end)"].each do |predicate|
+      assert_equal [nil, 1, nil, nil, nil], lines("if #{predicate}\n  String.new\nelse\n  String.new\nend\n"), predicate
+    end
+    assert_equal [nil, nil, nil, 1, nil], lines("if (false)\n  String.new\nelse\n  String.new\nend\n")
+    assert_equal [nil, nil, 1, nil, nil, nil], lines("# frozen_string_literal: true\nif ('a')\n  String.new\nelse\n  String.new\nend\n")
+  end
+
   def test_a_call_without_a_receiver_counts_where_it_starts
     assert_equal [1, 1, nil, nil], lines("def self.foo(x) = x\nfoo(\n  String.new\n)\n")
   end

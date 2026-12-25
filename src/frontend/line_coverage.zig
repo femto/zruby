@@ -111,53 +111,26 @@ fn isSelfAssignment(node: *const Node) bool {
     return read.name == write.name and read.depth == write.depth;
 }
 
-/// Which way a predicate that CRuby makes no instructions for goes, or null if it makes some.
-fn constantTruth(node: *const Node) ?bool {
-    return switch (node.type) {
-        c.PM_FALSE_NODE, c.PM_NIL_NODE => false,
-        c.PM_TRUE_NODE,
-        c.PM_INTEGER_NODE,
-        c.PM_FLOAT_NODE,
-        c.PM_RATIONAL_NODE,
-        c.PM_IMAGINARY_NODE,
-        c.PM_SYMBOL_NODE,
-        c.PM_STRING_NODE,
-        c.PM_LAMBDA_NODE,
-        c.PM_SOURCE_LINE_NODE,
-        c.PM_SOURCE_ENCODING_NODE,
-        => true,
-        // CRuby tests `(nil)` when it runs, but not `(1)`.
-        c.PM_PARENTHESES_NODE => if (constantTruth(opt(as(c.pm_parentheses_node_t, node).body) orelse return null) == true) true else null,
+/// The value of parentheses or a `begin` that does nothing else.
+fn onlyValue(node: *const Node) ?*const Node {
+    switch (node.type) {
+        c.PM_PARENTHESES_NODE => return opt(as(c.pm_parentheses_node_t, node).body),
+        c.PM_BEGIN_NODE => {
+            const n = as(c.pm_begin_node_t, node);
+            if (n.rescue_clause != null or n.else_clause != null or n.ensure_clause != null) return null;
+            return opt(n.statements);
+        },
         c.PM_STATEMENTS_NODE => {
             const body = nodesOf(&as(c.pm_statements_node_t, node).body);
             for (body[0 .. body.len - 1]) |s| if (!isPure(s)) return null;
-            return constantTruth(body[body.len - 1]);
+            return body[body.len - 1];
         },
-        c.PM_AND_NODE => {
-            const n = as(c.pm_and_node_t, node);
-            return if (constantTruth(n.left) orelse return null) constantTruth(n.right) else false;
-        },
-        c.PM_OR_NODE => {
-            const n = as(c.pm_or_node_t, node);
-            return if (constantTruth(n.left) orelse return null) true else constantTruth(n.right);
-        },
-        else => null,
-    };
+        else => return null,
+    }
 }
 
-/// Whether a predicate always goes one way, though its left side may still run.
-fn staticTruth(node: *const Node) ?bool {
-    return constantTruth(node) orelse switch (node.type) {
-        c.PM_AND_NODE => {
-            const n = as(c.pm_and_node_t, node);
-            return if (staticTruth(n.left) == false or staticTruth(n.right) == false) false else null;
-        },
-        c.PM_OR_NODE => {
-            const n = as(c.pm_or_node_t, node);
-            return if (staticTruth(n.left) == true or staticTruth(n.right) == true) true else null;
-        },
-        else => null,
-    };
+fn isNilValue(node: *const Node) bool {
+    return node.type == c.PM_NIL_NODE or isNilValue(onlyValue(node) orelse return false);
 }
 
 const Walker = struct {
@@ -168,6 +141,9 @@ const Walker = struct {
     owners: std.AutoHashMapUnmanaged(*const Node, u32) = .empty,
     /// Prism's visitor can't return an error.
     oom: bool = false,
+    /// Whether this is in a condition that CRuby removes, which counts no lines but those of
+    /// the blocks and lambdas in it.
+    never_runs: bool = false,
     /// Whether the file asks for frozen strings, which can then be part of a constant.
     /// ZRuby freezes them either way, but the counted lines should not depend on that.
     frozen_strings: bool,
@@ -208,14 +184,14 @@ const Walker = struct {
             },
             c.PM_IF_NODE => {
                 const n = as(c.pm_if_node_t, node);
-                const truth = staticTruth(n.predicate);
+                const truth = self.staticTruth(n.predicate);
                 self.visitPredicate(n.predicate, last_line);
                 if (truth != false) self.visitOpt(n.statements, unused, last_line);
                 if (truth != true) self.visitOpt(n.subsequent, unused, last_line);
             },
             c.PM_UNLESS_NODE => {
                 const n = as(c.pm_unless_node_t, node);
-                const truth = staticTruth(n.predicate);
+                const truth = self.staticTruth(n.predicate);
                 self.visitPredicate(n.predicate, last_line);
                 if (truth != true) self.visitOpt(n.statements, unused, last_line);
                 if (truth != false) self.visitOpt(n.else_clause, unused, last_line);
@@ -262,6 +238,9 @@ const Walker = struct {
             c.PM_LAMBDA_NODE,
             c.PM_POST_EXECUTION_NODE,
             => {
+                const never_runs = self.never_runs;
+                defer self.never_runs = never_runs;
+                self.never_runs = false;
                 var own: i32 = 0;
                 self.visitChildren(node, &own);
             },
@@ -281,7 +260,79 @@ const Walker = struct {
     }
 
     fn visitPredicate(self: *Walker, node: *const Node, last_line: *i32) void {
-        if (constantTruth(node) == null) self.visit(node, false, last_line);
+        if (hasFlag(node, c.PM_NODE_FLAG_NEWLINE) and self.constantTruth(node) == null)
+            self.countFirst(node, self.firstOfPredicate(node, node), last_line);
+        self.visitCondition(node, last_line);
+    }
+
+    /// CRuby leaves out what's in a lambda that is tested directly, but not in one that is
+    /// in parentheses or a condition that never runs.
+    fn visitCondition(self: *Walker, node: *const Node, last_line: *i32) void {
+        const left: *const Node, const right: *const Node, const ends = switch (node.type) {
+            c.PM_AND_NODE => .{ as(c.pm_and_node_t, node).left, as(c.pm_and_node_t, node).right, false },
+            c.PM_OR_NODE => .{ as(c.pm_or_node_t, node).left, as(c.pm_or_node_t, node).right, true },
+            else => {
+                if (self.constantTruth(node) == null) self.visit(node, false, last_line);
+                return;
+            },
+        };
+        self.visitCondition(left, last_line);
+        const never_runs = self.never_runs;
+        defer self.never_runs = never_runs;
+        if (self.constantTruth(left) == ends) self.never_runs = true;
+        self.visitCondition(right, last_line);
+    }
+
+    /// Which way a predicate that CRuby makes no instructions for goes, or null if it makes some.
+    fn constantTruth(self: *const Walker, node: *const Node) ?bool {
+        return switch (node.type) {
+            c.PM_NIL_NODE => false,
+            // Only tested directly: anywhere else, these make a new object.
+            c.PM_STRING_NODE, c.PM_LAMBDA_NODE => true,
+            c.PM_AND_NODE => {
+                const n = as(c.pm_and_node_t, node);
+                return if (self.constantTruth(n.left) orelse return null) self.constantTruth(n.right) else false;
+            },
+            c.PM_OR_NODE => {
+                const n = as(c.pm_or_node_t, node);
+                return if (self.constantTruth(n.left) orelse return null) true else self.constantTruth(n.right);
+            },
+            else => self.constantValueTruth(node),
+        };
+    }
+
+    /// The same for a predicate that is compiled as a value, as in parentheses. CRuby tests
+    /// `(nil)` when it runs, but not `(false)` or `(1)`.
+    fn constantValueTruth(self: *const Walker, node: *const Node) ?bool {
+        return switch (node.type) {
+            c.PM_FALSE_NODE => false,
+            c.PM_TRUE_NODE,
+            c.PM_INTEGER_NODE,
+            c.PM_FLOAT_NODE,
+            c.PM_RATIONAL_NODE,
+            c.PM_IMAGINARY_NODE,
+            c.PM_SYMBOL_NODE,
+            c.PM_SOURCE_LINE_NODE,
+            c.PM_SOURCE_ENCODING_NODE,
+            => true,
+            c.PM_STRING_NODE => if (self.frozen_strings) true else null,
+            else => self.constantValueTruth(onlyValue(node) orelse return null),
+        };
+    }
+
+    /// Whether a predicate always goes one way, though its left side may still run.
+    fn staticTruth(self: *const Walker, node: *const Node) ?bool {
+        return self.constantTruth(node) orelse switch (node.type) {
+            c.PM_AND_NODE => {
+                const n = as(c.pm_and_node_t, node);
+                return if (self.staticTruth(n.left) == false or self.staticTruth(n.right) == false) false else null;
+            },
+            c.PM_OR_NODE => {
+                const n = as(c.pm_or_node_t, node);
+                return if (self.staticTruth(n.left) == true or self.staticTruth(n.right) == true) true else null;
+            },
+            else => null,
+        };
     }
 
     /// Only the values in a pattern are evaluated, so a guard counts through one or not
@@ -324,14 +375,17 @@ const Walker = struct {
     }
 
     fn count(self: *Walker, node: *const Node, unused: bool, last_line: *i32) void {
-        const line = self.lineOf(node);
-        if (last_line.* == line) return;
         // Its body runs first, elsewhere, and doesn't count the line again.
         if (node.type == c.PM_PRE_EXECUTION_NODE) {
-            last_line.* = line;
+            last_line.* = self.lineOf(node);
             return;
         }
-        const first = self.firstEvaluated(node, unused) orelse return;
+        self.countFirst(node, self.firstEvaluated(node, unused) orelse return, last_line);
+    }
+
+    fn countFirst(self: *Walker, node: *const Node, first: *const Node, last_line: *i32) void {
+        const line = self.lineOf(node);
+        if (self.never_runs or last_line.* == line) return;
         last_line.* = line;
         self.countFrom(node, first) catch {
             self.oom = true;
@@ -351,14 +405,15 @@ const Walker = struct {
         return if (node) |n| self.firstEvaluated(n, false) orelse otherwise else otherwise;
     }
 
-    /// In a predicate, CRuby makes nothing for the constant that starts `1 && x` or `nil || x`.
+    /// In a predicate, CRuby makes nothing for the constant that starts `1 && x` or `(nil) || x`.
     fn firstOfPredicate(self: *const Walker, node: *const Node, otherwise: *const Node) *const Node {
         const left: *const Node, const right: *const Node, const skipped = switch (node.type) {
             c.PM_AND_NODE => .{ as(c.pm_and_node_t, node).left, as(c.pm_and_node_t, node).right, true },
             c.PM_OR_NODE => .{ as(c.pm_or_node_t, node).left, as(c.pm_or_node_t, node).right, false },
             else => return self.firstOf(node, otherwise),
         };
-        return self.firstOfPredicate(if (constantTruth(left) == skipped) right else left, otherwise);
+        const is_skipped = self.constantTruth(left) == skipped or (!skipped and isNilValue(left));
+        return self.firstOfPredicate(if (is_skipped) right else left, otherwise);
     }
 
     fn firstOfList(self: *const Walker, list: *const c.pm_node_list_t, otherwise: *const Node) *const Node {
@@ -394,13 +449,13 @@ const Walker = struct {
             },
             c.PM_IF_NODE => {
                 const n = as(c.pm_if_node_t, node);
-                const truth = constantTruth(n.predicate) orelse return self.firstOfPredicate(n.predicate, node);
+                const truth = self.constantTruth(n.predicate) orelse return self.firstOfPredicate(n.predicate, node);
                 const branch = if (truth) opt(n.statements) else opt(n.subsequent);
                 return self.firstEvaluated(branch orelse return if (unused) null else node, unused);
             },
             c.PM_UNLESS_NODE => {
                 const n = as(c.pm_unless_node_t, node);
-                const truth = constantTruth(n.predicate) orelse return self.firstOfPredicate(n.predicate, node);
+                const truth = self.constantTruth(n.predicate) orelse return self.firstOfPredicate(n.predicate, node);
                 const branch = if (truth) opt(n.else_clause) else opt(n.statements);
                 return self.firstEvaluated(branch orelse return if (unused) null else node, unused);
             },
@@ -415,7 +470,7 @@ const Walker = struct {
             c.PM_AND_NODE => return self.firstOf(as(c.pm_and_node_t, node).left, node),
             c.PM_OR_NODE => {
                 const n = as(c.pm_or_node_t, node);
-                return self.firstOf(if (constantTruth(n.left) == false) n.right else n.left, node);
+                return self.firstOf(if (self.constantTruth(n.left) == false) n.right else n.left, node);
             },
             c.PM_RESCUE_MODIFIER_NODE => return self.firstOf(as(c.pm_rescue_modifier_node_t, node).expression, node),
             c.PM_SPLAT_NODE => return self.firstOf(opt(as(c.pm_splat_node_t, node).expression), node),
