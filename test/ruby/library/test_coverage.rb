@@ -149,6 +149,34 @@ class TestCoverage < ZRuby::TestCase
     assert_equal [nil, 0, nil, 1, nil, nil, nil], lines("if 1 || foo {\n  bar\n}\n  String.new\nelse\n  String.new\nend\n")
   end
 
+  # CRuby compiles the right side anyway, then removes what it can tell is unreachable.
+  def test_the_side_of_a_condition_that_never_runs
+    ["x && nil &&", "x && false &&", "x && nil && y &&", "x || 1 ||"].each do |left|
+      assert_equal [1, 1, nil, nil, nil], lines("x = y = nil\nif #{left}\n  (foo;\n  bar)\nend\n"), left
+    end
+    assert_equal [1, 1, 0, 0, nil], lines("x = nil\nif (x && nil) &&\n  (foo;\n  bar)\nend\n")
+    assert_equal [1, nil, nil, nil, 0, nil, 1, nil], lines("x = 1\nif false &&\n  (foo;\n  bar) && foo {\n    bar\n  }\n  x.foo\nend\n")
+  end
+
+  # In a loop, it can only tell where to stop if what comes before can leave the loop.
+  def test_the_side_of_a_loop_condition_that_never_runs
+    source = "def self.foo(x)\n  %s\n    (foo;\n    bar)\n    baz\n  end\nend\n"
+    ["while x && nil &&", "until x || 1 ||", "while x || nil &&", "until x || nil &&"].each do |left|
+      assert_equal [1, 0, nil, nil, 0, nil, nil], lines(source % left), left
+    end
+    ["until x && nil &&", "while x || 1 ||", "while nil &&", "until nil &&", "while 1 ||", "until 1 ||", "while nil && x &&"].each do |left|
+      assert_equal [1, 0, 0, 0, 0, nil, nil], lines(source % left), left
+    end
+  end
+
+  # An `if` that makes a nil counts the line that CRuby compiled last.
+  def test_a_missing_branch
+    assert_equal [1, nil, nil, 1, nil], lines("x = 1\nif nil &&\n  foo(1)\n  bar\nend\n")
+    assert_equal [1, nil, nil, 1, nil], lines("x = 1\nif false && (foo;\n  foo\n  bar)\nend\n")
+    assert_equal [1, nil, 1, nil, nil], lines("x = 1\nunless 1 || (foo;\n  bar)\n  baz\nend\n")
+    assert_equal [1, nil, nil, nil, 1], lines("x = 1\nif false\n  bar\nend\nx.to_s\n")
+  end
+
   # In parentheses, only what CRuby makes ahead of time is constant.
   def test_constants_in_parentheses
     ["('a')", "(-> { x })", "(1 && 1)", "(nil || 1)"].each do |predicate|

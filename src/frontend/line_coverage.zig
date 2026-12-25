@@ -184,28 +184,24 @@ const Walker = struct {
             },
             c.PM_IF_NODE => {
                 const n = as(c.pm_if_node_t, node);
-                const truth = self.staticTruth(n.predicate);
-                self.visitPredicate(n.predicate, last_line);
-                if (truth != false) self.visitOpt(n.statements, unused, last_line);
-                if (truth != true) self.visitOpt(n.subsequent, unused, last_line);
+                self.visitPredicate(n.predicate, null, last_line);
+                self.visitBranches(node, n.predicate, opt(n.statements), opt(n.subsequent), unused, last_line);
             },
             c.PM_UNLESS_NODE => {
                 const n = as(c.pm_unless_node_t, node);
-                const truth = self.staticTruth(n.predicate);
-                self.visitPredicate(n.predicate, last_line);
-                if (truth != true) self.visitOpt(n.statements, unused, last_line);
-                if (truth != false) self.visitOpt(n.else_clause, unused, last_line);
+                self.visitPredicate(n.predicate, null, last_line);
+                self.visitBranches(node, n.predicate, opt(n.else_clause), opt(n.statements), unused, last_line);
             },
             c.PM_ELSE_NODE => self.visitOpt(as(c.pm_else_node_t, node).statements, unused, last_line),
             c.PM_WHILE_NODE => {
                 const n = as(c.pm_while_node_t, node);
                 self.visitOpt(n.statements, true, last_line);
-                self.visitPredicate(n.predicate, last_line);
+                self.visitPredicate(n.predicate, false, last_line);
             },
             c.PM_UNTIL_NODE => {
                 const n = as(c.pm_until_node_t, node);
                 self.visitOpt(n.statements, true, last_line);
-                self.visitPredicate(n.predicate, last_line);
+                self.visitPredicate(n.predicate, true, last_line);
             },
             c.PM_CASE_NODE => {
                 const n = as(c.pm_case_node_t, node);
@@ -259,28 +255,92 @@ const Walker = struct {
         }
     }
 
-    fn visitPredicate(self: *Walker, node: *const Node, last_line: *i32) void {
+    /// What can run so far in the predicate of a loop.
+    const Loop = struct {
+        has_code: bool = false,
+        has_exit: bool = false,
+        is_skipped: bool = false,
+    };
+
+    /// Whether each outcome of a condition leaves the loop.
+    const Exits = struct { if_true: bool, if_false: bool };
+
+    /// `exit` is the value that ends a loop, or null for an `if` or `unless`.
+    fn visitPredicate(self: *Walker, node: *const Node, exit: ?bool, last_line: *i32) void {
         if (hasFlag(node, c.PM_NODE_FLAG_NEWLINE) and self.constantTruth(node) == null)
             self.countFirst(node, self.firstOfPredicate(node, node), last_line);
-        self.visitCondition(node, last_line);
+        var loop: Loop = .{};
+        self.visitCondition(
+            node,
+            if (exit == null) null else &loop,
+            .{ .if_true = exit == true, .if_false = exit == false },
+            last_line,
+        );
     }
 
     /// CRuby leaves out what's in a lambda that is tested directly, but not in one that is
     /// in parentheses or a condition that never runs.
-    fn visitCondition(self: *Walker, node: *const Node, last_line: *i32) void {
+    ///
+    /// It removes the right side of a condition that the left side always ends. In a loop,
+    /// it can only tell where to stop if code before that can already leave the loop.
+    fn visitCondition(self: *Walker, node: *const Node, loop: ?*Loop, exits: Exits, last_line: *i32) void {
         const left: *const Node, const right: *const Node, const ends = switch (node.type) {
             c.PM_AND_NODE => .{ as(c.pm_and_node_t, node).left, as(c.pm_and_node_t, node).right, false },
             c.PM_OR_NODE => .{ as(c.pm_or_node_t, node).left, as(c.pm_or_node_t, node).right, true },
             else => {
-                if (self.constantTruth(node) == null) self.visit(node, false, last_line);
+                const truth = self.constantTruth(node);
+                if (truth == null) self.visit(node, false, last_line);
+                if (loop) |l| if (!l.is_skipped) {
+                    if (truth == null) l.has_code = true;
+                    if ((truth != false and exits.if_true) or (truth != true and exits.if_false)) l.has_exit = true;
+                };
                 return;
             },
         };
-        self.visitCondition(left, last_line);
+        self.visitCondition(left, loop, .{
+            .if_true = ends and exits.if_true,
+            .if_false = !ends and exits.if_false,
+        }, last_line);
         const never_runs = self.never_runs;
         defer self.never_runs = never_runs;
-        if (self.constantTruth(left) == ends) self.never_runs = true;
-        self.visitCondition(right, last_line);
+        const is_skipped = if (loop) |l| l.is_skipped else false;
+        defer if (loop) |l| {
+            l.is_skipped = is_skipped;
+        };
+        if (self.staticTruth(left) == ends) {
+            if (loop) |l| l.is_skipped = true;
+            if (if (loop) |l| l.has_code and l.has_exit else true) self.never_runs = true;
+        }
+        self.visitCondition(right, loop, exits, last_line);
+    }
+
+    /// CRuby compiles a branch if anything in the predicate jumps to it, even something that
+    /// it then removes along with the branch. The one for a true predicate comes first.
+    fn visitBranches(self: *Walker, node: *const Node, predicate: *const Node, if_true: ?*const Node, if_false: ?*const Node, unused: bool, last_line: *i32) void {
+        for ([_]?*const Node{ if_true, if_false }, [_]bool{ true, false }) |branch, truth| {
+            if (!self.jumpsTo(predicate, truth)) continue;
+            const never_runs = self.never_runs;
+            defer self.never_runs = never_runs;
+            if (self.staticTruth(predicate) == !truth) self.never_runs = true;
+            if (branch) |b| {
+                self.visit(b, unused, last_line);
+            } else if (self.constantTruth(predicate) == truth) self.moveMissingValue(node, last_line.*);
+        }
+    }
+
+    fn jumpsTo(self: *const Walker, predicate: *const Node, truth: bool) bool {
+        const left: *const Node, const right: *const Node, const ends = switch (predicate.type) {
+            c.PM_AND_NODE => .{ as(c.pm_and_node_t, predicate).left, as(c.pm_and_node_t, predicate).right, false },
+            c.PM_OR_NODE => .{ as(c.pm_or_node_t, predicate).left, as(c.pm_or_node_t, predicate).right, true },
+            else => return (self.constantTruth(predicate) orelse return true) == truth,
+        };
+        return self.jumpsTo(right, truth) or (truth == ends and self.jumpsTo(left, truth));
+    }
+
+    /// CRuby makes the nil for a missing branch on the line that it compiled last.
+    fn moveMissingValue(self: *Walker, node: *const Node, line: i32) void {
+        const owner = self.owners.get(node) orelse return;
+        if (self.lines.by_node.getPtr(owner)) |counted| counted.* = line;
     }
 
     /// Which way a predicate that CRuby makes no instructions for goes, or null if it makes some.
@@ -325,11 +385,15 @@ const Walker = struct {
         return self.constantTruth(node) orelse switch (node.type) {
             c.PM_AND_NODE => {
                 const n = as(c.pm_and_node_t, node);
-                return if (self.staticTruth(n.left) == false or self.staticTruth(n.right) == false) false else null;
+                const left = self.staticTruth(n.left);
+                const right = self.staticTruth(n.right);
+                return if (left == false or right == false) false else if (left == true) right else null;
             },
             c.PM_OR_NODE => {
                 const n = as(c.pm_or_node_t, node);
-                return if (self.staticTruth(n.left) == true or self.staticTruth(n.right) == true) true else null;
+                const left = self.staticTruth(n.left);
+                const right = self.staticTruth(n.right);
+                return if (left == true or right == true) true else if (left == false) right else null;
             },
             else => null,
         };
@@ -385,8 +449,9 @@ const Walker = struct {
 
     fn countFirst(self: *Walker, node: *const Node, first: *const Node, last_line: *i32) void {
         const line = self.lineOf(node);
-        if (self.never_runs or last_line.* == line) return;
+        if (last_line.* == line) return;
         last_line.* = line;
+        if (self.never_runs) return;
         self.countFrom(node, first) catch {
             self.oom = true;
         };
