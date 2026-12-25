@@ -21,7 +21,7 @@ class TestCReadInDmark < ZRuby::TestCase
         r->seen[4] = !!OBJ_FROZEN(r->str);
         r->seen[5] = (long)RHASH_SIZE(r->hash);
         r->seen[6] = !!OBJ_FROZEN(r->hash);
-        r->seen[7] = (long)RFLOAT_VALUE(r->flo);
+        r->seen[7] = RFLOAT_VALUE(r->flo) == 1.5e300;
         rb_gc_mark(r->ary);
         rb_gc_mark(r->str);
         rb_gc_mark(r->hash);
@@ -47,11 +47,11 @@ class TestCReadInDmark < ZRuby::TestCase
         rb_define_singleton_method(mod, "seen", reader_seen, 1);
       }
     C
-      def make = Reader.make([1, 2, 3], "x".dup << "yz", { a: 1, b: 2 }.freeze, 7.5)
+      def make = Reader.make([1, 2, 3], "x".dup << "yz", { a: 1, b: 2 }.freeze, "1.5e300".to_f)
       readers = Array.new(20) { make }
       2.times { GC.start }
       print readers.map { |r| Reader.seen(r) }.uniq
     RUBY
-    assert_equal "[[1, 3, 1, 3, 0, 2, 1, 7]]", res
+    assert_equal "[[1, 3, 1, 3, 0, 2, 1, 1]]", res
   end
 end
