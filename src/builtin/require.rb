@@ -149,6 +149,19 @@ module RubyVM
       !held_by?(idx, Thread.current)
     end
 
+    # `DATA` for a main script with an `__END__`, which starts at `offset`. `unread` is what
+    # was already read past it from an IO that can't seek.
+    # @frozen
+    #: (Integer, String, Integer, String, Integer) -> nil
+    def self.define_data fd, path, offset, unread, lineno
+      io = fd == 0 ? STDIN : File.new(fd, path: path)
+      io.seek offset if offset > 0
+      io.ungetbyte unread
+      io.lineno = lineno
+      Object.const_set :DATA, io
+      nil
+    end
+
     #: () -> nil
     def self.enable_gems
       @lazy_gems = true

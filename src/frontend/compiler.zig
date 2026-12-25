@@ -130,18 +130,50 @@ pub const Compiler = struct {
     }
 
     pub fn compileMainFile(allocator: std.mem.Allocator, rt: *Runtime, io: std.Io, path: []const u8, command_line: CommandLine) !Value {
-        // Read the file source
-        const src = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        var buf: [4096]u8 = undefined;
+        var reader = file.readerStreaming(io, &buf);
+        const src = reader.interface.allocRemaining(allocator, .unlimited) catch |err| switch (err) {
+            error.ReadFailed => return reader.err.?,
+            else => |e| return e,
+        };
         defer allocator.free(src);
         const scope = rt.newScope();
         defer scope.release();
-        const iseq = scope.holdRef(try Compiler.compileStringOptions(allocator, rt, src, path, "<main>", command_line));
+        var data_line: usize = 0;
+        const iseq = scope.holdRef(try Compiler.compileStringOptions(allocator, rt, src, path, "<main>", command_line, &data_line));
+        if (data_line != 0) {
+            const fd = std.c.fcntl(file.handle, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
+            if (fd < 0) return error.ProcessFdQuotaExceeded;
+            const offset = dataOffset(src, data_line);
+            // A pipe can't seek, so it gets back what was read past `__END__`.
+            const seekable = std.c.lseek(fd, 0, std.c.SEEK.CUR) >= 0;
+            try defineData(rt, fd, path, if (seekable) offset else 0, if (seekable) "" else src[offset..], 0);
+        }
         if (std.Io.Dir.cwd().realPathFileAlloc(io, path, allocator)) |real| {
             defer allocator.free(real);
             const abs_id = try rt.intern(real);
             iseq.get().cast(RISeq).setAbsolutePathTree(abs_id);
         } else |_| {}
         return iseq.get();
+    }
+
+    /// Where the text after `__END__`, on line `data_line`, starts in `src`. Prism's own
+    /// offset is into the UTF-8 it parsed, which `src` might not be.
+    fn dataOffset(src: []const u8, data_line: usize) usize {
+        var offset: usize = 0;
+        for (0..data_line) |_| offset = (std.mem.indexOfScalarPos(u8, src, offset, '\n') orelse return src.len) + 1;
+        return offset;
+    }
+
+    fn defineData(rt: *Runtime, fd: c_int, path: []const u8, offset: usize, unread: []const u8, lineno: usize) !void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const path_s = scope.holdRef(try rt.newString(path));
+        const unread_s = scope.holdRef(try rt.newString(unread));
+        const loader = rt.lookupConstant("RubyVM::FeatureLoader").?;
+        _ = try rt.callRuby(loader, "define_data", &.{ Value.fromInt(fd), path_s.get(), Value.fromInt(@intCast(offset)), unread_s.get(), Value.fromInt(@intCast(lineno)) });
     }
 
     pub fn compileString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8) !Value {
@@ -157,14 +189,20 @@ pub const Compiler = struct {
     }
 
     pub fn compileStringWithLabel(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8) !Value {
-        return compileStringOptions(allocator, rt, code, path, top_label, .{});
+        return compileStringOptions(allocator, rt, code, path, top_label, .{}, null);
     }
 
     pub fn compileMainString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, command_line: CommandLine) !Value {
-        return compileStringOptions(allocator, rt, code, path, "<main>", command_line);
+        if (command_line.eval) return compileStringOptions(allocator, rt, code, path, "<main>", command_line, null);
+        const scope = rt.newScope();
+        defer scope.release();
+        var data_line: usize = 0;
+        const iseq = scope.holdRef(try compileStringOptions(allocator, rt, code, path, "<main>", command_line, &data_line));
+        if (data_line != 0) try defineData(rt, 0, path, 0, code[dataOffset(code, data_line)..], data_line);
+        return iseq.get();
     }
 
-    fn compileStringOptions(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8, command_line: CommandLine) !Value {
+    fn compileStringOptions(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8, command_line: CommandLine, data_line: ?*usize) !Value {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
@@ -177,6 +215,7 @@ pub const Compiler = struct {
             .top_label = top_label,
             .command_line = command_line,
             .coverage_for = rt,
+            .data_line = data_line,
         }, &message, &warnings) catch |err| {
             if (err != error.OutOfMemory) {
                 for (warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
@@ -223,6 +262,8 @@ pub const Compiler = struct {
         command_line: CommandLine = .{},
         /// Count lines and branches for this runtime's `Coverage`, if it is set up.
         coverage_for: ?*Runtime = null,
+        /// Set to the line `__END__` is on, if there is one.
+        data_line: ?*usize = null,
     };
 
     /// The `ruby -n` / `-p` / `-e` switches, which only the main program is compiled under.
@@ -274,6 +315,11 @@ pub const Compiler = struct {
         if (parser.hasErrors()) {
             message.* = try prism.errorsText(parser.parser, alloc);
             return error.SyntaxError;
+        }
+
+        if (opts.data_line) |line| {
+            const loc = c.pm_parser_data_loc(parser.parser).*;
+            if (loc.length != 0) line.* = @intCast(prism.lineAt(parser.parser, loc.start));
         }
 
         var scope_node = try prism.pmNewScopeNode(root_node);
