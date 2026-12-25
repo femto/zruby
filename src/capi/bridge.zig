@@ -1206,43 +1206,69 @@ pub export fn rb_keyword_given_p() callconv(.c) c_int {
 // Method Dispatch & Control Flow
 // ============================================================================
 
-/// The Values for a C argument list, with `first` in front. They aren't rooted, so load
-/// them last. `raiseErr` skips `defer`, so call `free` before raising.
-const CArgs = struct {
-    buf: [16]Value = undefined,
-    heap: ?[]Value = null,
+/// Room for `n` arguments on the VM stack, where the collector finds them and updates
+/// them. The caller fills them before allocating, and restores `sp`.
+fn stageArgs(rt: *Runtime, n: usize) Error![]Value {
+    const ec = rt.ec();
+    if (n > ec.stack.len - ec.sp) return rt.raiseWith(rt.eSystemStackError, "stack level too deep");
+    defer ec.sp += n;
+    return ec.stack[ec.sp..][0..n];
+}
 
-    fn load(self: *CArgs, rt: *Runtime, first: []const Value, c_args: []const usize) Error![]Value {
-        const total = first.len + c_args.len;
-        if (total > self.buf.len) self.heap = try rt.mem.alloc(Value, total);
-        const out = self.heap orelse self.buf[0..total];
-        @memcpy(out[0..first.len], first);
-        for (out[first.len..], c_args) |*slot, a| slot.* = toVal(rt, a);
-        return out;
-    }
+fn stageCArgs(rt: *Runtime, c_args: []const usize) Error![]Value {
+    const args = try stageArgs(rt, c_args.len);
+    for (args, c_args) |*arg, c_arg| arg.* = toVal(rt, c_arg);
+    return args;
+}
 
-    fn free(self: *CArgs, rt: *Runtime) void {
-        if (self.heap) |h| rt.mem.free(h);
-    }
-};
+fn stageArray(rt: *Runtime, ary: Value) Error![]Value {
+    const items = ary.cast(RArray).slice();
+    const args = try stageArgs(rt, items.len);
+    @memcpy(args, items);
+    return args;
+}
 
-/// Calls `recv.id(*first, *c_args, &blk)` for C.
-fn dispatchCArgs(rt: *Runtime, id: SymbolId, recv: Value, first: []const Value, c_args: []const usize, blk: Value) Error!Value {
-    var args: CArgs = .{};
-    defer args.free(rt);
-    return rt.dispatchWithBlock(id, recv, try args.load(rt, first, c_args), blk);
+/// Calls `recv.id(*c_args, &blk)` for C.
+fn dispatchCArgs(rt: *Runtime, id: SymbolId, recv: Value, c_args: []const usize, blk: Value) Error!Value {
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    return rt.dispatchWithBlock(id, recv, try stageCArgs(rt, c_args), blk);
+}
+
+/// Calls `recv.id(*ary, &blk)`.
+fn dispatchArray(rt: *Runtime, id: SymbolId, recv: Value, ary: Value, blk: Value) Error!Value {
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    return rt.dispatchWithBlock(id, recv, try stageArray(rt, ary), blk);
 }
 
 fn callBlockCArgs(rt: *Runtime, blk: Value, c_args: []const usize) Error!Value {
-    var args: CArgs = .{};
-    defer args.free(rt);
-    return rt.vm.callBlock(blk, try args.load(rt, &.{}, c_args));
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    return rt.vm.callBlock(blk, try stageCArgs(rt, c_args));
+}
+
+fn callBlockArray(rt: *Runtime, blk: Value, ary: Value) Error!Value {
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    return rt.vm.callBlock(blk, try stageArray(rt, ary));
 }
 
 fn callSuperCArgs(rt: *Runtime, entry: Value, id: SymbolId, recv: Value, c_args: []const usize, blk: Value) Error!Value {
-    var args: CArgs = .{};
-    defer args.free(rt);
-    return rt.dispatchEntryWithBlock(entry, id, recv, try args.load(rt, &.{}, c_args), blk);
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    return rt.dispatchEntryWithBlock(entry, id, recv, try stageCArgs(rt, c_args), blk);
+}
+
+/// `obj.to_enum(meth, *c_args)`
+fn toEnumCArgs(rt: *Runtime, obj: Value, meth: Value, c_args: []const usize) Error!Value {
+    const to_enum = try rt.intern("to_enum");
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    const args = try stageArgs(rt, c_args.len + 1);
+    args[0] = meth;
+    for (args[1..], c_args) |*arg, c_arg| arg.* = toVal(rt, c_arg);
+    return rt.dispatch(to_enum, obj, args);
 }
 
 fn cArgs(argc: c_int, argv: ?[*]const usize) []const usize {
@@ -1252,7 +1278,7 @@ fn cArgs(argc: c_int, argv: ?[*]const usize) []const usize {
 
 pub export fn zruby_funcallv(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    return toC(rt, unwrap(rt, dispatchCArgs(rt, cIdToSymId(rt, mid), toVal(rt, c_recv), &.{}, cArgs(argc, argv), .qnil)));
+    return toC(rt, unwrap(rt, dispatchCArgs(rt, cIdToSymId(rt, mid), toVal(rt, c_recv), cArgs(argc, argv), .qnil)));
 }
 
 pub export fn zruby_funcallv_kw(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize, kw_splat: c_int) callconv(.c) usize {
@@ -1307,7 +1333,7 @@ pub export fn rb_class_new_instance(argc: c_int, argv: ?[*]const usize, c_klass:
     const scope = rt.newScope();
     defer scope.release();
     const obj = scope.holdRef(unwrap(rt, RClass.classAllocate(rt, toVal(rt, c_klass))));
-    _ = unwrap(rt, dispatchCArgs(rt, .initialize, obj.get(), &.{}, cArgs(argc, argv), rt.vm.cextBlock()));
+    _ = unwrap(rt, dispatchCArgs(rt, .initialize, obj.get(), cArgs(argc, argv), rt.vm.cextBlock()));
     return toC(rt, obj.get());
 }
 
@@ -1439,8 +1465,7 @@ pub export fn rb_yield_splat(c_values: usize) callconv(.c) usize {
     }
     const ary = toVal(rt, c_values);
     if (!ary.isArray()) return rb_yield(c_values);
-    const res = unwrap(rt, rt.vm.callBlock(blk, ary.cast(RArray).slice()));
-    return toC(rt, res);
+    return toC(rt, unwrap(rt, callBlockArray(rt, blk, ary)));
 }
 
 pub export fn rb_ensure(
@@ -1535,8 +1560,7 @@ pub export fn rb_enumeratorize_with_size(
     _: ?*const anyopaque,
 ) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const to_enum = unwrapIntern(rt, "to_enum");
-    return toC(rt, unwrap(rt, dispatchCArgs(rt, to_enum, toVal(rt, c_obj), &.{toVal(rt, c_meth)}, cArgs(argc, argv), .qnil)));
+    return toC(rt, unwrap(rt, toEnumCArgs(rt, toVal(rt, c_obj), toVal(rt, c_meth), cArgs(argc, argv))));
 }
 
 // ============================================================================
@@ -2028,7 +2052,7 @@ pub export fn rb_proc_call(c_proc: usize, c_args: usize) callconv(.c) usize {
     checkProc(rt, proc.get());
     const args_val = toVal(rt, c_args);
     if (!args_val.isArray()) raiseErr(rt, rt.raiseWith(rt.eTypeError, "rb_proc_call: args must be an Array"));
-    return toC(rt, unwrap(rt, rt.vm.callBlock(proc.get(), args_val.cast(RArray).slice())));
+    return toC(rt, unwrap(rt, callBlockArray(rt, proc.get(), args_val)));
 }
 
 pub export fn rb_obj_is_instance_of(c_obj: usize, c_klass: usize) callconv(.c) usize {
@@ -3539,7 +3563,7 @@ pub export fn rb_io_printf(argc: c_int, argv: ?[*]const usize, c_out: usize) cal
     const held_out = scope.holdRef(out);
 
     const sprintf = unwrapIntern(rt, "sprintf");
-    const formatted = unwrap(rt, dispatchCArgs(rt, sprintf, rt.mKernel, &.{}, cArgs(argc, argv), .qnil));
+    const formatted = unwrap(rt, dispatchCArgs(rt, sprintf, rt.mKernel, cArgs(argc, argv), .qnil));
     _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{formatted}));
     return Value.qnil.raw();
 }
@@ -3751,7 +3775,7 @@ pub export fn rb_obj_clone(c_obj: usize) callconv(.c) usize {
 
 pub export fn rb_obj_call_init(c_obj: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) void {
     const rt = getActiveRuntime();
-    _ = unwrap(rt, dispatchCArgs(rt, .initialize, toVal(rt, c_obj), &.{}, cArgs(argc, argv), .qnil));
+    _ = unwrap(rt, dispatchCArgs(rt, .initialize, toVal(rt, c_obj), cArgs(argc, argv), .qnil));
 }
 
 /// `CLASS_OF` / `RBASIC_CLASS`: what CRuby's `klass` field holds. That is the
@@ -3957,7 +3981,7 @@ fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: us
     else
         parts[3]);
     const p = call.get().cast(RArray).slice();
-    return toC(rt, unwrap(rt, rt.dispatchWithBlock(cIdToSymId(rt, @intCast(p[1].toInt())), p[0], p[2].cast(RArray).slice(), blk.get())));
+    return toC(rt, unwrap(rt, dispatchArray(rt, cIdToSymId(rt, @intCast(p[1].toInt())), p[0], p[2], blk.get())));
 }
 
 /// `rb_iter_break_value`: leave the innermost `rb_block_call` with `val`.
@@ -4045,7 +4069,7 @@ fn blockCallRaw(
 
     const recv = scope.holdRef(toVal(rt, c_obj));
     const blk = scope.holdRef(cBlockFor(rt, proc, data2));
-    return toC(rt, unwrap(rt, dispatchCArgs(rt, cIdToSymId(rt, mid), recv.get(), &.{}, cArgs(argc, argv), blk.get())));
+    return toC(rt, unwrap(rt, dispatchCArgs(rt, cIdToSymId(rt, mid), recv.get(), cArgs(argc, argv), blk.get())));
 }
 
 /// The block a C `rb_block_call_func` stands for: a Proc over `CBlockTarget#call`,
