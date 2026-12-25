@@ -229,7 +229,7 @@ pub fn initGlobals(rt: *Runtime) !void {
 
     const makeGlobal = struct {
         fn call(r: *Runtime, v: Value) !usize {
-            if (!v.isHeapObject()) return v.raw();
+            if (!v.isHeapObject()) return hp.immediateToC(v);
             const idx = try r.shared.c_handles.acquireIndex(r, v);
             const slot = r.shared.c_handles.slotAt(idx);
             slot.slot_flags |= hp.FLAG_GLOBAL | hp.FLAG_MARKED;
