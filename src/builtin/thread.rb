@@ -68,6 +68,16 @@ class Thread
     Thread.new(*args, &block)
   end
 
+  # Yields the caller's backtrace one location at a time, as caller_locations
+  # would return it.
+  # @frozen
+  #: (?(Integer | Range[Integer]), ?Integer?) { (Thread::Backtrace::Location) -> void } -> nil
+  def self.each_caller_location start = 1, length = nil
+    raise LocalJumpError, "no block given" unless block_given?
+    Primitive.send(Thread::Backtrace, :locations, start, length)&.each { |loc| yield loc }
+    nil
+  end
+
   # @frozen
   #: () -> Array
   def self.list

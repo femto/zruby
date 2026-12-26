@@ -80,6 +80,15 @@ module Process
     end
   end
 
+  # Sets the process title and returns it. The title isn't shown to the OS yet
+  # (+ps+ keeps the original command line).
+  # @frozen
+  #: (String) -> String
+  def self.setproctitle title
+    title = String.try_convert(title) or raise TypeError, "no implicit conversion of #{title.class} into String"
+    @proctitle = title
+  end
+
   # nil only when ZRuby is embedded without a program.
   # @frozen
   #: () -> String?

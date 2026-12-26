@@ -43,6 +43,26 @@ module GC
   def self.count
     Primitive.rb_gc_count
   end
+
+  # Collector statistics: +:count+ (collections run), +:time+ (milliseconds spent
+  # collecting) and +:total_allocated_objects+ (heap cells allocated, the
+  # collector's own included). With a Symbol, that one value; with a Hash, fills
+  # it in and returns it.
+  # @frozen
+  #: (?(Symbol | Hash[Symbol, Integer])) -> (Integer | Hash[Symbol, Integer])
+  def self.stat key = nil
+    stats = {
+      count: Primitive.rb_gc_count,
+      time: Primitive.rb_gc_total_time / 1_000_000,
+      total_allocated_objects: Primitive.rb_gc_total_allocated,
+    }
+    case key
+    when nil then stats
+    when Symbol then stats.fetch(key) { raise ArgumentError, "unknown key: #{key}" }
+    when Hash then ::Hash.instance_method(:merge!).bind_call(key, stats)
+    else raise TypeError, "non-hash or symbol given"
+    end
+  end
 end
 
 module ObjectSpace

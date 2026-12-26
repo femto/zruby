@@ -138,6 +138,11 @@ pub fn primGcDisable(rt: *Runtime) Error!Value {
     return Value.fromBool(rt.heap.disableGc());
 }
 
+/// Cells allocated so far, internal ones included.
+pub fn primGcTotalAllocated(rt: *Runtime) Error!Value {
+    return RNumeric.boxInt(rt, rt.heap.allocation_count);
+}
+
 /// Sets stress mode unless `flag` is nil, and returns the mode.
 pub fn primGcStress(rt: *Runtime, flag: Value) Error!Value {
     const gc = rt.heap.gc;
