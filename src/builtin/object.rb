@@ -12,6 +12,16 @@ class BasicObject
   end
 
   # @frozen
+  #: () -> bool
+  def !
+    if self
+      false
+    else
+      true
+    end
+  end
+
+  # @frozen
   #: (untyped) -> bool
   def != other
     !Primitive.send(self, :==, other)
@@ -61,18 +71,6 @@ class BasicObject
   #: (Symbol) -> nil
   def singleton_method_undefined name
     nil
-  end
-end
-
-class Object
-  # @frozen
-  #: () -> bool
-  def !
-    if self
-      false
-    else
-      true
-    end
   end
 end
 
@@ -607,4 +605,19 @@ class << self
   #   def self.ruby2_keywords: (*untyped) -> nil
   #   def self.define_method: (interned, ?untyped) ?{ (*untyped) -> untyped } -> Symbol
   #   def self.using: (Module) -> self
+end
+
+module ZRuby
+  # The C API calls the method itself, so not through a `__send__` the receiver
+  # defines.
+  SEND = ::BasicObject.instance_method(:__send__)
+  private_constant :SEND
+
+  # A call with keywords for the C API (`rb_funcallv_kw` and friends): only a Ruby
+  # call site can pass a Hash as keywords.
+  # @frozen
+  #: (untyped, Symbol, Array[untyped], Hash[untyped, untyped]) ?{ (*untyped) -> untyped } -> untyped
+  def self.__send_kw recv, mid, args, kw, &blk
+    SEND.bind_call(recv, mid, *args, **kw, &blk)
+  end
 end

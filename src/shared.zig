@@ -43,6 +43,7 @@ pub const Shared = struct {
     /// A copy of the environment captured at boot and exposed through `ENV`.
     environ_map: std.process.Environ.Map = undefined,
     environ_initialized: bool = false,
+    coverage: @import("coverage.zig").Coverage = .{},
     /// Guards `environ_map`, which any Ractor may read or change. Take it with
     /// `Runtime.lockEnv`.
     env_lock: std.Io.Mutex = .init,
@@ -158,11 +159,11 @@ pub const Shared = struct {
         self.forEachValueField(ctx, visit);
         self.symbols.forEachRoot(ctx, visit);
         self.sym_fast.forEachRoot(ctx, visit);
-        self.c_handles.forEachRoot(ctx, visit);
+        self.c_handles.forEachRoot(ctx, visit, if (is_compact_forward) null else self.gc);
     }
 
-    pub fn afterCollect(self: *Shared, major: bool) void {
-        self.c_handles.afterCollect(major);
+    pub fn afterCollect(self: *Shared, _: bool) void {
+        self.c_handles.afterCollect();
     }
 
     /// With `parent`, `rt` copies it first, here where no collection can be moving it.
@@ -302,6 +303,7 @@ pub const Shared = struct {
         self.ractor_states.deinit(mem);
         if (self.environ_initialized) self.environ_map.deinit();
         if (self.lib_prefix) |d| mem.free(d);
+        self.coverage.deinit(mem);
         self.transcoders.deinit(mem);
         self.sym_fast.deinit(mem);
         self.symbols.deinit(mem);

@@ -26,6 +26,7 @@ const encoding = @import("encoding.zig");
 const coderange = @import("encoding/coderange.zig");
 const TypeSet = @import("object.zig").TypeSet;
 const signal = @import("signal.zig");
+const coverage = @import("coverage.zig");
 const weak_map = @import("weak_map.zig");
 
 pub const PrimitiveFn = *const fn (*Runtime, []const Value) Error!Value;
@@ -91,6 +92,13 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_io_console_winsize", io_console.builtinWinsize, .initOne(.array)),
     Builtin.of("rb_io_console_flush", io_console.builtinFlush, .top),
     Builtin.of("rb_io_console_ttyname", io_console.builtinTtyname, .initMany(&.{ .string, .nil })),
+    Builtin.of("rb_coverage_setup", coverage.builtinSetup, .initOne(.nil)).leaf(),
+    Builtin.of("rb_coverage_count", coverage.builtinCount, .initOne(.nil)).leaf(),
+    Builtin.of("rb_coverage_clear", coverage.builtinClear, .initOne(.nil)).leaf(),
+    Builtin.of("rb_coverage_teardown", coverage.builtinTeardown, .initOne(.nil)).leaf(),
+    Builtin.of("rb_coverage_lines", coverage.builtinLines, .initOne(.hash)).leaf(),
+    Builtin.of("rb_coverage_stub", coverage.builtinStub, .initOne(.array)),
+    Builtin.of("rb_coverage_line", coverage.builtinLine, .initOne(.nil)).leaf(),
     Builtin.of("rb_etc_constants", etc.builtinConstants, .initOne(.array)).leaf(),
     Builtin.of("rb_etc_passwd", etc.builtinPasswd, .initMany(&.{ .array, .nil })),
     Builtin.of("rb_etc_group", etc.builtinGroup, .initMany(&.{ .array, .nil })),
@@ -537,6 +545,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_gc_total_time", @import("heap.zig").primGcTotalTime, .top),
     Builtin.of("rb_gc_enable", @import("heap.zig").primGcEnable, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_gc_disable", @import("heap.zig").primGcDisable, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_gc_stress", @import("heap.zig").primGcStress, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_gc_pause_stress", @import("heap.zig").primGcPauseStress, .initOne(.nil)).leaf(),
     Builtin.of("rb_gc_count", @import("heap.zig").primGcCount, .initMany(&.{ .fixnum, .bignum })),
     Builtin.of("rb_gc_total_allocated", @import("heap.zig").primGcTotalAllocated, .initMany(&.{ .fixnum, .bignum })).leaf(),
     Builtin.of("rb_define_finalizer", @import("heap.zig").primDefineFinalizer, .initOne(.array)),
@@ -619,6 +629,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_openssl_kdf_pbkdf2_hmac", @import("openssl.zig").primKdfPbkdf2Hmac, .initOne(.string)),
     Builtin.of("rb_openssl_kdf_scrypt", @import("openssl.zig").primKdfScrypt, .initOne(.string)),
     Builtin.of("rb_openssl_cipher_aes", @import("openssl.zig").primCipherAes, .initOne(.string)),
+    Builtin.of("rb_openssl_cipher_aes_gcm", @import("openssl.zig").primCipherAesGcm, .initMany(&.{ .string, .nil })),
     Builtin.of("rb_openssl_random_bytes", @import("openssl.zig").primRandomBytes, .initOne(.string)),
     Builtin.of("rb_openssl_fixed_length_secure_compare", @import("openssl.zig").primFixedLengthSecureCompare, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_openssl_hex_encode", @import("openssl.zig").primHexEncode, .initOne(.string)),

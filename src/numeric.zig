@@ -754,7 +754,7 @@ pub const RNumeric = struct {
         return rt.raisef(rt.eArgumentError, "comparison of " ++ class_name ++ " with {s} failed: comparator returned nil", .{compar.describe(rt, &buf, held.get())});
     }
 
-    fn coerce(rt: *Runtime, recv: Value, a: Value) Error!?[2]Value {
+    pub fn coerce(rt: *Runtime, recv: Value, a: Value) Error!?[2]Value {
         const id = try rt.intern("coerce");
         if (rt.findMethod(a, id) == null) return null;
         const res = try rt.funcall(a, id, &.{recv});

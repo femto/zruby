@@ -79,6 +79,12 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         .windows => "dll",
         else => "so",
     };
+    // What a shared library ends in, where DLEXT is what an extension does.
+    const soext = switch (target.result.os.tag) {
+        .macos => "dylib",
+        .windows => "dll",
+        else => "so",
+    };
     const dldflags = if (target.result.os.tag.isDarwin()) "-Wl,-undefined,dynamic_lookup" else "";
     // With `dynamic_lookup` in LDFLAGS, mkmf's link test passes for any function, so
     // each test also builds the conftest as a bundle and has a child zruby bind it
@@ -123,6 +129,16 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["host_os"] = {[os]s}
         \\  CONFIG["target_cpu"] = {[cpu]s}
         \\  CONFIG["target_os"] = {[os]s}
+        \\  # configure's canonical triples; ZRuby is never cross-built at run time, so
+        \\  # build and target are the host.
+        \\  CONFIG["host_vendor"] = {[vendor]s}
+        \\  CONFIG["host"] = CONFIG["host_cpu"] + "-" + CONFIG["host_vendor"] + "-" + {[triple_os]s}
+        \\  CONFIG["host_alias"] = ""
+        \\  %w[build target].each do |kind|
+        \\    %w[cpu vendor os].each {{ |part| CONFIG["#{{kind}}_#{{part}}"] ||= CONFIG["host_#{{part}}"] }}
+        \\    CONFIG[kind] = CONFIG["host"]
+        \\    CONFIG["#{{kind}}_alias"] = ""
+        \\  end
         \\  CONFIG["prefix"] = TOPDIR
         \\  CONFIG["exec_prefix"] = CONFIG["prefix"]
         \\  CONFIG["bindir"] = CONFIG["exec_prefix"] + "/bin"
@@ -139,6 +155,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["topdir"] = CONFIG["archdir"]
         \\  CONFIG["configure_args"] = ""
         \\  CONFIG["DLEXT"] = {[dlext]s}
+        \\  CONFIG["SOEXT"] = {[soext]s}
         \\  CONFIG["includedir"] = CONFIG["prefix"] + "/include"
         \\  CONFIG["rubyhdrdir"] = CONFIG["includedir"] + "/zruby-" + CONFIG["ruby_version"]
         \\  CONFIG["rubyarchhdrdir"] = CONFIG["rubyhdrdir"]
@@ -150,6 +167,9 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["CPP"] = {[cpp]s}
         \\  CONFIG["CXX"] = {[cxx]s}
         \\  CONFIG["CFLAGS"] = ""
+        \\  # Empty, but there: an extconf may read or append to them.
+        \\  %w[optflags debugflags cflags cxxflags cppflags].each {{ |k| CONFIG[k] = "" }}
+        \\  CONFIG["ARFLAGS"] = "rcu "
         \\  CONFIG["CCDLFLAGS"] = "-fPIC"
         \\  CONFIG["CXXFLAGS"] = ""
         \\  CONFIG["ARCH_FLAG"] = ""
@@ -245,11 +265,22 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         .api_version = rubyString(b, b.fmt("{s}.{s}", .{ major, minor })),
         .exeext = rubyString(b, target.result.exeFileExt()),
         .dlext = rubyString(b, dlext),
+        .soext = rubyString(b, soext),
         .dldflags = rubyString(b, dldflags),
         .try_link = rubyString(b, try_link),
         .arch = rubyString(b, arch),
         .cpu = rubyString(b, platform.cpu),
+        .vendor = rubyString(b, switch (target.result.os.tag) {
+            .macos => "apple",
+            .linux => "pc",
+            else => "unknown",
+        }),
         .os = rubyString(b, platform.os),
+        // host_os is RUBY_PLATFORM's spelling; the triple keeps Linux's libc.
+        .triple_os = rubyString(b, if (target.result.os.tag == .linux)
+            (if (target.result.abi.isMusl()) "linux-musl" else "linux-gnu")
+        else
+            platform.os),
         .unicode = rubyString(b, unicode_version),
         .unicode_emoji = rubyString(b, unicode_emoji),
         .zig = rubyString(b, zig),
@@ -375,7 +406,7 @@ fn isPrismGenerated(name: []const u8) bool {
 }
 
 /// One cached run step per test/ruby/**/test_*.rb, all hung off `step`.
-fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name: ?[]const u8) void {
+fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name: ?[]const u8, gc_stress: bool) void {
     const io = b.graph.io;
     const root = "test/ruby";
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
@@ -409,6 +440,15 @@ fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name:
         if (!std.mem.startsWith(u8, entry.basename, "test_") or !std.mem.endsWith(u8, entry.basename, ".rb")) continue;
         if (filter) |f| if (std.mem.indexOf(u8, path, f) == null) continue;
 
+        // These run RubyGems and Bundler in child processes, which takes most of an
+        // hour when every allocation collects. One CLI test stays as a smoke test,
+        // and an explicit filter or name runs whatever it asks for.
+        var only = name;
+        if (gc_stress and name == null and filter == null) {
+            if (std.mem.endsWith(u8, path, "library/bundler/test_embedded_bundler.rb")) continue;
+            if (std.mem.endsWith(u8, path, "library/zruby/test_cli.rb")) only = "test_exec_runs_gem_and_bundle";
+        }
+
         // The installed zruby, not the cache copy: it finds its library relative to
         // its own path. As a file argument, the binary is hashed into the cache key.
         // Edits to the installed library don't invalidate a cached pass.
@@ -417,7 +457,7 @@ fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name:
         run.step.dependOn(b.getInstallStep());
         run.addArg("run");
         run.addFileArg(b.path(path));
-        if (name) |n| run.addArgs(&.{ "-n", n });
+        if (only) |n| run.addArgs(&.{ "-n", n });
         if (check) |c| c.addFileArg(run.addPrefixedOutputFileArg("--count=", "count"));
         run.addFileInput(b.path(root ++ "/helper.rb"));
         // Checking the exit code makes the step cacheable rather than always rerun.
@@ -647,6 +687,19 @@ const DefaultGem = struct {
 const default_gems = [_]DefaultGem{
     .{ .name = "forwardable", .version = "1.4.0", .files = "forwardable.rb,forwardable/impl.rb" },
     .{ .name = "singleton", .version = "0.3.0", .files = "singleton.rb" },
+    // Gems whose C extension ZRuby implements itself. Registered so a dependency on
+    // one resolves to what is built in, rather than RubyGems compiling the gem's C
+    // against ZRuby. The versions are the ones each library reports.
+    .{ .name = "bigdecimal", .version = "4.1.4", .files = "bigdecimal.rb,bigdecimal/util.rb" },
+    .{ .name = "date", .version = "3.5.0", .files = "date.rb" },
+    .{ .name = "erb", .version = "6.1.0", .files = "erb.rb,erb/compiler.rb,erb/def_method.rb,erb/util.rb,erb/version.rb" },
+    .{ .name = "io-console", .version = "0.9.6", .files = "io/console.rb,io/console/size.rb" },
+    .{ .name = "json", .version = "3.1.0", .files = "json.rb" },
+    .{ .name = "openssl", .version = "4.0.2", .files = "openssl.rb" },
+    .{ .name = "psych", .version = "5.5.5", .files = "psych.rb,psych/class_loader.rb,psych/coder.rb,psych/core_ext.rb,psych/emitter.rb,psych/exception.rb,psych/handler.rb,psych/handlers/document_stream.rb,psych/handlers/recorder.rb,psych/json/ruby_events.rb,psych/json/stream.rb,psych/json/tree_builder.rb,psych/json/yaml_events.rb,psych/nodes.rb,psych/nodes/alias.rb,psych/nodes/document.rb,psych/nodes/mapping.rb,psych/nodes/node.rb,psych/nodes/scalar.rb,psych/nodes/sequence.rb,psych/nodes/stream.rb,psych/omap.rb,psych/parser.rb,psych/scalar_scanner.rb,psych/set.rb,psych/stream.rb,psych/streaming.rb,psych/syntax_error.rb,psych/tree_builder.rb,psych/versions.rb,psych/visitors.rb,psych/visitors/depth_first.rb,psych/visitors/emitter.rb,psych/visitors/json_tree.rb,psych/visitors/to_ruby.rb,psych/visitors/visitor.rb,psych/visitors/yaml_tree.rb,psych/y.rb" },
+    .{ .name = "stringio", .version = "3.2.1", .files = "stringio.rb" },
+    .{ .name = "strscan", .version = "3.1.9", .files = "strscan.rb" },
+    .{ .name = "zlib", .version = "3.2.4", .files = "zlib.rb" },
 };
 
 fn builtinsDataSource(
@@ -690,6 +743,7 @@ fn builtinsDataSource(
     addPsychSource(b, builtins_mod);
     addRbsSource(b, builtins_mod);
     builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const mod = b.createModule(.{
         .root_source_file = b.path("tool/genbuiltins/main.zig"),
@@ -767,6 +821,9 @@ fn builtinsDataSource(
     run.addFileArg(b.path("test/cruby/ext/pty/lib/expect.rb"));
     run.addArgs(&.{ "--embed-files", "headers", ".h" });
     run.addDirectoryArg(b.path("src/capi/include"));
+    // A directory argument is hashed by its path, so edits to a header would
+    // otherwise leave the embedded copy stale.
+    addDirectoryInputs(b, run, "src/capi/include");
     // Bundler reads these relative to its own source, which isn't on disk.
     run.addArgs(&.{ "--embed-files", "bundler_templates", "" });
     run.addDirectoryArg(b.path("test/cruby/lib/bundler/templates"));
@@ -1066,6 +1123,7 @@ pub fn build(b: *std.Build) void {
     addPsychSource(b, exe_mod);
     addRbsSource(b, exe_mod);
     exe_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    exe_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const exe = b.addExecutable(.{
         .name = "zruby",
@@ -1160,7 +1218,7 @@ pub fn build(b: *std.Build) void {
     const rtest_filter = b.option([]const u8, "rtest-filter", "Only run test/ruby files whose path contains this substring");
     const rtest_name = b.option([]const u8, "rtest-name", "Only run tests with this name, or matching /pattern/");
     const rtest_step = b.step("rtest", "Run zruby's Ruby-level tests in test/ruby");
-    addRubyTests(b, rtest_step, rtest_filter, rtest_name);
+    addRubyTests(b, rtest_step, rtest_filter, rtest_name, gc_stress and gc_backend == .zig);
 
     // Creates a step for unit testing. This only builds the test executable
     // but does not run it.
@@ -1191,6 +1249,7 @@ pub fn build(b: *std.Build) void {
     addPsychSource(b, exe_test_mod);
     addRbsSource(b, exe_test_mod);
     exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
+    exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/st.c") });
 
     const exe_unit_tests = b.addTest(.{
         .root_module = exe_test_mod,

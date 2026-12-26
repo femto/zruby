@@ -7,17 +7,17 @@ module GC
     Primitive.rb_gc_start
   end
 
-  # No collector here has a stress mode to switch, so this only remembers the flag.
   # @frozen
   #: () -> untyped
   def self.stress
-    @stress || false
+    Primitive.rb_gc_stress(nil) && (@stress || true)
   end
 
   # @frozen
   #: (untyped) -> untyped
   def self.stress= flag
     @stress = flag
+    Primitive.rb_gc_stress(flag ? true : false)
   end
 
   # @frozen

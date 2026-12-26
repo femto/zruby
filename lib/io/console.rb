@@ -57,7 +57,7 @@ class IO
   end
 
   module Console
-    VERSION = "0.8.2"
+    VERSION = "0.9.6"
 
     @stringio_methods = Module.new do
       def getch
@@ -203,37 +203,77 @@ class IO
   end
 
   def beep
-    write("a")
+    write("\a")
     self
   end
 
   def goto row, col
-    write("e[#{row + 1};#{col + 1}H")
+    write("\e[#{row + 1};#{col + 1}H")
     self
   end
 
+  # The cursor position as [row, column], from 0, as the terminal reports it.
+  def cursor
+    resp = raw(intr: true) do
+      write("\e[6n")
+      # Buffered, the query would never reach the terminal.
+      flush
+      __vt_response
+    end
+    return nil unless resp && resp.size == 3 && resp[2] == "R"
+    [resp[0] - 1, resp[1] - 1]
+  end
+
+  def cursor= pos
+    pos = Array.try_convert(pos) or raise TypeError, "no implicit conversion of #{pos.class} into Array"
+    raise ArgumentError, "expected 2D coordinate" unless pos.size == 2
+    goto(pos[0], pos[1])
+  end
+
+  # A terminal's reply to a query: ESC [ then numbers split by ";" and a final
+  # byte, as [numbers..., final]. nil when it isn't one.
+  private def __vt_response
+    return nil unless getbyte == 0x1b && getbyte == 0x5b # ESC [
+    nums = []
+    num = nil
+    while (b = getbyte)
+      if b >= 0x30 && b <= 0x39
+        num = (num || 0) * 10 + (b - 0x30)
+      elsif b == 0x3b # ;
+        nums << (num || 0)
+        num = nil
+      elsif b >= 0x40 && b <= 0x7e
+        nums << num if num
+        return nums << b.chr
+      else
+        return nil
+      end
+    end
+    nil
+  end
+
   def goto_column col
-    write("e[#{col + 1}G")
+    write("\e[#{col + 1}G")
     self
   end
 
   def cursor_up n
-    write("e[#{n}A") if n > 0
+    write("\e[#{n}A") if n > 0
     self
   end
 
   def cursor_down n
-    write("e[#{n}B") if n > 0
+    write("\e[#{n}B") if n > 0
     self
   end
 
   def cursor_right n
-    write("e[#{n}C") if n > 0
+    write("\e[#{n}C") if n > 0
     self
   end
 
   def cursor_left n
-    write("e[#{n}D") if n > 0
+    write("\e[#{n}D") if n > 0
     self
   end
 
@@ -244,7 +284,7 @@ class IO
     when 2, :all then 2
     else raise ArgumentError, "invalid erase mode: #{mode.inspect}"
     end
-    write("e[#{n}K")
+    write("\e[#{n}K")
     self
   end
 
@@ -256,7 +296,7 @@ class IO
     when 3, :scrollback then 3
     else raise ArgumentError, "invalid erase mode: #{mode.inspect}"
     end
-    write("e[#{n}J")
+    write("\e[#{n}J")
     self
   end
 
@@ -266,22 +306,22 @@ class IO
   end
 
   def scroll_forward n
-    write("e[#{n}S") if n > 0
+    write("\e[#{n}S") if n > 0
     self
   end
 
   def scroll_backward n
-    write("e[#{n}T") if n > 0
+    write("\e[#{n}T") if n > 0
     self
   end
 
   def hide_cursor
-    write("e[?25l")
+    write("\e[?25l")
     self
   end
 
   def show_cursor
-    write("e[?25h")
+    write("\e[?25h")
     self
   end
 

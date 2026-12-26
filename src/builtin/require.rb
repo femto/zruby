@@ -23,6 +23,9 @@ module RubyVM
       "fcntl" => Primitive.rb_lazy_builtin_index(:fcntl),
       "fcntl.rb" => Primitive.rb_lazy_builtin_index(:fcntl),
       "fcntl.so" => Primitive.rb_lazy_builtin_index(:fcntl),
+      "coverage" => Primitive.rb_lazy_builtin_index(:coverage),
+      "coverage.rb" => Primitive.rb_lazy_builtin_index(:coverage),
+      "coverage.so" => Primitive.rb_lazy_builtin_index(:coverage),
       "psych.so" => Primitive.rb_lazy_builtin_index(:"zruby/psych"),
     }.freeze
 
@@ -163,7 +166,13 @@ module RubyVM
     def self.load_rubygems
       return false unless @lazy_gems
       @lazy_gems = false
-      ::Kernel.require("rubygems")
+      # Like boot, loading RubyGems is too slow to stress.
+      Primitive.rb_gc_pause_stress(true)
+      begin
+        ::Kernel.require("rubygems")
+      ensure
+        Primitive.rb_gc_pause_stress(false)
+      end
     end
   end
 end

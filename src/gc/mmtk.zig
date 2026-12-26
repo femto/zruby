@@ -22,6 +22,8 @@ pub const Gc = struct {
     /// request has nowhere to wait and nothing ever arms this. Present so a caller
     /// that reads the flag compiles on either backend, and reads it as "no".
     gc_requested: bool = false,
+    /// MMTk has no stress mode to switch, so this only remembers the flag.
+    gc_stress: bool = false,
     /// This VM's entry in `gc_roots`' root sources, while it is registered.
     root_slot: ?usize = null,
 
@@ -207,6 +209,12 @@ pub const Gc = struct {
 
     pub fn unregisterHeap(_: *Gc, _: *Heap) void {}
 
+    /// A root slot to treat as weak this collection: `process_weak_refs` clears it if
+    /// its object dies and repoints it if it moves. Only from inside the root walk.
+    pub fn recordWeakRoot(_: *Gc, slot: *Value) void {
+        mmtk_zruby_record_weak_slot(@intFromPtr(slot));
+    }
+
     /// Join MMTk's finalizer table. Unlike the Zig collector, MMTk exposes no sweep
     /// the VM can hook, so an object that owns native state has to say so up front.
     /// See `mmtk_ffi.registerFinalizer` for what that costs.
@@ -274,3 +282,5 @@ const mmtk_roots = struct {
         };
     }
 };
+
+extern fn mmtk_zruby_record_weak_slot(slot_addr: usize) void;

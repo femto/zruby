@@ -1475,10 +1475,7 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
         const mt = try om.ptr().methodTable().cast(IdTable).copyTo(rt, dest_meta.get());
         rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().method_table, mt);
     }
-    if (om.ptr().constTable().isHeapObject()) {
-        const ct = try om.ptr().constTable().cast(IdTable).clone(rt);
-        rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().constants, ct);
-    }
+    try class.RClass.copyConstants(rt, dest_meta, om);
 
     // Modules mixed into the singleton class, nearest first; prepends sit above its
     // origin iclass.
@@ -1829,6 +1826,7 @@ fn forEachReferenceEx(
             // The constant table keeps its values alive: a class holds its constants,
             // so tracing here is why a class-only constant is not swept.
             if (cls.constTable().isHeapObject()) visit(ctx, &cls.constants);
+            if (cls.constLocationTable().isHeapObject()) visit(ctx, &cls.const_locations);
             // The method table keeps its methods (and, later, their bytecode) alive.
             if (cls.methodTable().isHeapObject()) visit(ctx, &cls.method_table);
             if (cls.attached.isHeapObject()) visit(ctx, &cls.attached);

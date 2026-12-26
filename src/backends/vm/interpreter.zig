@@ -328,6 +328,22 @@ pub fn resolveStack(mem: std.mem.Allocator, ec: *const ExecutionContext) ![]Fram
     }
 }
 
+/// The innermost Ruby frame whose path `accept` takes. Only that frame's line is looked
+/// up, so this is cheaper than `resolveStack`.
+pub fn innermostFrame(mem: std.mem.Allocator, ec: *const ExecutionContext, ctx: anytype, comptime accept: fn (@TypeOf(ctx), SymbolId) bool) !?FrameInfo {
+    var cap: usize = 32;
+    while (true) : (cap *= 2) {
+        const frames = try mem.alloc(StackFrame, cap);
+        defer mem.free(frames);
+        const rec = ec.recordStack(frames);
+        for (frames[0..rec.len]) |f| {
+            if (frameKind(f.code) == .native) continue;
+            if (accept(ctx, method_mod.codeIseq(f.code).cast(RISeq).origin_path)) return frameInfo(f);
+        }
+        if (rec.status != .truncated) return null;
+    }
+}
+
 pub const BacktraceFrame = struct {
     path: ?SymbolId,
     line: ?u32,
@@ -1971,6 +1987,9 @@ pub const VM = struct {
     }
 
     fn blockAutosplats(ar: Arity) bool {
+        // A `|value, argc|` block that packs takes what was yielded as it is: an
+        // object with `to_ary` must reach the method that yields, not its elements.
+        if (ar.packs) return false;
         const wants_many = ar.minPositional() > 0 or ar.optional > 1;
         const ambiguous = ar.required == 1 and ar.optional == 0 and
             ar.post == 0 and !ar.has_rest and !ar.implicit_rest and ar.keywords() == 0;
@@ -2932,7 +2951,8 @@ pub const VM = struct {
             .strconst => {
                 const x: SetConstant = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src], pc) catch |err| {
+                const setter: Runtime.ConstSetter = if (x.line == 0) .statement else .{ .at = .{ .path = v.iseq.origin_path, .line = x.line } };
+                self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src], pc, setter) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4488,35 +4508,23 @@ pub const VM = struct {
             const def = method.cast(RMethod).body();
             if (def.kind == .bmethod) try def.checkRactor(self.rt);
         }
-        // `arg(0)` is the receiver, so args get one slot fewer. This re-entrant entry
-        // stages straight into the register window and does not spill, so it caps at
-        // `max_args`. A Ruby call never reaches here — those go through the interpreter's
-        // Call opcode, which spills a wide call to the stack — so only a native caller
-        // can arrive over-wide, and this turns that into a raise rather than an
-        // out-of-bounds write.
-        if (args.len + 1 > lir.max_args) {
-            return self.rt.raiseWith(self.rt.eArgumentError, "too many arguments for a re-entrant call");
-        }
-
+        const window = CallConv.window;
         var iseq = method_mod.codeIseq(method).cast(RISeq);
         const bm = isBmethod(method);
         const ar = iseq.arity;
         const callee_argc = ar.argc();
-        const callee_overflow = if (callee_argc > lir.max_args) callee_argc - lir.max_args else 0;
+        const callee_overflow = CallConv.overflowFor(callee_argc -| 1);
 
         if (@frameAddress() < self.ec.cstack_limit +| cstack_headroom) return self.overflow();
-
-        // The saved register file sits at `entry_sp`; the frame goes above it (with room
-        // for any overflow parameters the callee expects).
-        const base_sp = self.ec.sp + lir.total_regs;
-        const frame_at = base_sp + (if (callee_overflow > 0) callee_overflow + 1 else 0);
-        if (frame_at + frame_header_len > self.ec.stack.len) return self.overflow();
 
         // Read out before the file is touched: `args` may alias `self.ec.regs`, and
         // one argument's register can be another's destination.
         var staged: [lir.max_args]Value = undefined;
         staged[0] = recv;
-        for (args, 0..) |a, i| staged[i + 1] = a;
+        const in_regs = @min(args.len, window);
+        @memcpy(staged[1..][0..in_regs], args[0..in_regs]);
+        // The arguments past the window, which go to the stack below the frame.
+        var tail = args[in_regs..];
 
         const is_lambda = method.isLayout(.block) and method.cast(RBlock).isLambda();
         var given = args.len;
@@ -4552,22 +4560,33 @@ pub const VM = struct {
                     staged[1] = only.get();
                 }
                 if (blockAutosplatLen(ar, staged[1])) |n| {
-                    if (n + 1 > lir.max_args) {
-                        return self.rt.raisef(self.rt.eNotImplementedError, "a block auto-splat wider than {d} arguments is not supported yet", .{lir.max_args - 1});
-                    }
-                    for (staged[1].cast(RArray).slice(), 0..) |elem, i| staged[i + 1] = elem;
+                    const items = staged[1].cast(RArray).slice()[0..n];
+                    const lead = @min(n, window);
+                    @memcpy(staged[1..][0..lead], items[0..lead]);
+                    tail = items[lead..];
                     given = n;
                 }
             }
             // With optionals or posts after a rest, the posts need their nils too,
             // and a rest-less proc drops what it has no parameter for.
             const wanted: usize = if (ar.optional > 0 or (ar.has_rest and ar.post > 0)) ar.minPositional() else ar.required;
-            const fill_to = @min(wanted, lir.max_args - 1);
+            const fill_to = @min(wanted, window);
             while (given < fill_to) : (given += 1) staged[given + 1] = .qnil;
-            if (ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {
+            if (given > window or ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {
                 if (ar.maxPositional()) |max| given = @min(given, max);
             }
         }
+
+        // The saved register file sits at `entry_sp`, then the overflow arguments with
+        // their count on top, then the frame.
+        const given_overflow = CallConv.overflowFor(given);
+        const overflow_len = @max(given_overflow, callee_overflow);
+        const base_sp = self.ec.sp + lir.total_regs;
+        const frame_at = base_sp + (if (overflow_len > 0) overflow_len + 1 else 0);
+        if (frame_at + frame_header_len > self.ec.stack.len or given + 1 > FrameCall.max_argc) return self.overflow();
+        @memset(self.ec.stack[base_sp..frame_at], .qnil);
+        @memcpy(self.ec.stack[base_sp..][0..given_overflow], tail[0..given_overflow]);
+        if (given_overflow > 0) self.ec.stack[base_sp + given_overflow] = Value.fromInt(@intCast(given_overflow));
 
         const entry_sp = self.ec.sp;
         const entry_fp = self.ec.fp;
@@ -4578,7 +4597,7 @@ pub const VM = struct {
         }
         @memcpy(self.ec.stack[entry_sp..][0..lir.total_regs], &self.ec.regs);
 
-        for (staged[0 .. given + 1], 0..) |val, i| {
+        for (staged[0..@min(given + 1, lir.max_args)], 0..) |val, i| {
             self.ec.regs[lir.arg(@intCast(i))] = val;
         }
 
@@ -4614,7 +4633,7 @@ pub const VM = struct {
         var cc = CallConv{
             .vm = self,
             .base_sp = base_sp,
-            .sp = base_sp,
+            .sp = if (given_overflow > 0) base_sp + given_overflow + 1 else base_sp,
             .given = @intCast(given),
         };
         const callee_kw = iseq.kwNameSlice();
@@ -4628,11 +4647,11 @@ pub const VM = struct {
         } else if (callee_kw.len > 0) {
             if (is_lambda and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.bindKeywords(ar, given, &.{}, callee_kw);
-            if (method.isLayout(.block) and !is_lambda) cc.fill(CallConv.window, ar.required, .qnil);
+            if (method.isLayout(.block) and !is_lambda) cc.fill(@max(window, given), ar.required, .qnil);
         } else {
             if (is_lambda and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.fillAbsentParams(ar, given);
-            if (method.isLayout(.block) and !is_lambda) cc.fill(CallConv.window, ar.required, .qnil);
+            if (method.isLayout(.block) and !is_lambda) cc.fill(@max(window, given), ar.required, .qnil);
         }
         if (cc.rest_prebuilt) {
             self.ec.stack[frame_at + frame_ret_pc] = (FrameCall{
@@ -4642,6 +4661,10 @@ pub const VM = struct {
                 .callee_overflow = @intCast(@min(callee_overflow, 255)),
             }).toValue();
         }
+
+        // The callee finds its overflow by counting back from its frame.
+        const incoming = if (ar.has_rest and !cc.rest_prebuilt) given_overflow else callee_overflow;
+        if (incoming < overflow_len) @memmove(self.ec.stack[frame_at - 1 - incoming ..][0..incoming], self.ec.stack[base_sp..][0..incoming]);
 
         return self.runToEntry(frame_at) catch |err| switch (err) {
             error.RubyException => error.RubyException,
@@ -5070,7 +5093,9 @@ pub const Defined = bitpack struct(u64) { op: Op, dst: u8, on: u8, sym: u16, kin
 /// Same three operand widths as `GetConstant` and deliberately a different type: the
 /// register here is read, not written, and a site that reads `x.dst` off one of these
 /// is a bug the names should catch.
-pub const SetConstant = bitpack struct(u64) { op: Op, owner: u8, src: u8, sym: u16, _pad: u24 = 0 };
+/// `line` is the assignment's own, so that recording it needn't decode the line program.
+/// Zero when unknown or too big. `encodeAssembly` fills it in from the origins.
+pub const SetConstant = bitpack struct(u64) { op: Op, owner: u8, src: u8, sym: u16, line: u24 = 0 };
 pub const CbaseGet = bitpack struct(u64) { op: Op, dst: u8, cref: u8, _pad: u40 = 0 };
 /// `sym`, here and in `Call`, indexes the ISeq's symbol pool: a method name is an id,
 /// resolved once at encode time rather than looked up per call.
@@ -6189,7 +6214,16 @@ pub fn encodeAssembly(alloc: std.mem.Allocator, spec: Assembly) !EncodedISeq {
     defer pools.deinit();
 
     const words = try alloc.alloc(u64, insns.len);
-    for (insns, words) |insn, *slot| slot.* = try pools.encodeInsn(insn);
+    for (insns, words, 0..) |insn, *slot, pc| {
+        slot.* = try pools.encodeInsn(insn);
+        if (insn == .strconst and pc < spec.origin_ids.len) if (spec.origin_table) |table| {
+            if (table.locate(spec.origin_ids[pc])) |loc| {
+                var word: SetConstant = @bitCast(slot.*);
+                word.line = std.math.cast(u24, loc.pos.line) orelse 0;
+                slot.* = @bitCast(word);
+            }
+        };
+    }
 
     const consts = if (pools.consts.items.len == 0) &[_]lir.Immediate{} else blk: {
         const out = try alloc.alloc(lir.Immediate, pools.consts.items.len);

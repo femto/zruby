@@ -217,7 +217,7 @@ fn evalBlock(rt: *Runtime, self_v: Value, src: Value, binding: Value, file: Valu
 
     const outer = if (outer_code.get().isNil()) std.ArrayList(EvalScope).empty else try scopeChain(rt, alloc, outer_code.get());
 
-    const iseq = scope.holdRef(Compiler.compileEval(rt.mem, rt, code, path, first_line, outer.items, !binding.isNil()) catch |err| switch (err) {
+    const iseq = scope.holdRef(Compiler.compileEval(rt.mem, rt, code, path, first_line, outer.items, !binding.isNil(), has_file or under != .none) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.RubyException => return error.RubyException,
         else => return rt.raisef(rt.eScriptError, "cannot compile eval ({t})", .{err}),
