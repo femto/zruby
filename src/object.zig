@@ -1860,7 +1860,9 @@ fn forEachReferenceEx(
         // Keys are `SymbolId`s; only the values are references.
         .id_table => v.cast(IdTable).forEachRef(ctx, visit),
         // Only through `forEachWeakReference`.
-        .weak_list, .fstring_table, .weak_map_table => {},
+        .weak_list, .fstring_table => {},
+        // A WeakKeyMap's values; everything else in it is weak.
+        .weak_map_table => v.cast(WeakMapTable).forEachStrongRef(ctx, visit),
         .weak_map => {
             const m = v.cast(RWeakMap);
             if (m.fields.isHeapObject()) visit(ctx, &m.fields);
