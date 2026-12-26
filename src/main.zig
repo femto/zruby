@@ -109,8 +109,12 @@ pub fn main(init: std.process.Init) !void {
     // `ruby --version` and `ruby -v` with no script. To print the banner *and* run
     // with `$VERBOSE` on, `run` takes its own `-v` (see `runMain`). The same string
     // is `RUBY_DESCRIPTION` in-language.
-    if (res.args.version != 0)
+    if (res.args.version != 0) {
+        // Like `ruby -v`, a bad `RUBYOPT` is an error even here.
+        var rubyopt = try RubyOpt.parseOrExit(init.io, init.gpa, init.minimal.environ, false);
+        rubyopt.deinit(init.gpa);
         return printVersion(init.io, res.args.version >= 2);
+    }
 
     if (comptime dump_symbols) {
         if (res.args.@"dump-symbols" != 0)
@@ -575,6 +579,22 @@ const RubyOpt = struct {
         return opt;
     }
 
+    /// `RUBYOPT`'s switches, or with `off`, none. A bad switch ends the process, as
+    /// in CRuby.
+    fn parseOrExit(io: std.Io, gpa: Allocator, environ: std.process.Environ, off: bool) !RubyOpt {
+        var bad: []const u8 = "";
+        return parse(gpa, if (off) "" else environ.getPosix("RUBYOPT") orelse "", &bad) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            var ebuf: [256]u8 = undefined;
+            var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
+            const what = if (err == error.UnsupportedSwitch) "unsupported" else "invalid";
+            const dash = if (std.mem.startsWith(u8, bad, "-")) "" else "-";
+            try efw.interface.print("zruby: {s} switch in RUBYOPT: {s}{s} (RuntimeError)\n", .{ what, dash, bad });
+            try efw.interface.flush();
+            std.process.exit(1);
+        };
+    }
+
     fn long(opt: *RubyOpt, gpa: Allocator, word: []const u8, words: anytype) ParseError!void {
         const arg = word[2..];
         if (std.mem.eql(u8, arg, "verbose")) {
@@ -583,8 +603,12 @@ const RubyOpt = struct {
         }
         // JIT switches mean nothing to ZRuby, but they are common in a deployed
         // `RUBYOPT`, so they don't stop the program.
-        if (std.mem.startsWith(u8, arg, "yjit") or std.mem.startsWith(u8, arg, "jit") or
-            std.mem.startsWith(u8, arg, "rjit") or std.mem.startsWith(u8, arg, "zjit")) return;
+        inline for (.{ "yjit", "jit", "rjit", "zjit" }) |jit| {
+            if (std.mem.startsWith(u8, arg, jit)) {
+                const after = arg[jit.len..];
+                if (after.len == 0 or after[0] == '-' or after[0] == '=') return;
+            }
+        }
         inline for (.{ .{ "enable", true }, .{ "disable", false } }) |pair| {
             const name = pair[0];
             if (std.mem.startsWith(u8, arg, name)) {
@@ -763,6 +787,10 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     const eval = res.args.eval;
     const have_program = eval.len != 0 or res.positionals[0] != null;
 
+    // Read before the bare `-v` below returns, so a bad `RUBYOPT` is an error even then.
+    var rubyopt = try RubyOpt.parseOrExit(io, gpa, environ, rubyopt_off);
+    defer rubyopt.deinit(gpa);
+
     // `-v` alone, like `ruby -v` with no script: print the banner and exit rather
     // than demanding a program (Ruby's `-v` ignores stdin). With a program it falls
     // through to run it below, verbosely. Done before requiring a source and before
@@ -788,18 +816,6 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         std.process.exit(1);
     } else null;
 
-    var rubyopt_bad: []const u8 = "";
-    var rubyopt = RubyOpt.parse(gpa, if (rubyopt_off) "" else environ.getPosix("RUBYOPT") orelse "", &rubyopt_bad) catch |err| {
-        if (err == error.OutOfMemory) return err;
-        var ebuf: [256]u8 = undefined;
-        var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
-        const what = if (err == error.UnsupportedSwitch) "unsupported" else "invalid";
-        const dash = if (std.mem.startsWith(u8, rubyopt_bad, "-")) "" else "-";
-        try efw.interface.print("zruby: {s} switch in RUBYOPT: {s}{s} (RuntimeError)\n", .{ what, dash, rubyopt_bad });
-        try efw.interface.flush();
-        std.process.exit(1);
-    };
-    defer rubyopt.deinit(gpa);
 
     const command_line: Compiler.CommandLine = if (profile) .{ .eval = eval.len != 0 } else .{ .loop = res.args.n != 0, .print = res.args.p != 0, .eval = eval.len != 0 };
 

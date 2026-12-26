@@ -75,11 +75,25 @@ class TestRubyopt < ZRuby::TestCase
 
   def test_ignored_switches
     assert_prints "ok\n", "--yjit -r", "-e", "puts :ok"
+    assert_prints "ok\n", "--yjit-call-threshold=1 --jit", "-e", "puts :ok"
+  end
+
+  def test_verbose_sets_verbose_without_the_banner
+    assert_prints "true\n", "--verbose", "-e", "p $VERBOSE"
+  end
+
+  def test_checked_when_only_printing_the_version
+    [["-v"], ["--version"], ["run", "-v"]].each do |args|
+      out, ok = run_ruby("-e1", *args)
+      refute ok, "#{args}: #{out}"
+      assert_equal "zruby: invalid switch in RUBYOPT: -e (RuntimeError)\n", out
+    end
   end
 
   def test_invalid_switches
     { "-e1" => "invalid switch in RUBYOPT: -e", "-x" => "invalid switch in RUBYOPT: -x",
       "--version" => "invalid switch in RUBYOPT: --version", "-W3" => "invalid switch in RUBYOPT: -W3",
+      "--jitter" => "invalid switch in RUBYOPT: --jitter",
       "-Eutf-8" => "unsupported switch in RUBYOPT: -E" }.each do |rubyopt, message|
       out, ok = run_ruby(rubyopt, "-e", "puts :ran")
       refute ok, "#{rubyopt}: #{out}"
