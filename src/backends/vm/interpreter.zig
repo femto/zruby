@@ -1110,7 +1110,12 @@ pub const VM = struct {
                 }
             };
 
-            if ((def.kind == .iseq or def.kind == .bmethod) and a.has_rest and !a.forwards and missing == null and !hasKeywordTail(a)) {
+            // Keywords the forwarded call carried have to reach keyword binding, which
+            // turns them into a Hash for a callee without keyword parameters; gathering
+            // straight into `*rest` would take their values as positionals.
+            const fwd_flags = CallInfo.fromValue(vm.forwardedCall(fp)).flags;
+            const fwd_kw = fwd_flags.has_kw or fwd_flags.has_kwsplat;
+            if ((def.kind == .iseq or def.kind == .bmethod) and a.has_rest and !a.forwards and missing == null and !hasKeywordTail(a) and !fwd_kw) {
                 const lead: usize = a.required;
                 const post: usize = a.post;
                 if (lead >= lir.max_args) {
