@@ -503,6 +503,143 @@ fn takesSeparateValue(arg: []const u8, comptime profile: bool) bool {
     return false;
 }
 
+/// The switches in `RUBYOPT`, which apply to every program as if they came before the
+/// command line's: the command line's own `-w`/`-W`/`--enable`/`--disable` win over
+/// them, and their `-I` directories and `-r` libraries come after the command line's.
+const RubyOpt = struct {
+    requires: std.ArrayList([]const u8) = .empty,
+    includes: std.ArrayList([]const u8) = .empty,
+    /// `--enable`/`--disable` feature lists, in order.
+    features: std.ArrayList(struct { list: []const u8, enabled: bool }) = .empty,
+    /// What the last `-v`/`-w`/`-W` set `$VERBOSE` to.
+    verbose: ?Value = null,
+    /// A `-v`: print the version banner.
+    banner: bool = false,
+
+    const ParseError = error{ InvalidSwitch, UnsupportedSwitch, OutOfMemory };
+
+    /// Splits `text` on whitespace, the way CRuby does (there is no quoting), and
+    /// reads the switches CRuby allows in `RUBYOPT`. On an error `bad` is the switch.
+    fn parse(gpa: Allocator, text: []const u8, bad: *[]const u8) ParseError!RubyOpt {
+        var opt: RubyOpt = .{};
+        errdefer opt.deinit(gpa);
+        var words = std.mem.tokenizeAny(u8, text, " \t\n\r\x0b\x0c");
+        while (words.next()) |word| {
+            bad.* = word;
+            if (std.mem.startsWith(u8, word, "--")) {
+                try opt.long(gpa, word, &words);
+                continue;
+            }
+            // A word without its dash is read as switches anyway.
+            const sw = if (word[0] == '-') word[1..] else word;
+            var i: usize = 0;
+            while (i < sw.len) : (i += 1) switch (sw[i]) {
+                'r', 'I' => {
+                    // The value is the rest of the word or, failing that, the next word.
+                    // A trailing `-r` with nothing after it is ignored, as in CRuby.
+                    const rest = sw[i + 1 ..];
+                    const value = if (rest.len != 0) rest else words.next() orelse break;
+                    try (if (sw[i] == 'r') &opt.requires else &opt.includes).append(gpa, value);
+                    break;
+                },
+                'W' => {
+                    const level = sw[i + 1 ..];
+                    // `-W:category` sets a warning category, which ZRuby ignores.
+                    if (level.len != 0 and level[0] == ':') break;
+                    opt.verbose = if (level.len == 0 or std.mem.eql(u8, level, "2"))
+                        Value.qtrue
+                    else if (std.mem.eql(u8, level, "1"))
+                        Value.qfalse
+                    else if (std.mem.eql(u8, level, "0"))
+                        Value.qnil
+                    else
+                        return error.InvalidSwitch;
+                    break;
+                },
+                'w' => opt.verbose = Value.qtrue,
+                'v' => {
+                    opt.verbose = Value.qtrue;
+                    opt.banner = true;
+                },
+                // Allowed in `RUBYOPT` by CRuby, but not options ZRuby has.
+                'd', 'E', 'K', 'U' => {
+                    bad.* = sw[i .. i + 1];
+                    return error.UnsupportedSwitch;
+                },
+                else => {
+                    bad.* = sw[i .. i + 1];
+                    return error.InvalidSwitch;
+                },
+            };
+        }
+        return opt;
+    }
+
+    fn long(opt: *RubyOpt, gpa: Allocator, word: []const u8, words: anytype) ParseError!void {
+        const arg = word[2..];
+        if (std.mem.eql(u8, arg, "verbose")) {
+            opt.verbose = Value.qtrue;
+            return;
+        }
+        // JIT switches mean nothing to ZRuby, but they are common in a deployed
+        // `RUBYOPT`, so they don't stop the program.
+        if (std.mem.startsWith(u8, arg, "yjit") or std.mem.startsWith(u8, arg, "jit") or
+            std.mem.startsWith(u8, arg, "rjit") or std.mem.startsWith(u8, arg, "zjit")) return;
+        inline for (.{ .{ "enable", true }, .{ "disable", false } }) |pair| {
+            const name = pair[0];
+            if (std.mem.startsWith(u8, arg, name)) {
+                const after = arg[name.len..];
+                const list: ?[]const u8 = if (after.len == 0)
+                    words.next() orelse return error.InvalidSwitch
+                else if (after[0] == '=' or after[0] == '-')
+                    after[1..]
+                else
+                    null;
+                if (list) |l| return opt.features.append(gpa, .{ .list = l, .enabled = pair[1] });
+            }
+        }
+        if (std.mem.eql(u8, arg, "debug") or std.mem.startsWith(u8, arg, "encoding") or
+            std.mem.startsWith(u8, arg, "external-encoding") or std.mem.startsWith(u8, arg, "internal-encoding") or
+            std.mem.startsWith(u8, arg, "backtrace-limit"))
+            return error.UnsupportedSwitch;
+        return error.InvalidSwitch;
+    }
+
+    fn deinit(opt: *RubyOpt, gpa: Allocator) void {
+        opt.requires.deinit(gpa);
+        opt.includes.deinit(gpa);
+        opt.features.deinit(gpa);
+    }
+};
+
+/// Whether the command line turns `RUBYOPT` off, with `--disable-rubyopt`,
+/// `--disable=rubyopt` or `--disable-all`, before the program's name.
+fn rubyoptDisabled(iter: std.process.Args.Iterator, comptime profile: bool) bool {
+    var it = iter;
+    var disabled = false;
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--") or arg.len <= 1 or arg[0] != '-') break;
+        var enabled = true;
+        var list: []const u8 = "";
+        if (std.mem.startsWith(u8, arg, "--disable") or std.mem.startsWith(u8, arg, "--enable")) {
+            enabled = std.mem.startsWith(u8, arg, "--enable");
+            const after = arg[if (enabled) "--enable".len else "--disable".len..];
+            if (after.len == 0) {
+                list = it.next() orelse break;
+            } else if (after[0] == '=' or after[0] == '-') {
+                list = after[1..];
+            }
+        } else if (takesSeparateValue(arg, profile)) {
+            _ = it.next();
+        }
+        var feats = std.mem.splitScalar(u8, list, ',');
+        while (feats.next()) |feat| {
+            if (std.mem.eql(u8, feat, "rubyopt") or std.mem.eql(u8, feat, "all")) disabled = !enabled;
+        }
+    }
+    return disabled;
+}
+
 /// `run`, or with `profile` set, `profile`: the same program run under the sampling
 /// profiler, which writes its samples out once the program and its `at_exit` handlers
 /// are done. With `gem_command` set, the program is `ZRuby::CLI`, which gets that name
@@ -515,6 +652,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\-r <str>...      Require the library before executing your script; may be repeated.
         \\-I <str>...      Add directories to $LOAD_PATH; colon-delimited, may be repeated.
         \\-W <str>         Warning level, as in CRuby's -W0/-W1/-W2 ($VERBOSE nil/false/true). A -W:category is accepted and ignored.
+        \\-w               Turn warnings on: $VERBOSE is true.
         \\-c, --check      Check syntax only: compile the program, print "Syntax OK", and exit.
         \\--enable-frozen-string-literal   String literals are frozen where no magic comment says.
         \\--disable-frozen-string-literal  String literals are mutable where no magic comment says.
@@ -526,6 +664,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\--enable-gem                     Alias for --enable-gems.
         \\--disable-all                    Disable all optional features.
         \\--enable-all                     Enable all optional features.
+        \\--disable-rubyopt                Ignore the RUBYOPT environment variable.
+        \\--enable-rubyopt                 Read switches from RUBYOPT (default).
         \\
     ++ (if (profile)
         \\-o, --out <str>  Write a Firefox Profiler profile here instead of printing a table.
@@ -597,6 +737,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         }
     };
 
+    const rubyopt_off = gem_command == null and rubyoptDisabled(iter.*, profile);
     var flag_iter = iter.*;
     var inplace: ?[]const u8 = null;
     var parse_iter = InplaceIter{ .inner = iter, .inplace = &inplace, .no_flags = gem_command != null };
@@ -647,6 +788,19 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         std.process.exit(1);
     } else null;
 
+    var rubyopt_bad: []const u8 = "";
+    var rubyopt = RubyOpt.parse(gpa, if (rubyopt_off) "" else environ.getPosix("RUBYOPT") orelse "", &rubyopt_bad) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        var ebuf: [256]u8 = undefined;
+        var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
+        const what = if (err == error.UnsupportedSwitch) "unsupported" else "invalid";
+        const dash = if (std.mem.startsWith(u8, rubyopt_bad, "-")) "" else "-";
+        try efw.interface.print("zruby: {s} switch in RUBYOPT: {s}{s} (RuntimeError)\n", .{ what, dash, rubyopt_bad });
+        try efw.interface.flush();
+        std.process.exit(1);
+    };
+    defer rubyopt.deinit(gpa);
+
     const command_line: Compiler.CommandLine = if (profile) .{ .eval = eval.len != 0 } else .{ .loop = res.args.n != 0, .print = res.args.p != 0, .eval = eval.len != 0 };
 
     // `label` stands in for the filename in error reports — "-e" for eval, matching
@@ -673,8 +827,10 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     defer vm.deinit(gpa);
     signal.installDefaults(vm.runtime());
 
-    // Apply `--enable`/`--disable` flags in CLI order so the last flag wins.
+    // Apply `--enable`/`--disable` flags in order so the last flag wins, `RUBYOPT`'s
+    // before the command line's.
     var gems_enabled = true;
+    for (rubyopt.features.items) |f| applyFeatureList(vm.runtime(), &gems_enabled, f.list, f.enabled);
     while (if (gem_command == null) flag_iter.next() else null) |arg| {
         if (std.mem.eql(u8, arg, "--") or arg.len <= 1 or arg[0] != '-') break;
         if (std.mem.eql(u8, arg, "--enable-frozen-string-literal")) {
@@ -706,6 +862,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     // In the order given, before the program can read `$LOAD_PATH` or require anything.
     for (res.args.I) |spec| try vm.pushIncludePath(spec);
+    for (rubyopt.includes.items) |spec| try vm.pushIncludePath(spec);
     try vm.pushLibraryPath(io);
 
     // `ARGV` is everything past the program source. Under `-e` the program is the
@@ -735,11 +892,12 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // `-v` with a program, like `ruby -v file.rb`: print the banner first, then run
     // with `$VERBOSE` true (its boot default is false). Ordered before `eval` so the
     // banner precedes any output the program itself produces.
-    if (res.args.verbose != 0) {
-        try printVersion(io, false);
-        try vm.globalSet(try vm.intern("$VERBOSE"), Value.qtrue);
-    }
-    if (warn_level) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);
+    if (res.args.verbose != 0 or rubyopt.banner) try printVersion(io, false);
+    // The command line's own warning switches win over `RUBYOPT`'s.
+    if (res.args.verbose != 0 or res.args.w != 0 or warn_level != null) {
+        if (res.args.verbose != 0 or res.args.w != 0) try vm.globalSet(try vm.intern("$VERBOSE"), Value.qtrue);
+        if (warn_level) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);
+    } else if (rubyopt.verbose) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);
     try vm.globalSet(.@"$-p", Value.fromBool(command_line.print));
 
     const E = struct {
@@ -865,6 +1023,12 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     }
     if (e.rt == null) {
         for (res.args.r) |lib| {
+            failure = scope.holdRef(try vm.requireRescue(lib, E.capture, data));
+            if (e.rt != null) break;
+        }
+    }
+    if (e.rt == null) {
+        for (rubyopt.requires.items) |lib| {
             failure = scope.holdRef(try vm.requireRescue(lib, E.capture, data));
             if (e.rt != null) break;
         }
