@@ -816,7 +816,6 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         std.process.exit(1);
     } else null;
 
-
     const command_line: Compiler.CommandLine = if (profile) .{ .eval = eval.len != 0 } else .{ .loop = res.args.n != 0, .print = res.args.p != 0, .eval = eval.len != 0 };
 
     // `label` stands in for the filename in error reports — "-e" for eval, matching
