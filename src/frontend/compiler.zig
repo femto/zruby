@@ -2213,11 +2213,11 @@ pub const Compiler = struct {
         const line = prism.lineAt(cc.parser, cm.start);
         // The instruction arena: the class paths outlive the compile.
         const read = try rbs.readTypeApplication(scope.arena.allocator(), cm.text, cc.method_type_params);
-        if (read.warning) |w| try cc.addWarning(line, w);
+        if (read.warning) |w| if (cc.checksTypes()) try cc.addWarning(line, w);
         const app = read.app orelse return null;
 
         if (call.*.block != null) {
-            try cc.addWarning(line, "type arguments aren't bound by a `new` with a block");
+            if (cc.checksTypes()) try cc.addWarning(line, "type arguments aren't bound by a `new` with a block");
             return null;
         }
         const written = prism.text(cc.parser, recv.*.location);
@@ -4283,7 +4283,8 @@ pub const Compiler = struct {
             else => {},
         };
         const parsed = try rbs.readIvars(arena, comments.items, cc.enclosing_type_params);
-        for (parsed.warnings) |w| try cc.addWarning(w.line, w.message);
+        // Like a method's annotations, unchecked code doesn't hear about bad ones.
+        if (cc.checksTypes()) for (parsed.warnings) |w| try cc.addWarning(w.line, w.message);
         if (parsed.conflict) |w| {
             cc.type_error = try std.fmt.allocPrint(cc.allocator, "{s}:{d}: {s}", .{ cc.origins.sources.file(cc.file).path, w.line, w.message });
             return error.TypeError;

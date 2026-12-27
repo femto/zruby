@@ -284,4 +284,20 @@ class TestBinding < ZRuby::TestCase
     copy_err = assert_raise(Ractor::Error) { Ractor::Port.new << b }
     assert_match(/can not copy Binding/, copy_err.message)
   end
+
+  def test_proc_binding_sees_the_defining_scope
+    count = 41
+    blk = proc { |count2| count2 }
+    b = blk.binding
+    assert_instance_of Binding, b
+    assert_equal 41, eval("count", b)
+    assert_equal self, b.receiver
+    refute b.local_variable_defined?(:count2)
+    b.local_variable_set(:count, 42)
+    assert_equal 42, count
+  end
+
+  def test_proc_binding_of_a_symbol_proc_raises
+    assert_raise(ArgumentError) { :upcase.to_proc.binding }
+  end
 end

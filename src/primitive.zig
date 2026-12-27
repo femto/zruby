@@ -401,6 +401,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_eval_under", @import("eval.zig").primitiveEvalUnder, .top),
     Builtin.of("rb_binding_alloc", @import("eval.zig").primitiveBindingAlloc, .top),
     Builtin.of("rb_binding_extend", @import("eval.zig").primitiveBindingExtend, .top),
+    Builtin.of("rb_proc_binding", @import("eval.zig").primitiveProcBinding, .initOne(.object)),
     Builtin.of("rb_binding_local_get", @import("eval.zig").primitiveLocalGet, .top),
     Builtin.of("rb_binding_local_set", @import("eval.zig").primitiveLocalSet, .top),
     Builtin.of("rb_binding_local_defined", @import("eval.zig").primitiveLocalDefined, .initMany(&.{ .true_, .false_ })),

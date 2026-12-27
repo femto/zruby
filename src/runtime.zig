@@ -4042,6 +4042,7 @@ pub const Runtime = struct {
             self.ec().errinfo = saved.get();
         }
         self.runAllFinalizers();
+        IO.flushStdStreams(self);
         return ok;
     }
 

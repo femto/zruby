@@ -803,6 +803,19 @@ fn builtinsDataSource(
             "cmd = [argv0, *ARGV]\n      unless File.executable?(argv0)",
             "cmd = defined?(::ZRuby::CLI) ? ::ZRuby::CLI.command_line.dup : [argv0, *ARGV]\n      if defined?(::ZRuby::CLI) || !File.executable?(argv0)",
         },
+        // Precompiled platform gems are built against CRuby's ABI, so install
+        // the source variant and compile it against ZRuby's headers.
+        .{
+            "force_platform.rb",
+            "return false unless RUBY_ENGINE == \"truffleruby\"",
+            "return true if RUBY_ENGINE == \"zruby\"\n      return false unless RUBY_ENGINE == \"truffleruby\"",
+        },
+        // `platforms: :ruby` in a Gemfile means any non-Windows C-API Ruby.
+        .{
+            "current_ruby.rb",
+            "RUBY_ENGINE == \"maglev\" || RUBY_ENGINE == \"truffleruby\")",
+            "RUBY_ENGINE == \"maglev\" || RUBY_ENGINE == \"truffleruby\" || RUBY_ENGINE == \"zruby\")",
+        },
     }) |patch| {
         run.addArgs(&.{ "--patch", b.fmt("{s}/bundler/{s}", .{ ruby_version, patch[0] }), patch[1], patch[2] });
     }

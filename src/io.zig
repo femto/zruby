@@ -1655,6 +1655,28 @@ pub fn builtinIoFlush(rt: *Runtime, recv: Value) Error!Value {
     return io_h.get();
 }
 
+/// Writes out what `$stdout` and `$stderr` (and the streams they replaced) still
+/// buffer after `sync = false`, as the process ends.
+pub fn flushStdStreams(rt: *Runtime) void {
+    const scope = rt.newScope();
+    defer scope.release();
+    const stdout_id = rt.intern("STDOUT") catch return;
+    const stderr_id = rt.intern("STDERR") catch return;
+    const held = [_]@import("handle.zig").Ref{
+        scope.holdRef(rt.globalGetRaw(.@"$stdout")),
+        scope.holdRef(rt.globalGetRaw(.@"$stderr")),
+        scope.holdRef(rt.constGet(stdout_id) orelse .qnil),
+        scope.holdRef(rt.constGet(stderr_id) orelse .qnil),
+    };
+    for (held) |h| {
+        const v = h.get();
+        if (!v.isIO()) continue;
+        const rio = v.cast(RIO);
+        if (rio.fd < 0 or !rio.wbuf.isString() or rio.wbuf.cast(RString).len == 0) continue;
+        _ = builtinIoFlush(rt, v) catch {};
+    }
+}
+
 pub fn builtinIoClose(rt: *Runtime, recv: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
