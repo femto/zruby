@@ -811,10 +811,10 @@ const RubyIoAdapter = struct {
 
     fn readFromRubyIo(self: *RubyIoAdapter, dest: []u8) std.Io.Reader.Error!usize {
         const rt = self.rt;
-        const io_v = self.io_slot.*;
-        if (io_v.isHeapObject() and io_v.header().bits.layout == .io) {
+        if (self.io_slot.isIO()) {
+            // Read from its slot each time around: GC may move the IO while we wait.
             while (true) {
-                const rio = io_v.cast(RIO);
+                const rio = self.io_slot.cast(RIO);
                 if (rio.fd < 0) return error.EndOfStream;
                 if (io_mod.readOnce(rio.fd, dest)) |maybe_n| {
                     if (maybe_n) |n| {
@@ -838,7 +838,7 @@ const RubyIoAdapter = struct {
                 }
             }
         }
-        const res = rt.callRuby(io_v, "readpartial", &.{Value.fromInt(@intCast(dest.len))}) catch |e| {
+        const res = rt.callRuby(self.io_slot.*, "readpartial", &.{Value.fromInt(@intCast(dest.len))}) catch |e| {
             if (e == error.RubyException) {
                 const err = rt.ec().errinfo;
                 if (err.isHeapObject()) {
@@ -866,11 +866,10 @@ const RubyIoAdapter = struct {
     fn writeAllToRubyIo(self: *RubyIoAdapter, bytes: []const u8) std.Io.Writer.Error!void {
         if (bytes.len == 0) return;
         const rt = self.rt;
-        const io_v = self.io_slot.*;
-        if (io_v.isHeapObject() and io_v.header().bits.layout == .io) {
+        if (self.io_slot.isIO()) {
             var off: usize = 0;
             while (off < bytes.len) {
-                const rio = io_v.cast(RIO);
+                const rio = self.io_slot.cast(RIO);
                 if (rio.fd < 0) return error.WriteFailed;
                 if (io_mod.writeOnce(rio.fd, bytes[off..])) |maybe_n| {
                     if (maybe_n) |n| {
@@ -899,7 +898,7 @@ const RubyIoAdapter = struct {
             self.ruby_err = e;
             return error.WriteFailed;
         };
-        _ = rt.callRuby(io_v, "write", &.{s}) catch |e| {
+        _ = rt.callRuby(self.io_slot.*, "write", &.{s}) catch |e| {
             self.ruby_err = e;
             return error.WriteFailed;
         };
@@ -1019,7 +1018,9 @@ pub fn primSslSocketConnect(
     sock.adapter.init(rt, io_h.slotPtr());
 
     const verify_peer = (verify_mode_v.toInt() & 1) != 0;
-    const host_slice: []const u8 = if (host_h.get().isString()) host_h.get().cast(RString).slice() else "";
+    // Copied, as it's checked against the certificate after waiting for the server.
+    const host = try rt.mem.dupe(u8, if (host_h.get().isString()) host_h.get().cast(RString).slice() else "");
+    defer rt.mem.free(host);
 
     const now = std.Io.Clock.real.now(rt.io);
 
@@ -1068,7 +1069,7 @@ pub fn primSslSocketConnect(
 
     var alert: tls.Alert = undefined;
     sock.client = tls.Client.init(&sock.adapter.reader, &sock.adapter.writer, .{
-        .host = if (!verify_peer or host_slice.len == 0) .no_verification else .{ .explicit = host_slice },
+        .host = if (!verify_peer or host.len == 0) .no_verification else .{ .explicit = host },
         .ca = ca_opt,
         .read_buffer = &sock.tls_read_buf,
         .write_buffer = &sock.tls_write_buf,
