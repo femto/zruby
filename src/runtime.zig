@@ -292,6 +292,8 @@ pub const Runtime = struct {
     main_thread: Value = Value.absent,
 
     scheduler: Scheduler = .{},
+    /// Those of every IO that has one.
+    write_buffers: ?*@import("write_buffer.zig").WriteBuffer = null,
     /// This Ractor's default generator, the one `Random` itself names. Seeded on
     /// first use.
     random_mt: @import("random.zig").MT = .{},
@@ -500,6 +502,7 @@ pub const Runtime = struct {
         self.vm = undefined;
         self.ractor_id = parent.shared.next_ractor_id.fetchAdd(1, .monotonic);
         self.scheduler = .{ .preemption = parent.scheduler.preemption };
+        self.write_buffers = null;
         self.random_mt = .{};
         self.random_seed = Value.fromInt(0);
         self.current_thread = .absent;
@@ -4234,7 +4237,6 @@ pub const Runtime = struct {
             self.ec().errinfo = saved.get();
         }
         self.runAllFinalizers();
-        IO.flushStdStreams(self);
         return ok;
     }
 
@@ -4985,6 +4987,13 @@ pub const Runtime = struct {
     pub fn afterForkChild(self: *Runtime) void {
         self.gc().afterFork();
         self.scheduler.afterForkChild();
+        var buffers = self.write_buffers;
+        while (buffers) |b| : (buffers = b.next) {
+            const writer = b.writer orelse continue;
+            // The parent goes on writing these.
+            b.consume(b.pending().len);
+            if (writer != self.scheduler.current) b.writer = null;
+        }
     }
 
     /// This Ractor's half of the teardown, before the `Gc` goes; `destroy` frees the

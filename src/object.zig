@@ -1856,7 +1856,6 @@ fn forEachReferenceEx(
             if (f.fields.isHeapObject()) visit(ctx, &f.fields);
             if (f.ecopts.isHeapObject()) visit(ctx, &f.ecopts);
             if (f.pushback.isHeapObject()) visit(ctx, &f.pushback);
-            if (f.wbuf.isHeapObject()) visit(ctx, &f.wbuf);
         },
         .bignum => {
             const b = v.cast(RBignum);
