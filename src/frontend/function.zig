@@ -3534,7 +3534,7 @@ test "coerce_to :str converts a miss and narrows either way" {
     try std.testing.expectEqual(1, countInsnsOf(body, .add));
 }
 
-// The shape `Integer#<=` uses: `is_a?(Integer)` folds to an `istype` guard, and
+// The shape of a comparison written in Ruby: `is_a?(Integer)` folds to an `istype` guard, and
 // coercing in the taken branch narrows the argument so the fast comparison folds,
 // while the other branch keeps a real dispatch for the Float/non-numeric path.
 test "an is_a? guard plus a coerce folds the fixnum arm and leaves the fallback" {
