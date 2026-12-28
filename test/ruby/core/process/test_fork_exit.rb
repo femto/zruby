@@ -155,6 +155,18 @@ class TestProcessForkExit < ZRuby::TestCase
     assert_equal "true\n", out
   end
 
+  def test_message_that_is_not_a_string
+    { [1, 2] => "[1, 2]", 2**70 => (2**70).to_s, nil => "RuntimeError" }.each do |message, text|
+      out, status = run_child { raise RuntimeError.new(message) }
+      assert out.lines.first.end_with?(": #{text} (RuntimeError)\n"), out
+      assert_equal 1, status.exitstatus
+    end
+    out, = run_child { raise Class.new(StandardError) { def message = "over" } }
+    assert out.include?(": over ("), out
+    out, = run_child { raise Class.new(StandardError) { def message = raise("no") } }
+    assert out.include?("#<Class:"), out
+  end
+
   def test_fork_without_a_block_in_a_thread
     out, = run_child do |w|
       child = Thread.new do

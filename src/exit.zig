@@ -8,7 +8,6 @@ const RClass = @import("class.zig").RClass;
 const RException = @import("exception.zig").RException;
 const RString = @import("string.zig").RString;
 const Value = @import("value.zig").Value;
-const SymbolTable = @import("symbol.zig").SymbolTable;
 const signal = @import("signal.zig");
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
@@ -34,7 +33,7 @@ pub const Exit = struct {
     pub fn print(self: *const Exit, rt: *Runtime, err: Value) void {
         var out: std.Io.Writer.Allocating = .init(rt.mem);
         defer out.deinit();
-        showUncaught(&out.writer, err, &rt.shared.symbols, self.label) catch {};
+        showUncaught(&out.writer, rt, err, self.label) catch {};
         self.write(rt, out.written());
     }
 
@@ -52,9 +51,11 @@ pub const Exit = struct {
         const saved = scope.holdRef(rt.ec().errinfo);
         defer rt.ec().errinfo = saved.get();
         const str = scope.holdRef(rt.newString(text) catch return false);
-        const target = rt.globalGet(rt.intern("$stderr") catch return false);
+        const stderr_id = rt.intern("$stderr") catch return false;
+        const write_id = rt.intern("write") catch return false;
+        const target = rt.globalGet(stderr_id);
         if (!target.isHeapObject()) return false;
-        _ = rt.callRuby(target, "write", &.{str.get()}) catch return false;
+        _ = rt.dispatch(write_id, target, &.{str.get()}) catch return false;
         // The streams were flushed before this, so a `sync = false` `$stderr`
         // would keep the message.
         @import("io.zig").flushStdStreams(rt);
@@ -150,16 +151,36 @@ fn locatedIn(msg: []const u8, path: []const u8) bool {
     return digits > 0 and rest[digits] == ':';
 }
 
+/// What `message` returns, as a String. Nil if it raises.
+fn messageOf(rt: *Runtime, err: Value) Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const saved = scope.holdRef(rt.ec().errinfo);
+    defer rt.ec().errinfo = saved.get();
+    // Interning can collect, so it comes before anything that isn't held.
+    const err_h = scope.holdRef(err);
+    const message_id = rt.intern("message") catch return Value.qnil;
+    const to_s = rt.intern("to_s") catch return Value.qnil;
+    const msg = rt.dispatch(message_id, err_h.get(), &.{}) catch return Value.qnil;
+    if (msg.isString()) return msg;
+    const text = rt.dispatch(to_s, msg, &.{}) catch return Value.qnil;
+    return if (text.isString()) text else Value.qnil;
+}
+
 /// Report an exception that reached the top of the program: CRuby's
 /// `path: message (Class)`, minus the line and frame a backtrace would supply.
 ///
-/// Reads `rt.ec().errinfo`, which is where a raise leaves the object and where it stays
-/// until something clears it. Defensive about the shape only because `errinfo` is a
-/// plain field: nothing but a raise writes it, but nothing enforces that either.
-pub fn showUncaught(w: *std.Io.Writer, exc: Value, syms: *SymbolTable, path: []const u8) !void {
+/// Runs the exception's `message`, which can be the program's own.
+pub fn showUncaught(w: *std.Io.Writer, rt: *Runtime, uncaught: Value, path: []const u8) !void {
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(uncaught);
+    const msg = messageOf(rt, uncaught);
+    // Nothing allocates from here on.
+    const exc = held.get();
+    const syms = &rt.shared.symbols;
     var name_buf: [128]u8 = undefined;
     const name = exc.header().class.cast(RClass).class2name(&name_buf);
-    const msg = exc.cast(RException).message;
     // CRuby form: the top frame prefixes the message line, the rest follow as
     // `from` lines. With no captured frames, fall back to the script path.
     const bt = exc.cast(RException).backtrace;
@@ -172,17 +193,17 @@ pub fn showUncaught(w: *std.Io.Writer, exc: Value, syms: *SymbolTable, path: []c
     } else if (frames.len >= RException.frame_stride) {
         try RException.writeFrame(w, syms, frames[0], frames[1], frames[3]);
         try w.print(": ", .{});
-    } else if (!(msg.isHeapObject() and locatedIn(msg.cast(RString).slice(), path))) {
+    } else if (!(msg.isString() and locatedIn(msg.cast(RString).slice(), path))) {
         try w.print("{s}: ", .{path});
     }
-    if (msg.isHeapObject() and msg.cast(RString).slice().len == 0) {
+    if (msg.isString() and msg.cast(RString).slice().len == 0) {
         // Only an empty RuntimeError gets a stock message; anything else shows its class.
         if (std.mem.eql(u8, name, "RuntimeError")) {
             try w.writeAll("unhandled exception\n");
         } else {
             try w.print("{s}\n", .{name});
         }
-    } else if (msg.isHeapObject()) {
+    } else if (msg.isString()) {
         try w.print("{s} ({s})\n", .{ msg.cast(RString).slice(), name });
     } else {
         try w.print("{s} ({s})\n", .{ name, name });

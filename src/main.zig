@@ -386,7 +386,7 @@ fn runCompile(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, 
                 const rt = proc.runtime();
                 var out: std.Io.Writer.Allocating = .init(rt.mem);
                 defer out.deinit();
-                exit.showUncaught(&out.writer, rt.ec().errinfo, &rt.shared.symbols, path) catch {};
+                exit.showUncaught(&out.writer, rt, rt.ec().errinfo, path) catch {};
                 var ebuf: [512]u8 = undefined;
                 var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
                 efw.interface.writeAll(out.written()) catch {};
