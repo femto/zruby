@@ -101,7 +101,7 @@ class TestProcessForkExit < ZRuby::TestCase
       at_exit { w.puts "handler" }
       raise SignalException, "TERM"
     end
-    assert_equal ["handler\n", 15], [out, status.termsig]
+    assert_equal ["handler\n", Signal.list["TERM"]], [out, status.termsig]
   end
 
   def return_from_block(w)
