@@ -217,13 +217,13 @@ module Process
       if block
         begin
           block.call
-        rescue SystemExit => e
-          exit! e.status
+          returned = true
         rescue Exception => e
-          $stderr.puts "#{e.class}: #{e.message}"
-          exit! 1
+          nil
+        ensure
+          # Doesn't return.
+          Primitive.rb_process_end_child(returned, e)
         end
-        exit! 0
       end
       nil
     else

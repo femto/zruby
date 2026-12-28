@@ -517,6 +517,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_signal_trap", signal.primTrap, .top),
     Builtin.of("rb_process_kill", signal.primKill, .initOne(.nil)),
     Builtin.of("rb_process_fork", @import("thread.zig").RProcess.primFork, .top),
+    Builtin.of("rb_process_end_child", @import("exit.zig").primEndChild, .top),
     Builtin.of("rb_process_waitpid", @import("thread.zig").RProcess.primWaitpid, .top),
     Builtin.of("rb_process_getpgid", @import("thread.zig").RProcess.primGetpgid, .initOne(.fixnum)),
     Builtin.of("rb_process_setpgid", @import("thread.zig").RProcess.primSetpgid, .initOne(.fixnum)),
