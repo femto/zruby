@@ -49,7 +49,8 @@ class Thread
     t = allocate
     Primitive.send(t, :adopt_group, Thread.current.group)
     Primitive.send(t, :adopt_report_on_exception, @@report_on_exception)
-    Primitive.rb_thread_spawn(t, args.empty? ? block : proc { block.call(*args) })
+    spawned = Primitive.rb_thread_spawn(t, args.empty? ? block : proc { block.call(*args) })
+    raise ThreadError, "can't alloc thread" unless spawned
     # Fiber storage carries over to the new thread's root fiber.
     storage = Primitive.send(Fiber.current, :storage_hash)
     Primitive.send(Primitive.rb_thread_fiber(t), :storage_hash=, {}.merge!(storage)) unless storage.nil?

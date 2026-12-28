@@ -23,7 +23,7 @@ const RClass = @import("class.zig").RClass;
 const handle = @import("handle.zig");
 const ObjectHeader = object.ObjectHeader;
 const Scheduler = @import("scheduler.zig").Scheduler;
-const ThreadState = @import("thread.zig").ThreadState;
+const thread = @import("thread.zig");
 const line_program = @import("line_program.zig");
 const method_mod = @import("method.zig");
 const interpreter = @import("backends/vm/interpreter.zig");
@@ -671,7 +671,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
         state.escaped = e;
         if (e == error.RubyException) rt.heap.writeRef(self_val, &r.value, rt.ec().errinfo);
     }
-    terminateThreads(rt);
+    thread.terminateThreads(rt);
     if (rt.profiler) |p| {
         p.stop();
         if (p.owner == .ruby) p.deinit();
@@ -691,29 +691,6 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     state.mutex.unlock(rt.io);
     defer waiters.deinit(rt.mem);
     for (waiters.items) |w| w.sched.postRemoteWake(w.key);
-}
-
-fn terminateThreads(rt: *Runtime) void {
-    const main = rt.scheduler.main;
-    main.uninterruptible = true;
-    defer main.uninterruptible = false;
-    _ = rt.callRuby(main.rthread, "release_mutexes", &.{}) catch {};
-    while (rt.scheduler.len > 1) {
-        var target: ?*ThreadState = null;
-        var it = rt.scheduler.iterator();
-        while (it.next()) |ts| {
-            if (ts == main or ts.status == .finished) continue;
-            if (target == null) target = ts;
-            if (!ts.kill_sent) {
-                ts.kill_sent = true;
-                rt.queueInterrupt(ts, Runtime.kill_token) catch {};
-                rt.scheduler.interruptThread(ts);
-            }
-        }
-        const t = target orelse break;
-        rt.scheduler.waitFor(t, null);
-        if (t.status != .finished) break;
-    }
 }
 
 /// `Primitive.rb_ractor_wait(r)`: park until `r` has terminated.
