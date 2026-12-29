@@ -408,6 +408,7 @@ pub const Runtime = struct {
     /// Guarded by `shared.barrier.mutex`.
     parked: barrier_mod.Parked = .scheduler,
     in_trap: bool = false,
+    in_finalizer: bool = false,
 
     sym_proc_cache: Value = Value.qnil,
     /// This Ractor's `Ractor` object.
@@ -504,6 +505,11 @@ pub const Runtime = struct {
         self.pending_fatal = .qnil;
         self.interrupt = .init(0);
         self.in_trap = false;
+        self.in_finalizer = false;
+        // Each Ractor drains its own finalizer table on its own main thread, so a
+        // new Ractor starts with none rather than sharing the parent's arrays.
+        self.finalizer_targets = .qnil;
+        self.finalizer_entries = .qnil;
         self.sym_proc_cache = .qnil;
         self.ractor_obj = .absent;
         self.thread_group = .absent;
@@ -3665,6 +3671,8 @@ pub const Runtime = struct {
         const safepoint: u32 = 16;
         const terminate: u32 = 32;
         const request: u32 = 64;
+        /// A collection left dead finalizer entries to drain on the main thread.
+        const finalizer: u32 = 128;
     };
 
     /// Put `errinfo` back in flight as a fatal error, CRuby's `rb_exc_fatal`.
@@ -3727,25 +3735,46 @@ pub const Runtime = struct {
         self.scheduler.reactor.poke();
     }
 
+    pub fn requestFinalizers(self: *Runtime) void {
+        _ = self.interrupt.fetchOr(Interrupt.finalizer, .release);
+        self.scheduler.reactor.poke();
+    }
+
+    /// The parallel arrays can differ in length (or `finalizer_entries` can
+    /// still be nil) if a collection fires mid-install.
+    pub fn hasDeadFinalizers(self: *const Runtime) bool {
+        if (!self.finalizer_targets.isHeapObject() or !self.finalizer_entries.isHeapObject()) return false;
+        const targets = self.finalizer_targets.cast(WeakList).slots();
+        const entries = self.finalizer_entries.cast(RArray).slice();
+        const n = @min(targets.len, entries.len);
+        for (targets[0..n], entries[0..n]) |slot, entry| {
+            if (slot.isNil() and !entry.isNil()) return true;
+        }
+        return false;
+    }
+
     /// Whether `checkInterrupts` would do something now. A regexp match stops early
     /// for it, so it must not stay true while the check does nothing.
     pub fn interruptActionable(self: *const Runtime) bool {
         const bits = self.interrupt.load(.acquire);
         if (bits & Interrupt.safepoint != 0) return true;
+        if (!self.trapPending()) return false;
+        if (self.scheduler.current != self.scheduler.main) return true;
         const fatal = Interrupt.fatal | Interrupt.deadlock | Interrupt.terminate;
-        if (bits & (fatal | Interrupt.request | Interrupt.trap) == 0) return false;
-        if (self.scheduler.current != self.scheduler.main or bits & fatal != 0) return true;
-        if (self.scheduler.current.uninterruptible) return false;
-        return bits & Interrupt.request != 0 or (bits & Interrupt.trap != 0 and !self.in_trap);
+        return bits & fatal != 0 or !self.scheduler.current.uninterruptible;
     }
 
     pub inline fn interruptPending(self: *const Runtime) bool {
         return self.interrupt.load(.monotonic) != 0;
     }
 
-    /// Work only the main thread can do: a trap handler to run, or a fatal to raise.
+    /// Work only the main thread can do now: a fatal, a Ractor request, a trap
+    /// handler, or dead finalizers. The scheduler wakes a parked main for it.
     pub fn trapPending(self: *const Runtime) bool {
-        return self.interrupt.load(.acquire) & (Interrupt.trap | Interrupt.fatal | Interrupt.deadlock | Interrupt.terminate | Interrupt.request) != 0;
+        const bits = self.interrupt.load(.acquire);
+        if (bits & (Interrupt.fatal | Interrupt.deadlock | Interrupt.terminate | Interrupt.request) != 0) return true;
+        if (bits & Interrupt.trap != 0 and !self.in_trap) return true;
+        return bits & Interrupt.finalizer != 0 and !self.in_trap and !self.in_finalizer;
     }
 
     pub fn checkInterrupts(self: *Runtime) Error!void {
@@ -3788,6 +3817,11 @@ pub const Runtime = struct {
             _ = self.interrupt.fetchAnd(~Interrupt.request, .acq_rel);
             const serve = try self.intern("__serve_requests");
             _ = try self.funcall(self.cRactor, serve, &.{});
+        }
+        if (self.interrupt.load(.acquire) & Interrupt.finalizer != 0 and
+            !self.in_trap and !self.in_finalizer and !self.scheduler.current.uninterruptible)
+        {
+            self.runDeadFinalizers();
         }
         if (self.interrupt.load(.acquire) & Interrupt.trap == 0) return;
         // A signal during a handler waits for it to finish rather than nesting, and one
@@ -4227,7 +4261,13 @@ pub const Runtime = struct {
     }
 
     pub fn runDeadFinalizers(self: *Runtime) void {
-        if (!self.finalizer_targets.isHeapObject()) return;
+        if (self.in_finalizer) return;
+        if (!self.finalizer_targets.isHeapObject() or !self.finalizer_entries.isHeapObject()) {
+            _ = self.interrupt.fetchAnd(~Interrupt.finalizer, .acq_rel);
+            return;
+        }
+        self.in_finalizer = true;
+        defer self.in_finalizer = false;
         var progress = true;
         while (progress) {
             progress = false;
@@ -4245,6 +4285,10 @@ pub const Runtime = struct {
                 }
             }
         }
+        // Clear before the final scan so a collection on another Ractor cannot
+        // have its wakeup erased; anything still dead re-arms.
+        _ = self.interrupt.fetchAnd(~Interrupt.finalizer, .acq_rel);
+        if (self.hasDeadFinalizers()) self.requestFinalizers();
     }
 
     pub fn runAllFinalizers(self: *Runtime) void {
