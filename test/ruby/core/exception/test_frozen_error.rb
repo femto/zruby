@@ -63,6 +63,17 @@ class TestFrozenErrorMessage < ZRuby::TestCase
     assert_match(/\Acan't modify frozen #<Class:0x\h+>: \[1\]\z/, error.message)
   end
 
+  class Renamed
+    attr_writer :value
+    def self.to_s = "Other"
+    def inspect = [1]
+  end
+
+  # Ruby asks the class for its to_s, and converts what inspect returns.
+  def test_a_class_with_its_own_to_s
+    assert_frozen_error("Other: [1]", Renamed.new) { |o| o.value = 1 }
+  end
+
   class Modifying
     attr_writer :value
     def inspect = (self.value = 1)

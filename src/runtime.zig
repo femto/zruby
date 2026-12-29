@@ -4619,9 +4619,9 @@ pub const Runtime = struct {
         const context = self.ec();
         if (try context.recursionPush(self.mem, mid, recv.get(), .qnil)) {
             defer context.recursionPop(mid, recv.get(), .qnil);
-            var inspected = try self.dispatch(inspect, recv.get(), &.{});
-            if (!inspected.isString()) inspected = try self.dispatch(to_s, inspected, &.{});
-            if (inspected.isString()) try text.appendSlice(self.mem, inspected.cast(RString).slice());
+            const inspected = scope.holdRef(try self.dispatch(inspect, recv.get(), &.{}));
+            if (!inspected.get().isString()) inspected.set(try self.dispatch(to_s, inspected.get(), &.{}));
+            if (inspected.get().isString()) try text.appendSlice(self.mem, inspected.get().cast(RString).slice());
         } else {
             try text.appendSlice(self.mem, " ...");
         }
