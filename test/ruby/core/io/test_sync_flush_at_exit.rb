@@ -9,4 +9,9 @@ class TestIOSyncFlushAtExit < ZRuby::TestCase
     out = IO.popen([RbConfig.ruby, "-e", code], err: [:child, :out], &:read)
     assert_equal "1\n2\n3\n", out
   end
+
+  def test_an_uncaught_exception_reaches_a_buffered_stderr
+    out = IO.popen([RbConfig.ruby, "-e", '$stderr.sync = false; raise "boom"'], err: [:child, :out], &:read)
+    assert_match(/boom \(RuntimeError\)/, out)
+  end
 end

@@ -954,6 +954,9 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
             const target = rt.globalGet(rt.intern("$stderr") catch return false);
             if (!target.isHeapObject()) return false;
             _ = rt.callRuby(target, "write", &.{str.get()}) catch return false;
+            // The streams were flushed before this, so a `sync = false` `$stderr`
+            // would keep the message.
+            @import("io.zig").flushStdStreams(rt);
             return true;
         }
 
