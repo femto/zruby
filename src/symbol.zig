@@ -1074,7 +1074,8 @@ test "static and dynamic symbols stay separated while preserving Ruby identity" 
     try testing.expectEqual(dyn_before, rt.shared.symbols.dynamicCount());
 
     // Later source referencing the same name pins the live dynamic symbol and preserves `equal?`.
-    const eq = try vm.evalString(mem, "d = (\"dyn_sym_test_\" + \"123\").to_sym; e = eval(\":dyn_sym_test_123\"); [d.equal?(e), d.object_id == e.object_id, Symbol.all_symbols.include?(d), Symbol.all_symbols.include?(:static_sym_test_unique), d.to_s].inspect");
+    // Build the eval source dynamically so it compiles at run time (not via compile-time `eval_inline`).
+    const eq = try vm.evalString(mem, "d = (\"dyn_sym_test_\" + \"123\").to_sym; e = eval(\":dyn_sym_test_\" + \"123\"); [d.equal?(e), d.object_id == e.object_id, Symbol.all_symbols.include?(d), Symbol.all_symbols.include?(:static_sym_test_unique), d.to_s].inspect");
     try testing.expectEqualStrings("[true, true, true, true, \"dyn_sym_test_123\"]", eq.cast(RString).slice());
     try testing.expectEqual(dyn_before + 1, rt.shared.symbols.dynamicCount());
 

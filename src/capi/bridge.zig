@@ -4093,11 +4093,11 @@ fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: us
 pub export fn rb_iter_break_value(c_val: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
     const tag_id = unwrapIntern(rt, iter_break_tag);
-    const throw_id = unwrapIntern(rt, "throw");
     const tag = rt.id2sym(tag_id);
     for (rt.vm.ec.catch_tags.items) |entry| {
         if (entry.tag == tag) {
-            _ = unwrap(rt, rt.funcall(rt.mKernel, throw_id, &.{ tag, toVal(rt, c_val) }));
+            const throw_id = unwrapIntern(rt, "throw");
+            _ = unwrap(rt, rt.funcall(rt.mKernel, throw_id, &.{ rt.id2sym(tag_id), toVal(rt, c_val) }));
             unreachable;
         }
     }

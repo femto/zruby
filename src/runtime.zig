@@ -3829,13 +3829,14 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const held_recv = scope.holdRef(recv);
-        var held_args: [16]handle.Ref = undefined;
-        std.debug.assert(args.len <= held_args.len);
+        const held_args = try self.mem.alloc(handle.Ref, args.len);
+        defer self.mem.free(held_args);
         for (args, 0..) |a, i| held_args[i] = scope.holdRef(a);
         const id = try self.intern(name);
-        var moved: [16]Value = undefined;
+        const moved = try self.mem.alloc(Value, args.len);
+        defer self.mem.free(moved);
         for (0..args.len) |i| moved[i] = held_args[i].get();
-        return self.dispatch(id, held_recv.get(), moved[0..args.len]);
+        return self.dispatch(id, held_recv.get(), moved);
     }
 
     const Interrupt = struct {

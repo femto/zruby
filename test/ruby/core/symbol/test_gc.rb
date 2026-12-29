@@ -9,7 +9,7 @@ class TestSymbolGC < ZRuby::TestCase
       500.times { |i| "gc_dyn_sym_to_sym_#{i}".to_sym }
       500.times { |i| :"gc_dyn_sym_interp_#{i}" }
       JSON.parse('{"gc_dyn_sym_json_key": 1}', symbolize_names: true)
-      Marshal.load(Marshal.dump(:"gc_dyn_sym_marshal_0"))
+      Marshal.load(Marshal.dump(("gc_dyn_sym_marshal_" + "0").to_sym))
       nil
     end
     make.call
@@ -20,6 +20,7 @@ class TestSymbolGC < ZRuby::TestCase
     refute all.include?("gc_dyn_sym_to_sym_499")
     refute all.include?("gc_dyn_sym_interp_0")
     refute all.include?("gc_dyn_sym_json_key")
+    refute all.include?("gc_dyn_sym_marshal_0")
   end
 
   def test_referenced_dynamic_symbols_survive_gc
@@ -55,7 +56,7 @@ class TestSymbolGC < ZRuby::TestCase
   def test_pinning_dynamic_symbol_preserves_identity_and_roots_it
     s1 = ("gc_dyn_pin_" + "eval").to_sym
     oid = s1.object_id
-    s2 = eval(":gc_dyn_pin_eval")
+    s2 = eval(":gc_dyn_pin_" + "eval")
     assert_same s1, s2
     assert_equal oid, s2.object_id
 
@@ -138,16 +139,26 @@ class TestSymbolGC < ZRuby::TestCase
   end
 
   def test_lazy_builtin_load_with_existing_dynamic_symbols
-    # Pre-create dynamic symbols matching names used by zlib before requiring it
-    _keep = ["Zlib", "Deflate", "Inflate", "deflate", "inflate"].map { |n| (n + "").to_sym }
-    require "zlib"
-    assert_equal "hi", Zlib::Inflate.inflate(Zlib::Deflate.deflate("hi"))
+    # Pre-create dynamic symbols matching names used by zlib without compiling them as static literals
+    z_name = "Zli" + "b"
+    d_cls = "De" + "flate"
+    i_cls = "In" + "flate"
+    d_meth = "de" + "flate"
+    i_meth = "in" + "flate"
+    _keep = [z_name, d_cls, i_cls, d_meth, i_meth].map(&:to_sym)
+    require "zli" + "b"
+    zlib_mod = Object.const_get(z_name)
+    compressed = zlib_mod.const_get(d_cls).send(d_meth, "hi")
+    assert_equal "hi", zlib_mod.const_get(i_cls).send(i_meth, compressed)
   end
 
   def test_dir_scan_with_existing_dynamic_type_symbols
-    _keep = ["directory", "file", "fifo"].map { |n| (n + "").to_sym }
+    dir_name = "dir" + "ectory"
+    file_name = "fi" + "le"
+    fifo_name = "fi" + "fo"
+    _keep = [dir_name, file_name, fifo_name].map(&:to_sym)
     entries = Dir.open(".") { |d| d.scan }
-    assert entries.any? { |_, kind| kind == :file || kind == :directory }
+    assert entries.any? { |_, kind| kind.to_s == file_name || kind.to_s == dir_name }
   end
 
   def test_comparison_error_describes_dynamic_symbol_by_name
