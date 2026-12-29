@@ -534,6 +534,7 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
     if (explicit_off != null and !src0.regular) return errno.raise(rt, .SPIPE, "lseek", null);
 
     var src_off = explicit_off;
+    var total: usize = 0;
 
     // Neither system call below can append.
     if (src0.regular and dst0.regular and !dst0.append) {
@@ -581,7 +582,12 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
                 if (job.err == .SUCCESS) {
                     return Value.fromInt(@intCast(job.copied));
                 }
-                if (job.err == .INVAL or job.err == .NOSYS or job.err == .XDEV or job.err == .OPNOTSUPP) break;
+                if (job.err == .INVAL or job.err == .NOSYS or job.err == .XDEV or job.err == .OPNOTSUPP) {
+                    // Both files are past what it did copy. The loop below does the rest.
+                    total = job.copied;
+                    src_off = job.in_off;
+                    break;
+                }
                 return errno.raise(rt, job.err, "copy_file_range", null);
             }
         }
@@ -590,7 +596,6 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
     // Fallback: chunked read/write loop.
     const buf = try rt.mem.alloc(u8, 65536);
     defer rt.mem.free(buf);
-    var total: usize = 0;
 
     while (true) {
         const want: usize = if (copy_len) |m| blk: {
