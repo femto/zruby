@@ -48,14 +48,18 @@ class TestFinalizer < ZRuby::TestCase
     log = []
     bad = proc { |_id| raise "boom" }
     good = proc { |id| log << id }
-    a = Object.new
-    ObjectSpace.define_finalizer(a, bad)
-    b = Object.new
-    id_b = b.object_id
-    ObjectSpace.define_finalizer(b, good)
-    a = nil
-    b = nil
-    assert_warning(/Exception in finalizer/) { GC.start }
+    id_b = nil
+    # Any allocation can collect, so the objects have to die inside the capture.
+    assert_warning(/Exception in finalizer/) do
+      a = Object.new
+      ObjectSpace.define_finalizer(a, bad)
+      b = Object.new
+      id_b = b.object_id
+      ObjectSpace.define_finalizer(b, good)
+      a = nil
+      b = nil
+      GC.start
+    end
     assert_equal [id_b], log
   end
 
