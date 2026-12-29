@@ -255,15 +255,6 @@ class RubyVM::FrozenCore
     ary[(at + count)..]
   end
 
-  # A `=>` (or lone `in` clause) whose hash pattern names a missing key says
-  # which key it was.
-  # @frozen
-  #: (Hash, Symbol) -> true
-  def pm_key_required hash, key
-    return true if hash.key?(key)
-    raise NoMatchingPatternKeyError.new("key not found: #{key.inspect}", matchee: hash, key: key)
-  end
-
   # What `**rest` binds: the pairs the pattern didn't name.
   # @frozen
   #: (Hash, Array) -> Hash
@@ -281,9 +272,32 @@ class RubyVM::FrozenCore
   end
 
   # @frozen
-  #: (untyped) -> bot
-  def pm_no_match value
-    raise NoMatchingPatternError, value.inspect
+  #: (untyped, ?Symbol?, ?untyped, ?untyped) -> bot
+  def pm_no_match value, why = nil, a = nil, b = nil
+    if why == :key
+      message = "#{value.inspect}: key not found: #{b.inspect}"
+      raise NoMatchingPatternKeyError.new(message, matchee: a, key: b)
+    end
+    raise NoMatchingPatternError, why ? "#{value.inspect}: #{pm_mismatch(why, a, b)}" : value.inspect
+  end
+
+  # Why a lone pattern didn't match. The compiler names the reason and passes
+  # what it is about.
+  # @frozen
+  #: (Symbol, untyped, untyped) -> String
+  def pm_mismatch why, a, b
+    case why
+    when :eqq then "#{a.inspect} === #{b.inspect} does not return true"
+    when :deconstruct, :deconstruct_keys then "#{a.inspect} does not respond to ##{why}"
+    when :length then "#{a.inspect} length mismatch (given #{a.length}, expected #{b})"
+    when :length_at_least then "#{a.inspect} length mismatch (given #{a.length}, expected #{b}+)"
+    when :find
+      return pm_mismatch(:length_at_least, a, b) if a.length < b
+      "#{a.inspect} does not match to find pattern"
+    when :empty then "#{a.inspect} is not empty"
+    when :rest then "rest of #{pm_hash_rest(a, b).inspect} is not empty"
+    else "guard clause does not return true"
+    end
   end
 
   # `rescue *list`: each element has to be a class or module.
