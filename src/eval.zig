@@ -81,6 +81,8 @@ pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize, line: i64) Error!Val
 /// `Primitive.rb_proc_binding(proc)`: a binding over the scope `proc` was made in,
 /// so it sees that scope's locals and not the proc's own parameters.
 pub fn primitiveProcBinding(rt: *Runtime, blk_in: Value) Error!Value {
+    if (blk_in.cast(RBlock).iseq.cast(RISeq).trusted)
+        return rt.raiseWith(rt.eArgumentError, "Can't create Binding from C level Proc");
     const scope = rt.newScope();
     defer scope.release();
     const blk = scope.holdRef(blk_in);
