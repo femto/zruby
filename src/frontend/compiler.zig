@@ -4843,17 +4843,83 @@ pub const Compiler = struct {
 
     /// How a pattern is being matched.
     const PatternCtx = struct {
-        /// A lone pattern (`=>`, or a `case/in` with one clause and no `else`):
-        /// a missing hash key raises NoMatchingPatternKeyError naming it.
-        single: bool,
+        /// Where a mismatch leaves its reason, for the error to give. Only a lone
+        /// pattern (`=>`, or a `case/in` with one clause and no `else`) has one.
+        why: ?Mismatch,
         /// The `case` subject's cached #deconstruct, for a pattern matched
         /// against the subject itself; null for nested values.
         cache: ?*Insn,
 
         fn nested(self: PatternCtx) PatternCtx {
-            return .{ .single = self.single, .cache = null };
+            return .{ .why = self.why, .cache = null };
         }
     };
+
+    /// Variables holding why the pattern didn't match. Only the paths that fail
+    /// write them, and the message is built by `pm_no_match`, so a match costs nothing.
+    const Mismatch = struct {
+        kind: Var,
+        a: Var,
+        b: Var,
+
+        /// Seeded with nil, for a pattern that can't fail.
+        fn init(scope: *Scope) !Mismatch {
+            const self: Mismatch = .{ .kind = try scope.freshVar(), .a = try scope.freshVar(), .b = try scope.freshVar() };
+            const nil = try scope.pushLoadNil();
+            for ([_]Var{ self.kind, self.a, self.b }) |v| try scope.writeVariable(v, scope.currentBlock(), nil);
+            return self;
+        }
+
+        fn retire(self: Mismatch, scope: *Scope) void {
+            scope.retireVar(self.b);
+            scope.retireVar(self.a);
+            scope.retireVar(self.kind);
+        }
+    };
+
+    /// One way not to match: the name `pm_no_match` knows it by, and what it says it about.
+    const Reason = struct {
+        kind: []const u8,
+        a: ?*Insn = null,
+        b: ?*Insn = null,
+    };
+
+    /// `branchUnless`, leaving `reason` for the error on the way to `fail`.
+    fn matchUnless(scope: *Scope, cond: *Insn, fail: *BasicBlock, ctx: PatternCtx, reason: Reason) !void {
+        if (ctx.why == null) return branchUnless(scope, cond, fail);
+        const miss = try scope.newBlock();
+        try branchUnless(scope, cond, miss);
+        try scope.sealBlock(miss);
+        const matched = scope.currentBlock();
+        scope.setCurrentBlock(miss);
+        try mismatch(scope, fail, ctx, reason);
+        scope.setCurrentBlock(matched);
+    }
+
+    /// Jumps to `fail`, leaving `reason` for the error.
+    fn mismatch(scope: *Scope, fail: *BasicBlock, ctx: PatternCtx, reason: Reason) !void {
+        if (ctx.why) |why| {
+            const block = scope.currentBlock();
+            try scope.writeVariable(why.kind, block, try scope.pushLoadSymbol(reason.kind));
+            try scope.writeVariable(why.a, block, reason.a orelse try scope.pushLoadNil());
+            try scope.writeVariable(why.b, block, reason.b orelse try scope.pushLoadNil());
+        }
+        try scope.pushJump(fail);
+    }
+
+    /// Raises the error for `val`, in the block every mismatch jumped to.
+    fn emitNoMatch(scope: *Scope, val: *Insn, why: ?Mismatch) !void {
+        const fcore = try scope.pushLoadFrozenCore();
+        const w = why orelse {
+            _ = try scope.pushCall(fcore, "pm_no_match", &.{val});
+            return;
+        };
+        const block = scope.currentBlock();
+        const kind = try scope.readVariable(w.kind, block);
+        const a = try scope.readVariable(w.a, block);
+        const b = try scope.readVariable(w.b, block);
+        _ = try scope.pushCall(fcore, "pm_no_match", &.{ val, kind, a, b });
+    }
 
     /// A node list as a slice. An empty list's `nodes` is null, which can't be sliced.
     fn patternList(list: c.pm_node_list_t) []const [*c]c.pm_node_t {
@@ -4868,8 +4934,8 @@ pub const Compiler = struct {
         scope.setCurrentBlock(next);
     }
 
-    fn patternEqq(scope: *Scope, pattern: *Insn, val: *Insn, fail: *BasicBlock) !void {
-        try branchUnless(scope, try scope.pushCall(pattern, "===", &.{val}), fail);
+    fn patternEqq(scope: *Scope, pattern: *Insn, val: *Insn, fail: *BasicBlock, ctx: PatternCtx) !void {
+        try matchUnless(scope, try scope.pushCall(pattern, "===", &.{val}), fail, ctx, .{ .kind = "eqq", .a = pattern, .b = val });
     }
 
     /// Whether a top-level pattern deconstructs the subject as an array, so the
@@ -4910,15 +4976,13 @@ pub const Compiler = struct {
             c.PM_HASH_PATTERN_NODE => try cc.compileHashPattern(scope, @ptrCast(@alignCast(node)), val, fail, ctx),
             c.PM_ALTERNATION_PATTERN_NODE => {
                 const alt: *const c.pm_alternation_pattern_node_t = @ptrCast(@alignCast(node));
-                // Neither side names the failing key: the other side may still match.
-                const side: PatternCtx = .{ .single = false, .cache = ctx.cache };
                 const try_right = try scope.newBlock();
                 const matched = try scope.newBlock();
-                try cc.compilePattern(scope, alt.*.left, val, try_right, side);
+                try cc.compilePattern(scope, alt.*.left, val, try_right, ctx);
                 try scope.pushJump(matched);
                 try scope.sealBlock(try_right);
                 scope.setCurrentBlock(try_right);
-                try cc.compilePattern(scope, alt.*.right, val, fail, side);
+                try cc.compilePattern(scope, alt.*.right, val, fail, ctx);
                 try scope.pushJump(matched);
                 try scope.sealBlock(matched);
                 scope.setCurrentBlock(matched);
@@ -4935,25 +4999,26 @@ pub const Compiler = struct {
             },
             c.PM_PINNED_VARIABLE_NODE => {
                 const pin: *const c.pm_pinned_variable_node_t = @ptrCast(@alignCast(node));
-                try patternEqq(scope, try cc.compileNode(scope, pin.*.variable), val, fail);
+                try patternEqq(scope, try cc.compileNode(scope, pin.*.variable), val, fail, ctx);
             },
             c.PM_PINNED_EXPRESSION_NODE => {
                 const pin: *const c.pm_pinned_expression_node_t = @ptrCast(@alignCast(node));
-                try patternEqq(scope, try cc.compileNode(scope, pin.*.expression), val, fail);
+                try patternEqq(scope, try cc.compileNode(scope, pin.*.expression), val, fail, ctx);
             },
             // A value pattern: literals, ranges, constants.
-            else => try patternEqq(scope, try cc.compileNode(scope, node), val, fail),
+            else => try patternEqq(scope, try cc.compileNode(scope, node), val, fail, ctx),
         }
     }
 
     /// `val.deconstruct`, jumping to `fail` when `val` has none. Called here rather
     /// than in a helper, so the caller's refinements apply. With a cache, the
     /// first array pattern to ask stores the answer, a miss included, for the rest.
-    fn emitDeconstruct(_: *Compiler, scope: *Scope, val: *Insn, fail: *BasicBlock, cache: ?*Insn) !*Insn {
+    fn emitDeconstruct(_: *Compiler, scope: *Scope, val: *Insn, fail: *BasicBlock, ctx: PatternCtx) !*Insn {
         const fcore = try scope.pushLoadFrozenCore();
         const sym = try scope.pushLoadSymbol("deconstruct");
-        const store = cache orelse {
-            try branchUnless(scope, try scope.pushCall(val, "respond_to?", &.{sym}), fail);
+        const reason: Reason = .{ .kind = "deconstruct", .a = val };
+        const store = ctx.cache orelse {
+            try matchUnless(scope, try scope.pushCall(val, "respond_to?", &.{sym}), fail, ctx, reason);
             return try scope.pushCall(fcore, "pm_check_deconstruct", &.{try scope.pushCall(val, "deconstruct", &.{})});
         };
 
@@ -4992,23 +5057,23 @@ pub const Compiler = struct {
         scope.setCurrentBlock(join);
         const out = try scope.readVariable(result, join);
         scope.retireVar(result);
-        try branchUnless(scope, out, fail);
+        try matchUnless(scope, out, fail, ctx, reason);
         return out;
     }
 
     /// `Const(pat, *rest, pat)`: `Const === val`, then `val.deconstruct` with the
     /// right length, then each element in order.
     fn compileArrayPattern(cc: *Compiler, scope: *Scope, node: *const c.pm_array_pattern_node_t, val: *Insn, fail: *BasicBlock, ctx: PatternCtx) !void {
-        if (node.*.constant) |k| try patternEqq(scope, try cc.compileNode(scope, k), val, fail);
+        if (node.*.constant) |k| try patternEqq(scope, try cc.compileNode(scope, k), val, fail, ctx);
         const fcore = try scope.pushLoadFrozenCore();
-        const ary = try cc.emitDeconstruct(scope, val, fail, ctx.cache);
+        const ary = try cc.emitDeconstruct(scope, val, fail, ctx);
 
         const reqs = patternList(node.*.requireds);
         const posts = patternList(node.*.posts);
         const has_rest = node.*.rest != null;
         const count = try scope.pushLoadi(reqs.len + posts.len);
         const ok = try scope.pushCall(fcore, "pm_length_ok", &.{ ary, count, if (has_rest) try scope.pushLoadTrue() else try scope.pushLoadFalse() });
-        try branchUnless(scope, ok, fail);
+        try matchUnless(scope, ok, fail, ctx, .{ .kind = if (has_rest) "length_at_least" else "length", .a = ary, .b = count });
 
         const inner = ctx.nested();
         for (reqs, 0..) |req, i| {
@@ -5032,9 +5097,9 @@ pub const Compiler = struct {
     /// `[*pre, pat, pat, *post]`: tries the patterns at each offset in turn,
     /// a loop whose index Braun's construction carries through the back edge.
     fn compileFindPattern(cc: *Compiler, scope: *Scope, node: *const c.pm_find_pattern_node_t, val: *Insn, fail: *BasicBlock, ctx: PatternCtx) !void {
-        if (node.*.constant) |k| try patternEqq(scope, try cc.compileNode(scope, k), val, fail);
+        if (node.*.constant) |k| try patternEqq(scope, try cc.compileNode(scope, k), val, fail, ctx);
         const fcore = try scope.pushLoadFrozenCore();
-        const ary = try cc.emitDeconstruct(scope, val, fail, ctx.cache);
+        const ary = try cc.emitDeconstruct(scope, val, fail, ctx);
 
         const reqs = patternList(node.*.requireds);
         const count = try scope.pushLoadi(reqs.len);
@@ -5048,11 +5113,10 @@ pub const Compiler = struct {
 
         scope.setCurrentBlock(header);
         const at = try scope.readVariable(index, header);
-        try branchUnless(scope, try scope.pushCall(at, "<=", &.{limit}), fail);
+        try matchUnless(scope, try scope.pushCall(at, "<=", &.{limit}), fail, ctx, .{ .kind = "find", .a = ary, .b = count });
 
-        // A missing key at one offset is only a mismatch there: a later offset
-        // may still match.
-        const inner: PatternCtx = .{ .single = false, .cache = null };
+        // A mismatch at one offset isn't the reason: a later offset may still match.
+        const inner: PatternCtx = .{ .why = null, .cache = null };
         for (reqs, 0..) |req, k| {
             const pos = if (k == 0) at else try scope.pushCall(at, "+", &.{try scope.pushLoadi(k)});
             const elem = try scope.pushCall(ary, "[]", &.{pos});
@@ -5084,7 +5148,7 @@ pub const Compiler = struct {
     /// `Const(k: pat, **rest)`: `Const === val`, then `val.deconstruct_keys`, then
     /// each key present and matching, then whatever the rest requires.
     fn compileHashPattern(cc: *Compiler, scope: *Scope, node: *const c.pm_hash_pattern_node_t, val: *Insn, fail: *BasicBlock, ctx: PatternCtx) !void {
-        if (node.*.constant) |k| try patternEqq(scope, try cc.compileNode(scope, k), val, fail);
+        if (node.*.constant) |k| try patternEqq(scope, try cc.compileNode(scope, k), val, fail, ctx);
         const fcore = try scope.pushLoadFrozenCore();
         const elements = patternList(node.*.elements);
 
@@ -5107,20 +5171,16 @@ pub const Compiler = struct {
         } else false;
         const wanted = if (wants_all) try scope.pushLoadNil() else key_list;
         // Called here rather than in a helper, so the caller's refinements apply.
-        try branchUnless(scope, try scope.pushCall(val, "respond_to?", &.{try scope.pushLoadSymbol("deconstruct_keys")}), fail);
+        try matchUnless(scope, try scope.pushCall(val, "respond_to?", &.{try scope.pushLoadSymbol("deconstruct_keys")}), fail, ctx, .{ .kind = "deconstruct_keys", .a = val });
         const hash = try scope.pushCall(fcore, "pm_check_deconstruct_keys", &.{try scope.pushCall(val, "deconstruct_keys", &.{wanted})});
 
         // `in {}` matches only an empty hash.
-        if (elements.len == 0 and rest == null) try branchUnless(scope, try scope.pushCall(hash, "empty?", &.{}), fail);
+        if (elements.len == 0 and rest == null) try matchUnless(scope, try scope.pushCall(hash, "empty?", &.{}), fail, ctx, .{ .kind = "empty", .a = hash });
 
         const inner = ctx.nested();
         for (elements, 0..) |el, i| {
             const assoc: *const c.pm_assoc_node_t = @ptrCast(@alignCast(el));
-            const present = if (ctx.single)
-                try scope.pushCall(fcore, "pm_key_required", &.{ hash, keys[i] })
-            else
-                try scope.pushCall(hash, "key?", &.{keys[i]});
-            try branchUnless(scope, present, fail);
+            try matchUnless(scope, try scope.pushCall(hash, "key?", &.{keys[i]}), fail, ctx, .{ .kind = "key", .a = hash, .b = keys[i] });
             const value = try scope.pushCall(hash, "[]", &.{keys[i]});
             const pat = assoc.*.value orelse return cc.notImplemented(el, "a hash pattern key with no value");
             // `k:` binds the local `k`.
@@ -5137,7 +5197,7 @@ pub const Compiler = struct {
                 try cc.compilePattern(scope, target, others, fail, inner);
             },
             // `**nil`: no keys besides the named ones.
-            c.PM_NO_KEYWORDS_PARAMETER_NODE => try branchUnless(scope, try scope.pushCall(fcore, "pm_hash_rest_empty", &.{ hash, key_list }), fail),
+            c.PM_NO_KEYWORDS_PARAMETER_NODE => try matchUnless(scope, try scope.pushCall(fcore, "pm_hash_rest_empty", &.{ hash, key_list }), fail, ctx, .{ .kind = "rest", .a = hash, .b = key_list }),
             else => return cc.notImplemented(r, "a hash pattern rest"),
         };
     }
@@ -5159,8 +5219,12 @@ pub const Compiler = struct {
         try cc.compilePattern(scope, g.stmts.*.body.nodes[0], val, fail, ctx);
         const ok = try scope.newBlock();
         const cond = try cc.compilePredicate(scope, g.pred);
-        if (g.unless) try scope.pushCond(cond, fail, ok) else try scope.pushCond(cond, ok, fail);
+        const miss = try scope.newBlock();
+        if (g.unless) try scope.pushCond(cond, miss, ok) else try scope.pushCond(cond, ok, miss);
         try scope.sealBlock(ok);
+        try scope.sealBlock(miss);
+        scope.setCurrentBlock(miss);
+        try mismatch(scope, fail, ctx, .{ .kind = "guard" });
         scope.setCurrentBlock(ok);
     }
 
@@ -5182,7 +5246,7 @@ pub const Compiler = struct {
             if (patternDeconstructs(inClausePattern(in_node.*.pattern))) deconstructs = true;
         }
         const ctx: PatternCtx = .{
-            .single = clauses.len == 1 and node.*.else_clause == null,
+            .why = if (clauses.len == 1 and node.*.else_clause == null) try Mismatch.init(scope) else null,
             .cache = if (deconstructs) try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_cache", &.{}) else null,
         };
 
@@ -5213,7 +5277,7 @@ pub const Compiler = struct {
         const else_val = if (node.*.else_clause) |els|
             try cc.compileNode(scope, @ptrCast(els))
         else blk: {
-            _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_no_match", &.{subject});
+            try emitNoMatch(scope, subject, ctx.why);
             break :blk try scope.pushLoadNil();
         };
         if (!scope.currentBlock().isTerminated()) {
@@ -5227,6 +5291,7 @@ pub const Compiler = struct {
         // Every arm returned, so `exit` is unreachable and cleanup drops it.
         const out = if (reaches_exit) try scope.readVariable(result, exit) else try scope.pushLoadNil();
         scope.retireVar(result);
+        if (ctx.why) |why| why.retire(scope);
         return out;
     }
 
@@ -5234,7 +5299,7 @@ pub const Compiler = struct {
     fn compileMatchPredicateNode(cc: *Compiler, scope: *Scope, node: *const c.pm_match_predicate_node_t) !*Insn {
         const val = try cc.compileNode(scope, node.*.value);
         const ctx: PatternCtx = .{
-            .single = false,
+            .why = null,
             .cache = if (patternDeconstructs(node.*.pattern)) try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_cache", &.{}) else null,
         };
         const result = try scope.freshVar();
@@ -5258,7 +5323,7 @@ pub const Compiler = struct {
     fn compileMatchRequiredNode(cc: *Compiler, scope: *Scope, node: *const c.pm_match_required_node_t) !*Insn {
         const val = try cc.compileNode(scope, node.*.value);
         const ctx: PatternCtx = .{
-            .single = true,
+            .why = try Mismatch.init(scope),
             .cache = if (patternDeconstructs(node.*.pattern)) try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_cache", &.{}) else null,
         };
         const no = try scope.newBlock();
@@ -5267,9 +5332,10 @@ pub const Compiler = struct {
         try scope.pushJump(exit);
         try scope.sealBlock(no);
         scope.setCurrentBlock(no);
-        _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_no_match", &.{val});
+        try emitNoMatch(scope, val, ctx.why);
         try scope.pushJump(exit);
         try scope.sealBlock(exit);
+        ctx.why.?.retire(scope);
         scope.setCurrentBlock(exit);
         return try scope.pushLoadNil();
     }

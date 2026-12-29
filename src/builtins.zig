@@ -5134,7 +5134,7 @@ test "an anonymous ** or & is passed on by a bare ** or &, and by a bare super" 
 
 test "case/in binds through nested patterns, tries each offset of a find pattern, and deconstructs the subject once" {
     try expectEvalString(
-        \\[[:pair, 1, [2, 3]], [:find, 9, [0], [10]], [:named, "B", {z: 1}], :guarded, 1, true, false, 3, "[0]", :b]
+        \\[[:pair, 1, [2, 3]], [:find, 9, [0], [10]], [:named, "B", {z: 1}], :guarded, 1, true, false, 3, "[0]: [0] length mismatch (given 1, expected 0)", :b]
     ,
         \\def t(x)
         \\  case x
