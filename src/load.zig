@@ -269,7 +269,10 @@ pub fn builtinExpandRelative(rt: *Runtime, feature_arg: Value) Error!Value {
     const vm = rt.vm;
     const iseq = vm.callerIseq() orelse
         return rt.raiseWith(rt.eLoadError, "cannot infer basepath of caller file");
-    if (std.fs.path.isAbsolute(feature_arg.cast(RString).slice())) return feature_arg;
+    if (std.fs.path.isAbsolute(feature_arg.cast(RString).slice())) {
+        var out: [std.fs.max_path_bytes * 2]u8 = undefined;
+        return rt.newString(expand(feature_arg.cast(RString).slice(), &out) orelse return rt.raiseWith(rt.eLoadError, "path too long"));
+    }
 
     const caller = rt.shared.symbols.nameOf(iseq.origin_path);
     const feature = feature_arg.cast(RString).slice();
@@ -283,25 +286,21 @@ pub fn builtinExpandRelative(rt: *Runtime, feature_arg: Value) Error!Value {
         return try rt.newString(resolved);
     }
 
-    // Absolutize the calling file so the join below starts with '/' (pathish),
-    // letting `require`'s resolver canonicalize the `..` away. realpath succeeds
-    // because the caller file is, by definition, one we are executing.
+    // Relative to the real path of the calling file. An `eval` can be given the name of
+    // a file that isn't there, and that is relative to the working directory.
+    if (std.mem.startsWith(u8, caller, "(eval at ")) return rt.raiseWith(rt.eLoadError, "cannot infer basepath");
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     if (caller.len >= pathbuf.len) return rt.raiseWith(rt.eLoadError, "path too long");
     @memcpy(pathbuf[0..caller.len], caller);
     pathbuf[caller.len] = 0;
-
     var real: [std.fs.max_path_bytes]u8 = undefined;
-    const resolved = std.c.realpath(@ptrCast(&pathbuf), &real) orelse
-        return rt.raiseWith(rt.eLoadError, "cannot infer basepath of caller file");
-    const dir = std.fs.path.dirname(std.mem.span(resolved)) orelse "/";
+    const file = if (std.c.realpath(@ptrCast(&pathbuf), &real)) |r| std.mem.span(r) else caller;
 
     var joined: [std.fs.max_path_bytes]u8 = undefined;
-    if (dir.len + 1 + feature.len >= joined.len) return rt.raiseWith(rt.eLoadError, "path too long");
-    @memcpy(joined[0..dir.len], dir);
-    joined[dir.len] = '/';
-    @memcpy(joined[dir.len + 1 ..][0..feature.len], feature);
-    return try rt.newString(joined[0 .. dir.len + 1 + feature.len]);
+    const path = std.fmt.bufPrint(&joined, "{s}/{s}", .{ std.fs.path.dirname(file) orelse (if (std.fs.path.isAbsolute(file)) "/" else "."), feature }) catch
+        return rt.raiseWith(rt.eLoadError, "path too long");
+    var out: [std.fs.max_path_bytes * 2]u8 = undefined;
+    return rt.newString(expand(path, &out) orelse return rt.raiseWith(rt.eLoadError, "path too long"));
 }
 
 /// `Primitive.rb_file_dirname(path)` — `File.dirname`, a pure string operation.
@@ -425,36 +424,93 @@ pub fn builtinFindFeature(rt: *Runtime, feature_arg: Value, exact_arg: Value) Er
     @memcpy(featbuf[0..feature_in.len], feature_in);
     const feature = featbuf[0..feature_in.len];
 
-    const named_direct = exact_arg.isTruthy() or namesRubyFile(feature) or namesDylibFile(feature);
+    if (exact_arg.isTruthy() or namesRubyFile(feature) or namesDylibFile(feature)) return search(rt, feature, .none);
+    // A Ruby file anywhere on `$LOAD_PATH` comes before an extension.
+    const ruby = try search(rt, feature, .ruby);
+    return if (ruby.isNil()) search(rt, feature, .native) else ruby;
+}
+
+/// What to append to the name of a feature.
+const Suffix = enum { none, ruby, native };
+
+fn search(rt: *Runtime, feature: []const u8, suffix: Suffix) Error!Value {
     if (isPathish(feature)) {
-        if (try resolveEmbedded(rt, feature, named_direct)) |found| return found;
-        return resolve(rt, feature, named_direct);
+        if (try resolveEmbedded(rt, feature, suffix)) |found| return found;
+        return resolve(rt, feature, suffix);
     }
 
     const scope = rt.newScope();
     defer scope.release();
-    const load_path = scope.holdRef(rt.globalGet(try rt.intern("$LOAD_PATH")));
+    const load_path = scope.holdRef(rt.globalGet(.@"$LOAD_PATH"));
     if (!load_path.get().isArray()) return .qnil;
 
     var i: usize = 0;
     while (i < load_path.get().cast(RArray).len()) : (i += 1) {
-        const entry = try load_path.get().cast(RArray).get(@intCast(i));
-        if (!entry.isString()) continue;
+        var entry = try load_path.get().cast(RArray).get(@intCast(i));
+        // Such as a Pathname.
+        if (!entry.isString()) entry = try rt.callRuby(rt.constGet(try rt.intern("File")).?, "path", &.{entry});
 
         // Joined into a buffer, not a Ruby String: allocating here would move the array.
         var joined: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = entry.cast(RString).slice();
-        if (dir.len + 1 + feature.len >= joined.len) continue;
-        @memcpy(joined[0..dir.len], dir);
-        joined[dir.len] = '/';
-        @memcpy(joined[dir.len + 1 ..][0..feature.len], feature);
+        const dir_len = entry.cast(RString).slice().len;
+        const candidate = std.fmt.bufPrint(&joined, "{s}/{s}", .{ entry.cast(RString).slice(), feature }) catch continue;
+        if (try resolveEmbedded(rt, candidate, suffix)) |found| return found;
+        const found = try resolve(rt, candidate, suffix);
+        if (found.isNil()) continue;
 
-        const candidate = joined[0 .. dir.len + 1 + feature.len];
-        if (try resolveEmbedded(rt, candidate, named_direct)) |found| return found;
-        const found = try resolve(rt, candidate, named_direct);
-        if (!found.isNil()) return found;
+        // Symlinks in the entry are followed, but not one in the feature.
+        joined[dir_len] = 0;
+        var realdir: [std.fs.max_path_bytes]u8 = undefined;
+        const real = std.mem.span(std.c.realpath(@ptrCast(&joined), &realdir) orelse return found);
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+        const full = std.fmt.bufPrint(&path, "{s}/{s}", .{ if (real.len == 1) "" else real, feature }) catch return found;
+        return resolve(rt, full, suffix);
     }
     return .qnil;
+}
+
+/// `Primitive.rb_feature_loaded(feature)`: whether `$LOADED_FEATURES` has the Ruby file
+/// that `feature` names, under that name or in any directory on `$LOAD_PATH`. The file
+/// needn't be the one that a search would find now.
+pub fn builtinFeatureLoaded(rt: *Runtime, feature_arg: Value) Error!Value {
+    const features = rt.globalGet(.@"$LOADED_FEATURES");
+    const load_path = rt.globalGet(.@"$LOAD_PATH");
+    if (!features.isArray()) return .qfalse;
+    const feature = feature_arg.cast(RString).slice();
+    if (namesDylibFile(feature)) return .qfalse;
+    const stem = if (namesRubyFile(feature)) feature[0 .. feature.len - 3] else feature;
+
+    // Nothing here allocates, so nothing moves.
+    for (features.cast(RArray).slice()) |loaded| {
+        if (!loaded.isString()) continue;
+        const path = loaded.cast(RString).slice();
+        if (!std.mem.endsWith(u8, path, ".rb")) continue;
+        const loaded_stem = path[0 .. path.len - 3];
+        if (!std.mem.endsWith(u8, loaded_stem, stem)) continue;
+        if (loaded_stem.len == stem.len) return .qtrue;
+        if (isPathish(feature)) continue;
+        const dir = loaded_stem[0 .. loaded_stem.len - stem.len];
+        if (dir.len < 2 or dir[dir.len - 1] != '/' or !load_path.isArray()) continue;
+        if (onLoadPath(load_path, dir[0 .. dir.len - 1])) return .qtrue;
+    }
+    return .qfalse;
+}
+
+fn onLoadPath(load_path: Value, dir: []const u8) bool {
+    const entries = load_path.cast(RArray).slice();
+    for (entries) |entry| {
+        if (entry.isString() and std.mem.eql(u8, entry.cast(RString).slice(), dir)) return true;
+    }
+    // An entry may go through a symlink, or be relative.
+    for (entries) |entry| {
+        if (!entry.isString()) continue;
+        var entry_z: [std.fs.max_path_bytes]u8 = undefined;
+        const z = std.fmt.bufPrintSentinel(&entry_z, "{s}", .{entry.cast(RString).slice()}, 0) catch continue;
+        var real: [std.fs.max_path_bytes]u8 = undefined;
+        const resolved = std.c.realpath(z, &real) orelse continue;
+        if (std.mem.eql(u8, std.mem.span(resolved), dir)) return true;
+    }
+    return false;
 }
 
 fn findEmbedded(rt: *Runtime, candidate: []const u8) ?embedded.Entry {
@@ -470,11 +526,11 @@ fn findEmbedded(rt: *Runtime, candidate: []const u8) ?embedded.Entry {
     return null;
 }
 
-fn resolveEmbedded(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!?Value {
+fn resolveEmbedded(rt: *Runtime, candidate: []const u8, suffix: Suffix) Error!?Value {
     if (findEmbedded(rt, candidate) != null) {
         return try rt.newString(candidate);
     }
-    if (!named_direct) {
+    if (suffix == .ruby) {
         var with_ext: [std.fs.max_path_bytes]u8 = undefined;
         if (candidate.len + 3 < with_ext.len) {
             @memcpy(with_ext[0..candidate.len], candidate);
@@ -549,10 +605,10 @@ fn loadCExt(rt: *Runtime, path_z: [*:0]const u8, path: []const u8, wrap: ?handle
     return .qtrue;
 }
 
-fn resolve(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!Value {
+fn resolve(rt: *Runtime, candidate: []const u8, suffix: Suffix) Error!Value {
     // Named outright, so there is no second candidate to fall back to
     // (except `.so` -> `.bundle` on macOS, matching CRuby).
-    if (named_direct) {
+    if (suffix == .none) {
         if (try canonicalize(rt, candidate)) |c| return c;
         if (builtin.os.tag == .macos and std.mem.endsWith(u8, candidate, ".so")) {
             var with_bundle: [std.fs.max_path_bytes]u8 = undefined;
@@ -568,14 +624,15 @@ fn resolve(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!Value 
 
     var with_ext: [std.fs.max_path_bytes]u8 = undefined;
 
-    // 1. Try .rb
-    if (candidate.len + 3 < with_ext.len) {
+    if (suffix == .ruby) {
+        if (candidate.len + 3 >= with_ext.len) return .qnil;
         @memcpy(with_ext[0..candidate.len], candidate);
         @memcpy(with_ext[candidate.len..][0..3], ".rb");
         if (try canonicalize(rt, with_ext[0 .. candidate.len + 3])) |c| return c;
+        return .qnil;
     }
 
-    // 2. Try platform dlext (.bundle on macOS, .so on Linux)
+    // The platform's own extension dlext (.bundle on macOS, .so on Linux)
     const dlext = switch (builtin.os.tag) {
         .macos => ".bundle",
         else => ".so",
@@ -586,7 +643,7 @@ fn resolve(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!Value 
         if (try canonicalize(rt, with_ext[0 .. candidate.len + dlext.len])) |c| return c;
     }
 
-    // 3. Fallback for .so on macOS
+    // Or .so on macOS
     if (builtin.os.tag == .macos and candidate.len + 3 < with_ext.len) {
         @memcpy(with_ext[0..candidate.len], candidate);
         @memcpy(with_ext[candidate.len..][0..3], ".so");
@@ -596,7 +653,7 @@ fn resolve(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!Value 
     return .qnil;
 }
 
-/// The canonical form of a path `require` may load, or null. Both halves matter: a
+/// The absolute form of a path `require` may load, or null. Both halves matter: a
 /// name that resolves but cannot be loaded — a directory, or a file this process
 /// cannot open — is not a hit, and the search moves on to the next candidate.
 fn canonicalize(rt: *Runtime, path: []const u8) Error!?Value {
@@ -606,9 +663,69 @@ fn canonicalize(rt: *Runtime, path: []const u8) Error!?Value {
     pathbuf[path.len] = 0;
     if (!loadable(@ptrCast(&pathbuf))) return null;
 
+    var out: [std.fs.max_path_bytes * 2]u8 = undefined;
+    return try rt.newString(expand(path, &out) orelse return null);
+}
+
+/// `path` without `.` and `..`, from the working directory if it's relative.
+fn expand(path: []const u8, out: []u8) ?[]const u8 {
+    var fba: std.heap.FixedBufferAllocator = .init(out);
+    if (std.fs.path.isAbsolute(path)) return std.fs.path.resolve(fba.allocator(), &.{path}) catch null;
+    var cwdbuf: [std.fs.max_path_bytes]u8 = undefined;
+    if (std.c.getcwd(&cwdbuf, cwdbuf.len) == null) return null;
+    return std.fs.path.resolve(fba.allocator(), &.{ std.mem.sliceTo(&cwdbuf, 0), path }) catch null;
+}
+
+/// `Primitive.rb_real_path(path)`: with every symlink followed, or as it is if that
+/// can't be done, as for a file built into the binary.
+pub fn builtinRealPath(rt: *Runtime, path_arg: Value) Error!Value {
+    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = path_arg.cast(RString).slice();
+    if (path.len >= pathbuf.len) return path_arg;
+    @memcpy(pathbuf[0..path.len], path);
+    pathbuf[path.len] = 0;
     var out: [std.fs.max_path_bytes]u8 = undefined;
-    const resolved = std.c.realpath(@ptrCast(&pathbuf), &out) orelse return null;
-    return try rt.newString(std.mem.span(resolved));
+    return rt.newString(std.mem.span(std.c.realpath(@ptrCast(&pathbuf), &out) orelse return path_arg));
+}
+
+/// Whether requiring `feature` would load `path`. Allocates nothing, so it can be asked
+/// in the middle of a constant lookup. It may say no when the answer is yes, for a
+/// name that isn't in its shortest form.
+pub fn isFeature(rt: *const Runtime, feature: []const u8, path: []const u8) bool {
+    const stem = for ([_][]const u8{ "", ".rb", ".bundle", ".so" }) |ext| {
+        if (!std.mem.endsWith(u8, path, ext)) continue;
+        if (std.mem.endsWith(u8, path[0 .. path.len - ext.len], feature)) break path[0 .. path.len - ext.len];
+    } else return false;
+    if (stem.len == feature.len) return true;
+    if (isPathish(feature) or stem[stem.len - feature.len - 1] != '/') return false;
+
+    // The first directory on `$LOAD_PATH` that has it decides.
+    const load_path = rt.load_path;
+    if (!load_path.isArray()) return false;
+    const suffix = path[stem.len - feature.len ..];
+    for (load_path.cast(RArray).slice()) |dir| {
+        if (!dir.isString()) return false;
+        var joined: [std.fs.max_path_bytes]u8 = undefined;
+        const candidate = std.fmt.bufPrintSentinel(&joined, "{s}/{s}", .{ dir.cast(RString).slice(), suffix }, 0) catch return false;
+        if (std.mem.eql(u8, candidate, path)) return true;
+        if (std.c.access(candidate, 0) != 0) continue;
+        var real_candidate: [std.fs.max_path_bytes]u8 = undefined;
+        var real_path: [std.fs.max_path_bytes]u8 = undefined;
+        var path_z: [std.fs.max_path_bytes]u8 = undefined;
+        const a = std.c.realpath(candidate, &real_candidate) orelse return false;
+        const b = std.c.realpath(std.fmt.bufPrintSentinel(&path_z, "{s}", .{path}, 0) catch return false, &real_path) orelse return false;
+        return std.mem.eql(u8, std.mem.span(a), std.mem.span(b));
+    }
+    return false;
+}
+
+/// Whether `feature` is in `$LOADED_FEATURES`. See `isFeature`.
+pub fn isLoaded(rt: *const Runtime, feature: []const u8) bool {
+    if (!rt.loaded_features.isArray()) return false;
+    for (rt.loaded_features.cast(RArray).slice()) |path| {
+        if (path.isString() and isFeature(rt, feature, path.cast(RString).slice())) return true;
+    }
+    return false;
 }
 
 /// CRuby's `rb_file_load_ok`: open the candidate and keep it only if it is a regular

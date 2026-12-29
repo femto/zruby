@@ -965,6 +965,70 @@ pub const RClass = extern struct {
         return initModule(rt, Value.qnil, klass);
     }
 
+    /// The file, or index of a builtin, that the autoload for `id` in `owner` loads.
+    pub fn autoloadFeature(rt: *const Runtime, owner: Value, id: SymbolId) ?Value {
+        const table = owner.readIvarInternal(rt, .__autoload__);
+        if (!table.isHeapObject()) return null;
+        var it = table.cast(RHash).iterator();
+        const name = rt.id2sym(id);
+        while (it.next() catch null) |entry| if (entry.key == name) return entry.value;
+        return null;
+    }
+
+    /// The value and location of a constant that `list`, one of `AUTOLOADING`'s, has.
+    pub fn heldConst(rt: *const Runtime, list: Value, owner: Value, id: SymbolId) ?*[2]Value {
+        const items = list.cast(RArray).slice();
+        var i: usize = 0;
+        while (i < items.len) : (i += 4) {
+            if (items[i] == owner and items[i + 1] == rt.id2sym(id)) return items[i + 2 ..][0..2];
+        }
+        return null;
+    }
+
+    pub fn holdConst(rt: *Runtime, list_in: Value, owner_in: Value, id: SymbolId, value: Value) Error!void {
+        try rt.checkConstOwner(owner_in);
+        const scope = rt.newScope();
+        defer scope.release();
+        const list = scope.hold(RArray, list_in);
+        const owner = scope.holdRef(owner_in);
+        const val = scope.holdRef(value);
+        try nameAfterConst(rt, owner.get(), id, val.get());
+        if (heldConst(rt, list.get(), owner.get(), id)) |slot| {
+            rt.heap.writeRef(list.get(), &slot[0], val.get());
+            return;
+        }
+        // Room for all four first, so that a reader never sees some of them.
+        const at = list.ptr().slice().len;
+        for (0..4) |_| try list.ptr().push(rt, .qnil);
+        for ([_]Value{ owner.get(), rt.id2sym(id), val.get() }, 0..) |v, i| {
+            rt.heap.writeRef(list.get(), &list.ptr().slice()[at + i], v);
+        }
+    }
+
+    pub fn setHeldLocation(rt: *Runtime, list: Value, owner: Value, id: SymbolId, location: ?ConstLocation) void {
+        const slot = heldConst(rt, list, owner, id) orelse return;
+        rt.heap.writeRef(list, &slot[1], if (location) |l| l.toValue() else .qnil);
+    }
+
+    /// `Primitive.rb_autoload_publish(list)`: the file is done, so every thread may see
+    /// the constants it assigned.
+    pub fn primitiveAutoloadPublish(rt: *Runtime, list_in: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const list = scope.hold(RArray, list_in);
+        var i: usize = 0;
+        while (i < list.ptr().slice().len) : (i += 4) {
+            const owner = scope.hold(RClass, list.ptr().slice()[i]);
+            const id = list.ptr().slice()[i + 1].toSymbolId();
+            // Removed since.
+            if (!owner.ptr().isAutoload(id)) continue;
+            try owner.ptr().constSet(rt, id, list.ptr().slice()[i + 2]);
+            const location = list.ptr().slice()[i + 3];
+            try owner.ptr().setConstLocation(rt, id, if (location.isNil()) null else ConstLocation.fromValue(location));
+        }
+        return .qnil;
+    }
+
     /// `Primitive.rb_autoload(target, name, path)`. `target` is the module to register
     /// on, or for `Kernel#autoload` the caller's cref, whose class (past any singleton)
     /// takes the entry.
@@ -989,10 +1053,10 @@ pub const RClass = extern struct {
             }
             if (p.get().cast(RString).slice().len == 0) return rt.raiseWith(rt.eArgumentError, "empty file name");
         }
-        if (m.get().cast(RClass).constGet(id) != null) return Value.qnil;
+        if (rt.constHitIn(m.get(), id)) |hit| if (hit.value != Value.absent) return Value.qnil;
         if (m.get().isFrozen()) return rt.raiseFrozen(m.get());
 
-        const key = try rt.intern("__autoload__");
+        const key: SymbolId = .__autoload__;
         var table = scope.holdRef(m.get().readIvarInternal(rt, key));
         if (!table.get().isHeapObject()) {
             table = scope.holdRef(try RHash.init(rt, 4, rt.cHash));
@@ -1017,16 +1081,9 @@ pub const RClass = extern struct {
         const m = scope.holdRef(mod);
         const inh = inherit.isTruthy();
         const id = try rt.nameArgToId(name);
-        const owner = if (inh)
-            (rt.ancestorConstGet(m.get(), id) orelse return Value.qnil).owner
-        else
-            m.get().resolveIClass();
-        if (!owner.cast(RClass).isAutoload(id)) return Value.qnil;
-        const owner_h = scope.holdRef(owner);
-        const id_al = try rt.intern("__autoload__");
-        const table = owner_h.get().readIvarInternal(rt, id_al);
-        if (!table.isHeapObject()) return Value.qnil;
-        const val = try RHash.aref(rt, table, rt.id2sym(id));
+        const hit = (if (inh) rt.ancestorConstGet(m.get(), id) else rt.constHitIn(m.get().resolveIClass(), id)) orelse return Value.qnil;
+        if (hit.value != Value.absent) return Value.qnil;
+        const val = autoloadFeature(rt, hit.owner, id) orelse return Value.qnil;
         return if (val.isString()) val else Value.qnil;
     }
 
@@ -1950,14 +2007,23 @@ pub const RClass = extern struct {
         return true;
     }
 
-    fn constOwnerOf(owner: Value, id: SymbolId) ?Value {
+    fn constOwnerOf(rt: *Runtime, owner: Value, id: SymbolId) ?Value {
         const own = owner.resolveIClass();
-        if (own.cast(RClass).constDefined(id)) return own;
+        if (rt.constHitIn(own, id) != null) return own;
 
         // `.super`, not `superclassOf`: that one skips iclasses, which would walk
         // straight past every module `owner` includes. `scopedConstGet` walks it
         // this way.
         var klass = owner.cast(RClass).getSuper();
+        while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
+            const node = klass.resolveIClass();
+            if (rt.constHitIn(node, id) != null) return node;
+        }
+        return null;
+    }
+
+    fn tableOwnerOf(owner: Value, id: SymbolId) ?Value {
+        var klass = owner;
         while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
             const node = klass.resolveIClass();
             if (node.cast(RClass).constDefined(id)) return node;
@@ -1975,14 +2041,14 @@ pub const RClass = extern struct {
         switch (reach) {
             .here => {
                 const own = mod.resolveIClass();
-                return if (own.cast(RClass).constDefined(id)) own else null;
+                return if (rt.constHitIn(own, id) != null) own else null;
             },
             .ancestry_or_object => {
-                if (constOwnerOf(mod, id)) |node| return node;
-                return if (mod.isModule()) constOwnerOf(rt.cObject, id) else null;
+                if (constOwnerOf(rt, mod, id)) |node| return node;
+                return if (mod.isModule()) constOwnerOf(rt, rt.cObject, id) else null;
             },
             .ancestry_below_object => {
-                const node = constOwnerOf(mod, id) orelse return null;
+                const node = constOwnerOf(rt, mod, id) orelse return null;
                 if (node == rt.cObject and mod != rt.cObject) return null;
                 return node;
             },
@@ -2066,8 +2132,7 @@ pub const RClass = extern struct {
 
             // A pending autoload in the middle of a path has to load to be walked.
             const held_node = scope.holdRef(node);
-            if (held_node.get().cast(RClass).isAutoload(id)) _ = try rt.autoloadConst(held_node.get(), id);
-            mod.set(held_node.get().cast(RClass).constGet(id) orelse return Value.qfalse);
+            mod.set(try rt.ownConst(held_node.get(), id) orelse return Value.qfalse);
             if (!mod.get().isClass() and !mod.get().isModule()) {
                 return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{str.ptr().slice()});
             }
@@ -2082,7 +2147,7 @@ pub const RClass = extern struct {
         const mod = scope.holdRef(mod_in);
         while (true) {
             const node = scope.holdRef(constNodeFor(rt, mod.get(), id, reach) orelse break);
-            const entry = node.get().cast(RClass).constLookupEntry(id) orelse break;
+            const entry = rt.constHitIn(node.get(), id) orelse break;
             if (entry.value == Value.absent) {
                 if (!try rt.autoloadConst(node.get(), id)) break;
                 continue;
@@ -2171,8 +2236,16 @@ pub const RClass = extern struct {
 
     /// `[path, line]`, empty when the constant has no Ruby location, nil without one.
     fn constLocationIn(rt: *Runtime, mod: Value, id: SymbolId, reach: ConstReach) Error!Value {
-        const node = constNodeFor(rt, mod, id, reach) orelse return Value.qnil;
-        const loc = node.cast(RClass).constLocation(id);
+        // Found even while this thread loads the file behind it: until the constant is
+        // assigned, it's where the autoload was set up.
+        const node = switch (reach) {
+            .here => if (mod.resolveIClass().cast(RClass).constDefined(id)) mod.resolveIClass() else null,
+            else => constNodeFor(rt, mod, id, reach) orelse tableOwnerOf(mod, id),
+        } orelse return Value.qnil;
+        const loc = if (rt.autoloadedHere(node, id)) |list| held: {
+            const slot = heldConst(rt, list, node, id) orelse break :held node.cast(RClass).constLocation(id);
+            break :held if (slot[1].isNil()) null else ConstLocation.fromValue(slot[1]);
+        } else node.cast(RClass).constLocation(id);
         const scope = rt.newScope();
         defer scope.release();
         const out = scope.hold(RArray, try RArray.init(rt, 2, rt.cArray));

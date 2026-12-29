@@ -816,13 +816,10 @@ const Loader = struct {
             }
             const id = try self.rt.intern(seg);
             const own = cur.get().resolveIClass();
-            if (!own.cast(RClass).constDefined(id)) {
+            if (self.rt.constHitIn(own, id) == null) {
                 return self.rt.raisef(self.rt.eArgumentError, "undefined class/module {s}", .{path[0..p]});
             }
-            if (own.cast(RClass).isAutoload(id)) {
-                _ = try self.rt.autoloadConst(own, id);
-            }
-            const next = own.cast(RClass).constGet(id) orelse
+            const next = try self.rt.ownConst(own, id) orelse
                 return self.rt.raisef(self.rt.eArgumentError, "undefined class/module {s}", .{path[0..p]});
             if (!next.isClass() and !next.isModule()) {
                 return self.rt.raisef(self.rt.eTypeError, "{s} does not refer to class/module", .{path});
