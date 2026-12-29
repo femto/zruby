@@ -315,7 +315,7 @@ pub fn primitiveMonitor(rt: *Runtime, r: Value, port: Value) Error!Value {
         }
         break :blk state.escaped != null;
     };
-    return Value.fromSymbolId(try rt.intern(if (aborted) "aborted" else "exited"));
+    return rt.id2sym(try rt.intern(if (aborted) "aborted" else "exited"));
 }
 
 /// `Primitive.rb_ractor_unmonitor(r, port)`
@@ -357,11 +357,11 @@ fn notifyMonitors(rt: *Runtime) Error!void {
         break :blk head;
     });
     if (!node.get().isHeapObject()) return;
-    const how = Value.fromSymbolId(try rt.intern(if (state.escaped == null) "exited" else "aborted"));
+    const how_id = try rt.intern(if (state.escaped == null) "exited" else "aborted");
     while (node.get().isHeapObject()) {
         const msg = try RArray.init(rt, 2, rt.cArray);
         msg.cast(RArray).pushPresized(rt.heap, rt.ractor_obj);
-        msg.cast(RArray).pushPresized(rt.heap, how);
+        msg.cast(RArray).pushPresized(rt.heap, rt.id2sym(how_id));
         _ = try send(rt, node.get().cast(RArray).slice()[0], msg);
         node.set(node.get().cast(RArray).slice()[1]);
     }
@@ -627,10 +627,10 @@ fn tagged(rt: *Runtime, tag: []const u8, v: Value, name: ?SymbolId) Error!Value 
     const scope = rt.newScope();
     defer scope.release();
     const held = scope.holdRef(v);
-    const sym = Value.fromSymbolId(try rt.intern(tag));
+    const sym_id = try rt.intern(tag);
     const n = scope.holdRef(if (name) |id| try rt.newString(rt.id2name(id)) else Value.qnil);
     const out = try RArray.init(rt, 3, rt.cArray);
-    out.cast(RArray).pushPresized(rt.heap, sym);
+    out.cast(RArray).pushPresized(rt.heap, rt.id2sym(sym_id));
     out.cast(RArray).pushPresized(rt.heap, held.get());
     out.cast(RArray).pushPresized(rt.heap, n.get());
     return out;
@@ -763,9 +763,9 @@ pub fn primitiveTake(rt: *Runtime, r: Value, only_error: Value) Error!Value {
         break :blk if (state.escaped == null) .ok else .@"error";
     };
     if (outcome == .@"error" and state.escaped.? != error.RubyException) return @errorCast(state.escaped.?);
-    const sym = Value.fromSymbolId(try rt.intern(@tagName(outcome)));
+    const sym_id = try rt.intern(@tagName(outcome));
     const pair = try RArray.init(rt, 2, rt.cArray);
-    pair.cast(RArray).pushPresized(rt.heap, sym);
+    pair.cast(RArray).pushPresized(rt.heap, rt.id2sym(sym_id));
     pair.cast(RArray).pushPresized(rt.heap, if (outcome == .taken) Value.qnil else held.get().cast(RRactor).value);
     held.get().cast(RRactor).value = Value.qnil;
     return pair;
@@ -924,13 +924,13 @@ const Kind = enum { always, never, frozen, proc, method };
 
 fn kind(rt: *Runtime, v: Value) Kind {
     return switch (v.header().bits.layout) {
-        .class, .module, .iclass, .ractor, .port => .always,
+        .class, .module, .iclass, .ractor, .port, .symbol => .always,
         .block => .proc,
         // A WeakMap changes even when frozen: collection drops entries whose key or
         // value died.
         .io, .data, .thread, .fiber, .weak_map => .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
-        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .ivar_type, .method_type => .never,
+        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .dynamic_symbol_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .ivar_type, .method_type => .never,
         .object => if (rt.realClassOf(v) == rt.cBinding) .never else .frozen,
         .bound_method => .method,
         .string, .array, .hash, .set, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
@@ -1010,9 +1010,9 @@ pub fn primitiveMakeShareable(rt: *Runtime, v: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const held = scope.holdRef(o);
-    const sym = Value.fromSymbolId(try rt.intern(tag));
+    const sym_id = try rt.intern(tag);
     const pair = try RArray.init(rt, 2, rt.cArray);
-    pair.cast(RArray).pushPresized(rt.heap, sym);
+    pair.cast(RArray).pushPresized(rt.heap, rt.id2sym(sym_id));
     pair.cast(RArray).pushPresized(rt.heap, held.get());
     return pair;
 }

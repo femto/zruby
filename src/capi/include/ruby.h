@@ -267,11 +267,11 @@ void rb_check_type(VALUE obj, int t);
     ((t) == RUBY_T_FALSE)  ? ((obj) == RUBY_Qfalse) : \
     ((t) == RUBY_T_NIL)    ? ((obj) == RUBY_Qnil) : \
     ((t) == RUBY_T_UNDEF)  ? ((obj) == RUBY_Qundef) : \
-    ((t) == RUBY_T_SYMBOL) ? RB_STATIC_SYM_P(obj) : \
+    ((t) == RUBY_T_SYMBOL) ? (RB_STATIC_SYM_P(obj) || (!RB_SPECIAL_CONST_P(obj) && rb_type(obj) == RUBY_T_SYMBOL)) : \
     ((t) == RUBY_T_FLOAT)  ? (RB_FLONUM_P(obj) || (!RB_SPECIAL_CONST_P(obj) && rb_type(obj) == RUBY_T_FLOAT)) : \
     (!RB_SPECIAL_CONST_P(obj) && rb_type(obj) == (t)))
-#define RB_DYNAMIC_SYM_P(v) 0
-#define RB_SYMBOL_P(v) RB_STATIC_SYM_P(v)
+#define RB_DYNAMIC_SYM_P(v) (!RB_SPECIAL_CONST_P(v) && rb_type(v) == RUBY_T_SYMBOL)
+#define RB_SYMBOL_P(v) (RB_STATIC_SYM_P(v) || RB_DYNAMIC_SYM_P(v))
 #define SYMBOL_P(v) RB_SYMBOL_P(v)
 #define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), RUBY_T_FLOAT)
 #define RB_INTEGER_TYPE_P(v) (RB_FIXNUM_P(v) || RB_TYPE_P((v), RUBY_T_BIGNUM))

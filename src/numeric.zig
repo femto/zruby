@@ -249,7 +249,8 @@ pub const RNumeric = struct {
             defer scope.release();
             const exp = scope.holdRef(a);
             const base = try builtinRationalRaw(rt, recv, Value.fromInt(1));
-            return rt.funcall(base, try rt.intern("**"), &.{exp.get()});
+            const id_pow = try rt.intern("**");
+            return rt.funcall(base, id_pow, &.{exp.get()});
         }
         if (recv == Value.fromInt(0)) return Value.fromInt(if (a == Value.fromInt(0)) 1 else 0);
 
@@ -445,7 +446,7 @@ pub const RNumeric = struct {
         defer scope.release();
         const held = scope.holdRef(v);
         const id_to_int = try rt.intern("to_int");
-        if (try @import("object.zig").RObject.checkRespondTo(rt, held.get(), Value.fromSymbolId(id_to_int))) {
+        if (try @import("object.zig").RObject.checkRespondTo(rt, held.get(), rt.id2sym(id_to_int))) {
             const converted = try rt.dispatch(id_to_int, held.get(), &.{});
             if (converted.isFixnum()) return converted.toInt();
             if (converted.isBignum()) return bignumToLong(rt, converted);
@@ -467,7 +468,7 @@ pub const RNumeric = struct {
         defer scope.release();
         const held = scope.holdRef(v);
         const id_to_int = try rt.intern("to_int");
-        if (!try object.RObject.respondTo(rt, held.get(), Value.fromSymbolId(id_to_int), true)) {
+        if (!try object.RObject.respondTo(rt, held.get(), rt.id2sym(id_to_int), true)) {
             return conversionError(rt, held.get());
         }
         const converted = try rt.dispatch(id_to_int, held.get(), &.{});
@@ -729,7 +730,8 @@ pub const RNumeric = struct {
 
     fn coerceBin(rt: *Runtime, recv: Value, a: Value, comptime op: []const u8, comptime into: []const u8) Error!Value {
         const pair = try coerce(rt, recv, a) orelse return coerceError(rt, a, into);
-        return rt.funcall(pair[0], try rt.intern(op), &.{pair[1]});
+        const id_op = try rt.intern(op);
+        return rt.funcall(pair[0], id_op, &.{pair[1]});
     }
 
     /// `rb_num_coerce_bit`: the coerced receiver must have the operator itself, or
@@ -753,7 +755,8 @@ pub const RNumeric = struct {
         var buf: [128]u8 = undefined;
         const pair = try coerce(rt, recv, a) orelse
             return rt.raisef(rt.eArgumentError, "comparison of " ++ class_name ++ " with {s} failed: coercion was not possible", .{compar.describe(rt, &buf, held.get())});
-        const res = try rt.funcall(pair[0], try rt.intern(op), &.{pair[1]});
+        const id_op = try rt.intern(op);
+        const res = try rt.funcall(pair[0], id_op, &.{pair[1]});
         if (!res.isNil()) return res;
         return rt.raisef(rt.eArgumentError, "comparison of " ++ class_name ++ " with {s} failed: comparator returned nil", .{compar.describe(rt, &buf, held.get())});
     }
@@ -871,8 +874,10 @@ pub const RNumeric = struct {
         const ha = scope.holdRef(a);
         const hb = scope.holdRef(b);
         const obj = scope.holdRef(try object.RObject.init(rt, class));
-        try obj.get().writeIvarInternal(rt, try rt.intern(a_name), ha.get());
-        try obj.get().writeIvarInternal(rt, try rt.intern(b_name), hb.get());
+        const id_a = try rt.intern(a_name);
+        const id_b = try rt.intern(b_name);
+        try obj.get().writeIvarInternal(rt, id_a, ha.get());
+        try obj.get().writeIvarInternal(rt, id_b, hb.get());
         try object.freeze(rt, obj.get());
         return obj.get();
     }

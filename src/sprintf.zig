@@ -364,18 +364,20 @@ fn lookupHash(
         hash_h.* = scope.holdRef(h);
     }
     const h = hash_h.*.?;
-    const key_id = try rt.internDynamicWithEncoding(name, fmt_enc);
-    const key_sym = Value.fromSymbolId(key_id);
-    if (try h.get().cast(RHash).get(rt, key_sym)) |val| return val;
-    const default_val = try RHash.aref(rt, h.get(), key_sym);
+    const key_scope = rt.newScope();
+    defer key_scope.release();
+    const key_sym = key_scope.holdRef(try rt.internDynamicValueWithEncoding(name, fmt_enc));
+    if (try h.get().cast(RHash).get(rt, key_sym.get())) |val| return val;
+    const default_val = try RHash.aref(rt, h.get(), key_sym.get());
     if (!default_val.isNil()) return default_val;
-    return raiseKeyError(rt, h.get(), key_sym, open, name, close);
+    return raiseKeyError(rt, h.get(), key_sym.get(), open, name, close);
 }
 
-fn raiseKeyError(rt: *Runtime, hash_val: Value, key_sym: Value, open: u8, name: []const u8, close: u8) Error {
+fn raiseKeyError(rt: *Runtime, hash_val: Value, key_sym_arg: Value, open: u8, name: []const u8, close: u8) Error {
     const scope = rt.newScope();
     defer scope.release();
     const hash_h = scope.holdRef(hash_val);
+    const key_sym_h = scope.holdRef(key_sym_arg);
     const id_key_err = try rt.intern("KeyError");
     const cls = scope.holdRef(rt.constGet(id_key_err) orelse rt.eIndexError);
     const msg_bytes = try std.fmt.allocPrint(rt.mem, "key{c}{s}{c} not found", .{ open, name, close });
@@ -385,7 +387,7 @@ fn raiseKeyError(rt: *Runtime, hash_val: Value, key_sym: Value, open: u8, name: 
     const id_recv = try rt.intern("@receiver");
     try exc.get().writeIvar(rt, id_recv, hash_h.get());
     const id_key = try rt.intern("@key");
-    try exc.get().writeIvar(rt, id_key, key_sym);
+    try exc.get().writeIvar(rt, id_key, key_sym_h.get());
     return rt.raiseException(exc.get());
 }
 
@@ -761,9 +763,8 @@ fn appendStr(
 fn stringBytes(rt: *Runtime, v: Value) Error!Text {
     if (v.isString()) return .of(v);
     if (v.isSymbol()) {
-        const sid = v.toSymbolId();
-        const enc: encoding.Enc = if (rt.shared.symbols.stringOf(sid)) |s| s.encodingIndex() else .utf_8;
-        return .{ .bytes = rt.shared.symbols.nameOf(sid), .chars = .init(enc, .unknown), .enc = enc };
+        const enc = rt.symEncoding(v);
+        return .{ .bytes = rt.symName(v), .chars = .init(enc, .unknown), .enc = enc };
     }
     const scope = rt.newScope();
     defer scope.release();
@@ -808,7 +809,7 @@ fn appendChar(
     var str_val: ?Value = if (held.get().isString()) held.get() else null;
     if (str_val == null) {
         const id_to_str = try rt.intern("to_str");
-        if (try object.RObject.checkRespondTo(rt, held.get(), Value.fromSymbolId(id_to_str))) {
+        if (try object.RObject.checkRespondTo(rt, held.get(), rt.id2sym(id_to_str))) {
             const conv = try rt.dispatch(id_to_str, held.get(), &.{});
             if (!conv.isString()) {
                 return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{

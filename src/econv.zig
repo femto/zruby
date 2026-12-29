@@ -242,7 +242,7 @@ fn destinationEncoding(rt: *Runtime, self: Value) Error!Value {
 }
 
 fn resultSymbol(rt: *Runtime, res: transcode.Result) Error!Value {
-    return Value.fromSymbolId(try rt.intern(@tagName(res)));
+    return rt.id2sym(try rt.intern(@tagName(res)));
 }
 
 fn primitiveErrinfo(rt: *Runtime, self: Value) Error!Value {

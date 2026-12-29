@@ -26,7 +26,7 @@ const LoadMode = union(enum) {
 /// `Primitive.rb_lazy_builtin_index(name)` — index into `lazy_builtins`, or nil.
 pub fn builtinLazyBuiltinIndex(rt: *Runtime, name_arg: Value) Error!Value {
     const name: []const u8 = if (name_arg.isSymbol())
-        rt.shared.symbols.nameOf(name_arg.toSymbolId())
+        rt.symName(name_arg)
     else if (name_arg.isString())
         name_arg.cast(RString).slice()
     else

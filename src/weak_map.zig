@@ -331,7 +331,7 @@ fn keyMapHash(rt: *Runtime, h: Value) Error!u64 {
 
 /// `Primitive.rb_wkmap_collectable(key)`: whether `key` can be a WeakKeyMap key.
 pub fn primKeyCollectable(_: *Runtime, key: Value) Error!Value {
-    return Value.fromBool(key.isHeapObject());
+    return Value.fromBool(key.isHeapObject() and !key.isSymbol());
 }
 
 /// `Primitive.rb_wkmap_candidates(map, hash)` -> `[key, value, ...]`: the entries

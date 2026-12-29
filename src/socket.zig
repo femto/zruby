@@ -1804,7 +1804,7 @@ pub fn builtinSocketAcceptNonblock(rt: *Runtime, recv: Value, client_cls: Value,
         const e = errno.last();
         switch (e) {
             .AGAIN => {
-                if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_readable"));
+                if (!raise_exc) return rt.id2sym(try rt.intern("wait_readable"));
                 return io.raiseIoConstError(rt, "EAGAINWaitReadable", "accept(2) would block");
             },
             .INTR => try rt.checkInterruptsBlocking(),
@@ -1850,7 +1850,7 @@ pub fn builtinSocketConnectNonblock(rt: *Runtime, recv: Value, addr_val: Value, 
                 return errno.raise(rt, e, "connect(2)", null);
             },
             .INPROGRESS, .ALREADY => {
-                if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_writable"));
+                if (!raise_exc) return rt.id2sym(try rt.intern("wait_writable"));
                 return io.raiseIoConstError(rt, "EINPROGRESSWaitWritable", "connect(2) would block");
             },
             .INTR => try rt.checkInterruptsBlocking(),
@@ -1912,7 +1912,7 @@ pub fn builtinSocketRecvNonblock(
         const e = errno.last();
         switch (e) {
             .AGAIN => {
-                if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_readable"));
+                if (!raise_exc) return rt.id2sym(try rt.intern("wait_readable"));
                 return io.raiseIoConstError(rt, "EAGAINWaitReadable", "recvfrom(2) would block");
             },
             .INTR => try rt.checkInterruptsBlocking(),
@@ -2262,7 +2262,7 @@ pub fn builtinSocketSendmsg(
                     try io.parkSocket(rt, cur_io, .write, "IO wait failed");
                     try rt.checkInterruptsBlocking();
                 } else {
-                    if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_writable"));
+                    if (!raise_exc) return rt.id2sym(try rt.intern("wait_writable"));
                     return io.raiseIoConstError(rt, "EAGAINWaitWritable", "sendmsg(2) would block");
                 }
             },
@@ -2364,7 +2364,7 @@ pub fn builtinSocketRecvmsg(
                         try rt.checkInterruptsBlocking();
                         continue;
                     } else {
-                        if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_readable"));
+                        if (!raise_exc) return rt.id2sym(try rt.intern("wait_readable"));
                         return io.raiseIoConstError(rt, "EAGAINWaitReadable", "recvmsg(2) would block");
                     }
                 },

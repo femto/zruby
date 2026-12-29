@@ -35,7 +35,7 @@ pub fn primSerialize(rt: *Runtime, mode: Value, source_v: Value, options_v: Valu
         .{ "parse_lex", c.pm_serialize_parse_lex },
         .{ "parse_comments", c.pm_serialize_parse_comments },
     };
-    const name = rt.id2name(mode.toSymbolId());
+    const name = rt.symName(mode);
     const buffer = c.pm_buffer_new() orelse return error.OutOfMemory;
     defer c.pm_buffer_free(buffer);
     inline for (serialize) |entry| {
@@ -93,7 +93,7 @@ pub fn primStringQuery(rt: *Runtime, mode: Value, string_v: Value, encoding_v: V
         .{ "method_name", c.pm_string_query_method_name },
         .{ "keyword", c.pm_string_query_keyword },
     };
-    const name = rt.id2name(mode.toSymbolId());
+    const name = rt.symName(mode);
     inline for (queries) |entry| {
         if (std.mem.eql(u8, name, entry[0])) {
             const v_ptr = if (version) |v| v.ptr else null;

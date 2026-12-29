@@ -40,7 +40,8 @@ pub fn initialize(rt: *Runtime) !void {
     for (aliases) |pair| {
         const alias = try rt.intern(pair[0]);
         if (mod.constGet(alias) != null) continue;
-        const target = mod.constGet(try rt.intern(pair[1])) orelse continue;
+        const id_target = try rt.intern(pair[1]);
+        const target = mod.constGet(id_target) orelse continue;
         try rt.constSet(rt.mErrno, alias, target);
     }
 }

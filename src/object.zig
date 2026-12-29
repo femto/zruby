@@ -48,6 +48,8 @@ const ShapeWord = @import("shape.zig").ShapeWord;
 const ShapeId = @import("shape.zig").ShapeId;
 const SymbolId = @import("symbol.zig").SymbolId;
 const SymbolKind = @import("symbol.zig").SymbolKind;
+const RSymbol = @import("symbol.zig").RSymbol;
+const DynamicSymbolTable = @import("symbol.zig").DynamicSymbolTable;
 const handle = @import("handle.zig");
 const FieldLayout = @import("shape.zig").FieldLayout;
 const RThread = @import("thread.zig").RThread;
@@ -93,6 +95,8 @@ pub const Layout = enum(u8) {
     bignum,
     weak_list,
     fstring_table,
+    dynamic_symbol_table,
+    symbol,
     weak_map_table,
     weak_map,
     float,
@@ -886,7 +890,12 @@ pub const RObject = struct {
     }
 
     fn objHash(_: *Runtime, recv: Value) Error!Value {
-        const h = if (recv.isHeapObject()) identityHash(recv) else immediateHash(recv.raw());
+        const h = if (recv.isDynamicSymbol())
+            recv.cast(RSymbol).hash
+        else if (recv.isHeapObject())
+            identityHash(recv)
+        else
+            immediateHash(recv.raw());
         return hashToFixnum(h);
     }
 
@@ -966,6 +975,11 @@ pub const RObject = struct {
             .float => return installId(rt, recv, struct {
                 fn slot(v: Value) *Value {
                     return &v.cast(RFloat).object_id;
+                }
+            }.slot),
+            .symbol => return installId(rt, recv, struct {
+                fn slot(v: Value) *Value {
+                    return &v.cast(RSymbol).object_id;
                 }
             }.slot),
             .class, .module, .iclass => return installId(rt, recv, struct {
@@ -1101,7 +1115,7 @@ pub const RObject = struct {
         if (rt.findMethod(obj.get(), id_rtm)) |mv| {
             const m = mv.cast(RMethod);
             if (!(m.builtin and m.owner == rt.mKernel)) {
-                const res = try rt.dispatch(id_rtm, obj.get(), &.{ Value.fromSymbolId(id), Value.qtrue });
+                const res = try rt.dispatch(id_rtm, obj.get(), &.{ rt.id2sym(id), Value.qtrue });
                 if (!res.isTruthy()) return fb.get();
                 rtm_overridden = true;
             }
@@ -1113,7 +1127,7 @@ pub const RObject = struct {
 
         const saved_err = scope.holdRef(rt.ec().errinfo);
         const mm_held = scope.holdRef(mm);
-        return rt.dispatchEntryWithBlock(mm_held.get(), .method_missing, obj.get(), &.{Value.fromSymbolId(id)}, Value.qnil) catch |err| {
+        return rt.dispatchEntryWithBlock(mm_held.get(), .method_missing, obj.get(), &.{rt.id2sym(id)}, Value.qnil) catch |err| {
             if (err == error.RubyException and !respond_overridden and !rtm_overridden and rt.isKindOf(rt.ec().errinfo, rt.eNoMethodError)) {
                 rt.ec().errinfo = saved_err.get();
                 return fb.get();
@@ -1154,18 +1168,20 @@ pub const RObject = struct {
         const scope = rt.newScope();
         defer scope.release();
         const obj = scope.holdRef(recv);
-        const id = try rt.nameArgToId(name);
-        if (rt.findMethodWithCref(obj.get(), id, rt.currentCref())) |found| {
-            var zsuper_visi: ?RMethod.Visibility = null;
-            if (rt.resolveZSuperVisi(rt.classOf(obj.get()), found, &zsuper_visi)) |resolved| {
-                if (include_all) return true;
-                const visi = zsuper_visi orelse resolved.cast(RMethod).visibility;
-                if (visi == .public) return true;
+        const sym = scope.holdRef(try rt.nameArgToSym(name));
+        if (sym.get().trySymbolId()) |id| {
+            if (rt.findMethodWithCref(obj.get(), id, rt.currentCref())) |found| {
+                var zsuper_visi: ?RMethod.Visibility = null;
+                if (rt.resolveZSuperVisi(rt.classOf(obj.get()), found, &zsuper_visi)) |resolved| {
+                    if (include_all) return true;
+                    const visi = zsuper_visi orelse resolved.cast(RMethod).visibility;
+                    if (visi == .public) return true;
+                }
             }
         }
         const id_rtm = try rt.intern("respond_to_missing?");
         if (rt.findMethod(obj.get(), id_rtm) != null) {
-            const res = try rt.dispatch(id_rtm, obj.get(), &.{ Value.fromSymbolId(id), Value.fromBool(include_all) });
+            const res = try rt.dispatch(id_rtm, obj.get(), &.{ sym.get(), Value.fromBool(include_all) });
             return res.isTruthy();
         }
         return false;
@@ -1262,7 +1278,7 @@ pub const RObject = struct {
         }
 
         const slice = if (str_val.get().isSymbol())
-            rt.shared.symbols.nameOf(str_val.get().toSymbolId())
+            rt.symName(str_val.get())
         else
             str_val.get().cast(RString).slice();
 
@@ -1270,7 +1286,9 @@ pub const RObject = struct {
             return rt.raisef(rt.eNameError, "'{s}' is not allowed as an instance variable name", .{slice});
         }
 
-        if (str_val.get().isSymbol()) return str_val.get().toSymbolId();
+        if (str_val.get().isSymbol()) {
+            return if (intern) try rt.symToId(str_val.get()) else str_val.get().trySymbolId();
+        }
         return if (intern) try rt.intern(slice) else rt.shared.symbols.lookup(slice);
     }
 
@@ -1298,7 +1316,7 @@ pub const RObject = struct {
             while (entries.next()) |e| {
                 if (e.key.kind() == kind and e.value.* != Value.qundef) try names.append(rt.mem, e.key);
             }
-            for (names.items) |n| try out.ptr().push(rt, Value.fromSymbolId(n));
+            for (names.items) |n| try out.ptr().push(rt, rt.id2sym(n));
             return out.get();
         }
         if (word.layout == .none or word.id == .root) return out.get();
@@ -1318,7 +1336,7 @@ pub const RObject = struct {
             live[n] = names[i];
             n += 1;
         }
-        for (live[0..n]) |name| try out.ptr().push(rt, Value.fromSymbolId(name));
+        for (live[0..n]) |name| try out.ptr().push(rt, rt.id2sym(name));
         return out.get();
     }
 
@@ -1472,7 +1490,7 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
 /// Direct C-level clone (equivalent to CRuby's `rb_obj_clone`), bypassing any
 /// Ruby-level `#clone` override on `orig_val`.
 pub fn objClone(rt: *Runtime, orig_val: Value) Error!Value {
-    if (!orig_val.isHeapObject() or orig_val.isBignum() or orig_val.isFloat()) return orig_val;
+    if (!orig_val.isHeapObject() or orig_val.isBignum() or orig_val.isFloat() or orig_val.isDynamicSymbol()) return orig_val;
     const scope = rt.newScope();
     defer scope.release();
     const orig = scope.holdRef(orig_val);
@@ -1749,6 +1767,8 @@ fn baseSizeOf(v: Value) usize {
         .port => @sizeOf(RPort),
         .weak_list => WeakList.cellSize(v.cast(WeakList).cap),
         .fstring_table => FstringTable.cellSize(v.cast(FstringTable).cap),
+        .dynamic_symbol_table => DynamicSymbolTable.cellSize(v.cast(DynamicSymbolTable).cap),
+        .symbol => @sizeOf(RSymbol),
         .weak_map_table => WeakMapTable.cellSize(v.cast(WeakMapTable).cap),
         .weak_map => @sizeOf(RWeakMap),
         .iseq => RISeq.cellSize(
@@ -1832,6 +1852,11 @@ fn forEachReferenceEx(
             const f = v.cast(RFloat);
             if (f.object_id.isHeapObject()) visit(ctx, &f.object_id);
         },
+        .symbol => {
+            const sym = v.cast(RSymbol);
+            if (sym.str.isHeapObject()) visit(ctx, &sym.str);
+            if (sym.object_id.isHeapObject()) visit(ctx, &sym.object_id);
+        },
         // The pattern source; the compiled `regex_t` is malloc'd, not a cell.
         .regexp => {
             const re = v.cast(RRegexp);
@@ -1904,7 +1929,7 @@ fn forEachReferenceEx(
         // Keys are `SymbolId`s; only the values are references.
         .id_table => v.cast(IdTable).forEachRef(ctx, visit),
         // Only through `forEachWeakReference`.
-        .weak_list, .fstring_table => {},
+        .weak_list, .fstring_table, .dynamic_symbol_table => {},
         // A WeakKeyMap's values; everything else in it is weak.
         .weak_map_table => v.cast(WeakMapTable).forEachStrongRef(ctx, visit),
         .weak_map => {
@@ -2113,6 +2138,7 @@ pub fn forEachWeakReference(
     switch (v.header().bits.layout) {
         .weak_list => v.cast(WeakList).forEachWeakRef(ctx, visit),
         .fstring_table => v.cast(FstringTable).forEachWeakRef(ctx, visit),
+        .dynamic_symbol_table => v.cast(DynamicSymbolTable).forEachWeakRef(ctx, visit),
         .weak_map_table => v.cast(WeakMapTable).forEachWeakRef(ctx, visit),
         else => {},
     }
@@ -2120,7 +2146,7 @@ pub fn forEachWeakReference(
 
 pub fn finalize(v: Value) void {
     switch (v.header().bits.layout) {
-        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
+        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .dynamic_symbol_table, .symbol, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
         .fiber => RFiber.finalize(v),
         .io => io.finalizeIO(v),
         .regexp => RRegexp.finalize(v),

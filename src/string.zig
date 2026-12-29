@@ -106,9 +106,10 @@ pub const RString = extern struct {
         const recv_h = scope.holdRef(recv);
         const other_h = scope.holdRef(other);
         const id_to_str = try rt.intern("to_str");
-        const resp = try object.RObject.objRespondTo(rt, other_h.get(), Value.fromSymbolId(id_to_str));
+        const resp = try object.RObject.objRespondTo(rt, other_h.get(), rt.id2sym(id_to_str));
         if (!resp.isTruthy()) return Value.qfalse;
-        const res = try rt.funcall(other_h.get(), try rt.intern("=="), &.{recv_h.get()});
+        const id_eq = try rt.intern("==");
+        const res = try rt.funcall(other_h.get(), id_eq, &.{recv_h.get()});
         return Value.fromBool(res.isTruthy());
     }
 
@@ -119,7 +120,7 @@ pub const RString = extern struct {
         const self_h = scope.holdRef(recv);
         const other_h = scope.holdRef(other);
         const id_to_str = try rt.intern("to_str");
-        if (try object.RObject.respondTo(rt, other_h.get(), Value.fromSymbolId(id_to_str), true)) {
+        if (try object.RObject.respondTo(rt, other_h.get(), rt.id2sym(id_to_str), true)) {
             const s = try rt.dispatch(id_to_str, other_h.get(), &.{});
             if (s.isString()) return byteOrder(self_h.get(), s);
             if (!s.isNil()) {
@@ -127,13 +128,13 @@ pub const RString = extern struct {
                 return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ cname, cname, rt.nameOfClassOf(s) });
             }
         }
-        const mid = Value.fromSymbolId(try rt.intern("<=>"));
-        if (!try object.RObject.respondTo(rt, other_h.get(), mid, true)) return Value.qnil;
+        const mid_id = try rt.intern("<=>");
+        if (!try object.RObject.respondTo(rt, other_h.get(), rt.id2sym(mid_id), true)) return Value.qnil;
         // `other <=> self`, negated; an `other` that turns around and asks us again gets nil.
         const ec = rt.current_thread.cast(@import("thread.zig").RThread).state.?.ec();
-        if (!try ec.recursionPush(rt.mem, mid, self_h.get(), other_h.get())) return Value.qnil;
-        defer ec.recursionPop(mid, self_h.get(), other_h.get());
-        const r = scope.holdRef(try rt.dispatch(mid.toSymbolId(), other_h.get(), &.{self_h.get()}));
+        if (!try ec.recursionPush(rt.mem, rt.id2sym(mid_id), self_h.get(), other_h.get())) return Value.qnil;
+        defer ec.recursionPop(rt.id2sym(mid_id), self_h.get(), other_h.get());
+        const r = scope.holdRef(try rt.dispatch(mid_id, other_h.get(), &.{self_h.get()}));
         if (r.get().isNil()) return Value.qnil;
         const c = try @import("compar.zig").builtinCmpint(rt, r.get(), other_h.get(), self_h.get());
         return Value.fromInt(-c.toInt());
@@ -1396,7 +1397,7 @@ pub const RString = extern struct {
                 shown.get().cast(RString).slice(),
             });
         }
-        return Value.fromSymbolId(try rt.internDynamicWithEncoding(recv.cast(RString).slice(), recv.encodingIndex()));
+        return rt.internDynamicValueWithEncoding(recv.cast(RString).slice(), recv.encodingIndex());
     }
 
     fn strCopy(rt: *Runtime, recv: Value) Error!Value {
@@ -1592,7 +1593,7 @@ pub const RString = extern struct {
 
     fn caseOptionName(rt: *Runtime, v: Value) ?CaseOptionName {
         if (!v.isSymbol()) return null;
-        return std.meta.stringToEnum(CaseOptionName, rt.shared.symbols.nameOf(v.toSymbolId()));
+        return std.meta.stringToEnum(CaseOptionName, rt.symName(v));
     }
 
     /// The mapping options: `:ascii`, `:fold` (downcase only), or `:turkic` and
@@ -1854,7 +1855,7 @@ pub const RString = extern struct {
             return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .array = arg_h });
         }
         const id_to_ary = try rt.intern("to_ary");
-        if (try object.RObject.checkRespondTo(rt, arg_h.get(), Value.fromSymbolId(id_to_ary))) {
+        if (try object.RObject.checkRespondTo(rt, arg_h.get(), rt.id2sym(id_to_ary))) {
             const converted = try rt.dispatch(id_to_ary, arg_h.get(), &.{});
             if (!converted.isNil()) {
                 if (!converted.isArray()) {

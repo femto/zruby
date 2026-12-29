@@ -1005,8 +1005,8 @@ pub const VM = struct {
     }
 
     fn declaredKeywordId(decl: []const SymbolId, key: Value) ?usize {
-        if (!key.isSymbol()) return null;
-        return std.mem.indexOfScalar(SymbolId, decl, key.toSymbolId());
+        const id = key.trySymbolId() orelse return null;
+        return std.mem.indexOfScalar(SymbolId, decl, id);
     }
 
     fn checkMissingKeywords(self: *VM, ar: Arity, decl: []const SymbolId, found: u64) RtError!void {
@@ -1302,7 +1302,7 @@ pub const VM = struct {
             if (self.given + 1 <= window) {
                 var i: usize = self.given;
                 while (i >= 1) : (i -= 1) self.set(i, self.get(i - 1));
-                self.set(0, Value.fromSymbolId(name));
+                self.set(0, self.vm.rt.id2sym(name));
                 self.given += 1;
                 return;
             }
@@ -1320,7 +1320,7 @@ pub const VM = struct {
                     cc: CallConv,
                     name: SymbolId,
                     fn at(src: @This(), i: usize) Value {
-                        if (i == 0) return Value.fromSymbolId(src.name);
+                        if (i == 0) return src.cc.vm.rt.id2sym(src.name);
                         return src.cc.get(i - 1);
                     }
                 };
@@ -1445,7 +1445,7 @@ pub const VM = struct {
             defer scope.release();
             const h = scope.hold(RHash, try RHash.init(vm.rt, n, vm.rt.cHash));
             for (names, first..) |name, idx| {
-                try h.ptr().put(vm.rt, Value.fromSymbolId(name), self.get(idx));
+                try h.ptr().put(vm.rt, vm.rt.id2sym(name), self.get(idx));
             }
             self.set(first, h.get());
             self.given = @intCast(first + 1);
@@ -1575,12 +1575,12 @@ pub const VM = struct {
                 var extra = h.iterator();
                 while (extra.next() catch unreachable) |pair| {
                     if (declaredKeywordValue(callee_kw, pair.key) != null) continue;
-                    if (!pair.key.isSymbol()) {
+                    const key_id = pair.key.trySymbolId() orelse {
                         var decl: [64]SymbolId = undefined;
                         for (callee_kw, 0..) |n, j| decl[j] = n.toSymbolId();
                         return vm.rt.raiseUnknownKeywordsIn(hash, decl[0..callee_kw.len]);
-                    }
-                    try unknown.append(vm.rt.mem, pair.key.toSymbolId());
+                    };
+                    try unknown.append(vm.rt.mem, key_id);
                 }
                 return vm.rt.raiseUnknownKeywords(unknown.items);
             }
@@ -1637,15 +1637,15 @@ pub const VM = struct {
                     var extra = h.ptr().iterator();
                     while (extra.next() catch unreachable) |pair| {
                         if (declaredKeywordId(decl, pair.key) != null) continue;
-                        if (!pair.key.isSymbol()) return vm.rt.raiseUnknownKeywordsIn(h.get(), decl);
-                        try unknown.append(vm.rt.mem, pair.key.toSymbolId());
+                        const key_id = pair.key.trySymbolId() orelse return vm.rt.raiseUnknownKeywordsIn(h.get(), decl);
+                        try unknown.append(vm.rt.mem, key_id);
                     }
                     return vm.rt.raiseUnknownKeywords(unknown.items);
                 }
                 if (ar.kw_rest) {
                     swept = scope.holdRef(try RHash.copy(vm.rt, h.get(), vm.rt.cHash));
                     for (decl, 0..) |name, j| {
-                        if (found & bit(j) != 0) _ = try swept.get().cast(RHash).delete(vm.rt, Value.fromSymbolId(name));
+                        if (found & bit(j) != 0) _ = try swept.get().cast(RHash).delete(vm.rt, vm.rt.id2sym(name));
                     }
                 }
             } else {
@@ -1676,7 +1676,7 @@ pub const VM = struct {
                         const name = CallInfo.kwNamesOf(held_site.get())[k];
                         if (std.mem.indexOfScalar(SymbolId, decl, name) != null) continue;
                         const value = self.get(positional + k);
-                        try swept.get().cast(RHash).put(vm.rt, Value.fromSymbolId(name), value);
+                        try swept.get().cast(RHash).put(vm.rt, vm.rt.id2sym(name), value);
                     }
                 }
             }
@@ -2050,7 +2050,7 @@ pub const VM = struct {
         defer scope.release();
         const held_blk = scope.holdRef(blk);
         const only = scope.holdRef(regs[lir.arg(1)]);
-        const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
+        const name = self.rt.id2sym(try self.rt.intern("to_ary"));
         const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
         if (res != Value.absent and !res.isNil()) {
             if (!res.isLayout(.array)) {
@@ -2253,7 +2253,7 @@ pub const VM = struct {
         if (!running.isLayout(.method)) return .qnil;
         const m = running.cast(RMethod);
         const id = if (callee) m.name else m.body().original_id;
-        return if (id == RMethod.no_name) .qnil else Value.fromSymbolId(id);
+        return if (id == RMethod.no_name) .qnil else self.rt.id2sym(id);
     }
 
     pub const CallerFrame = struct {
@@ -2556,8 +2556,8 @@ pub const VM = struct {
         if ((def.kind == .send or def.kind == .public_send) and missing == null and
             !info.flags.has_forward and !info.flags.has_kw and !info.flags.has_kwsplat)
         {
-            if (!info.flags.has_splat and info.argc >= 2 and info.argc <= lir.max_args and regs[1].isSymbol()) {
-                const target_id = regs[1].toSymbolId();
+            if (!info.flags.has_splat and info.argc >= 2 and info.argc <= lir.max_args and regs[1].trySymbolId() != null) {
+                const target_id = regs[1].trySymbolId().?;
                 if (self.rt.findMethodWithCref(regs[0], target_id, frame_cref)) |entry| {
                     if (def.kind == .send or entry.cast(RMethod).visibility == .public) {
                         const inner_def = entry.cast(RMethod).body();
@@ -2571,8 +2571,8 @@ pub const VM = struct {
                 }
             } else if (info.flags.has_splat and info.argc == 2 and regs[1].isArray()) {
                 const elems = regs[1].cast(RArray).buf.cast(ArrayBuffer).slice();
-                if (elems.len >= 1 and elems.len <= lir.max_args and elems[0].isSymbol() and sp + 1 + frame_header_len <= self.ec.stack.len) {
-                    const target_id = elems[0].toSymbolId();
+                if (elems.len >= 1 and elems.len <= lir.max_args and elems[0].trySymbolId() != null and sp + 1 + frame_header_len <= self.ec.stack.len) {
+                    const target_id = elems[0].trySymbolId().?;
                     if (self.rt.findMethodWithCref(regs[0], target_id, frame_cref)) |entry| {
                         if (def.kind == .send or entry.cast(RMethod).visibility == .public) {
                             const inner_def = entry.cast(RMethod).body();
@@ -3148,9 +3148,11 @@ pub const VM = struct {
                 std.debug.assert(new_v.get().isSymbol());
                 std.debug.assert(old_v.get().isSymbol());
 
-                const alias_target = try cr.get().cast(RCRef).definitionTarget(self.rt);
+                const alias_target = scope.holdRef(try cr.get().cast(RCRef).definitionTarget(self.rt));
+                const new_id = try self.rt.symToId(new_v.get());
+                const old_id = try self.rt.symToId(old_v.get());
                 if (!publish) self.ec.pc = pc;
-                const aliased = self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock);
+                const aliased = self.rt.aliasMethodWithLock(alias_target.get(), new_id, old_id, x.lock);
                 if (!publish) self.ec.pc = ExecutionContext.no_pc;
                 try aliased;
             },
@@ -3192,8 +3194,7 @@ pub const VM = struct {
                 const src = regs[x.src];
                 std.debug.assert(src.isString());
                 self.ec.sp = sp;
-                const sym = try self.rt.internDynamicWithEncoding(src.cast(RString).slice(), src.encodingIndex());
-                regs[x.dst] = sym.toValue();
+                regs[x.dst] = try self.rt.internDynamicValueWithEncoding(src.cast(RString).slice(), src.encodingIndex());
             },
             .allocate => {
                 const x: Mov = @bitCast(word);
@@ -4250,7 +4251,7 @@ pub const VM = struct {
             },
             .ldrsym => {
                 const x: Sym = @bitCast(word);
-                regs[x.dst] = Value.fromSymbolId(v.iseq.symbolIds()[x.sym]);
+                regs[x.dst] = self.rt.id2sym(v.iseq.symbolIds()[x.sym]);
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -4525,7 +4526,7 @@ pub const VM = struct {
                                 const given: usize = info.argc - 1;
                                 if (isSimpleBlockCall(iseq.arity, b.isLambda(), given)) {
                                     if (iseq.leaf.kind != .none) {
-                                        regs[lir.ret] = leafBlockValue(iseq, b, regs);
+                                        regs[lir.ret] = leafBlockValue(self.rt, iseq, b, regs);
                                         returnSavedWord(stack, &sp, regs, word, x.saved);
                                         pc += 1;
                                         word = v.fetch(publish, pc);
@@ -4642,7 +4643,7 @@ pub const VM = struct {
                     isSimpleBlockCall(bar, lambda, given))
                 {
                     if (iseq0.leaf.kind != .none) {
-                        regs[lir.ret] = leafBlockValue(iseq0, b0, regs);
+                        regs[lir.ret] = leafBlockValue(self.rt, iseq0, b0, regs);
                         returnSaved(stack, &sp, regs, x.saved);
                         pc += 1;
                         word = v.fetch(publish, pc);
@@ -5156,7 +5157,7 @@ pub const VM = struct {
                     const held_recv = scope.holdRef(recv);
                     const held_blk = scope.holdRef(blk);
                     const only = scope.holdRef(staged[1]);
-                    const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
+                    const name = self.rt.id2sym(try self.rt.intern("to_ary"));
                     const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
                     if (res != Value.absent and !res.isNil()) {
                         if (!res.isLayout(.array)) {
@@ -5890,7 +5891,7 @@ fn respondToMissing(rt: *Runtime, on: Value, id: SymbolId, include_private: bool
     const rtm = try rt.intern("respond_to_missing?");
     const m = rt.findMethod(obj.get(), rtm) orelse return false;
     if (m.cast(RMethod).builtin and m.cast(RMethod).owner == rt.mKernel) return false;
-    const res = try rt.dispatch(rtm, obj.get(), &.{ Value.fromSymbolId(id), Value.fromBool(include_private) });
+    const res = try rt.dispatch(rtm, obj.get(), &.{ rt.id2sym(id), Value.fromBool(include_private) });
     return res.isTruthy();
 }
 
@@ -7163,11 +7164,11 @@ inline fn isSimpleBlockCall(ar: Arity, lambda: bool, given: usize) bool {
     return if (lambda) given == ar.required else given >= ar.required;
 }
 
-inline fn leafBlockValue(iseq: *RISeq, b: *const RBlock, regs: []const Value) Value {
+inline fn leafBlockValue(rt: *const Runtime, iseq: *RISeq, b: *const RBlock, regs: []const Value) Value {
     return switch (iseq.leaf.kind) {
         .imm => iseq.leaf_val,
         .const0 => iseq.constSlice()[0],
-        .sym0 => Value.fromSymbolId(iseq.symbolIds()[0]),
+        .sym0 => rt.id2sym(iseq.symbolIds()[0]),
         .self_ => b.self,
         .param => regs[iseq.leaf.param],
         .none => unreachable,
@@ -7466,7 +7467,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
                 for (elems) |el| {
                     const v = switch (el) {
                         .imm => |iv| iv,
-                        .sym => |name| Value.fromSymbolId(try rt.intern(name)),
+                        .sym => |name| rt.id2sym(try rt.intern(name)),
                         .str => |s| try fstring.internBytes(rt, s.bytes, s.enc),
                     };
                     arr.get().cast(RArray).pushPresized(rt.heap, v);
@@ -7475,8 +7476,8 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
                 break :blk arr.get();
             },
             .range => |r| try rt.newRange(r.begin, r.end, r.exclude),
-            .class => |name| Value.fromSymbolId(try rt.intern(name)),
-            .method => |name| Value.fromSymbolId(try rt.intern(name)),
+            .class => |name| rt.id2sym(try rt.intern(name)),
+            .method => |name| rt.id2sym(try rt.intern(name)),
         };
         consts_ref.get().cast(ArrayBuffer).push(rt.heap, val);
     }
@@ -7518,7 +7519,8 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
     else
         try ArrayBuffer.init(rt, encoded.kw_names.len));
     for (encoded.kw_names) |n| {
-        kw_names_ref.get().cast(ArrayBuffer).push(rt.heap, Value.fromSymbolId(try rt.intern(n)));
+        const sym = rt.id2sym(try rt.intern(n));
+        kw_names_ref.get().cast(ArrayBuffer).push(rt.heap, sym);
     }
 
     const sym_ids = try mem.alloc(SymbolId, encoded.symbols.len);
@@ -7605,9 +7607,9 @@ pub fn encodeWithRegs(mem: std.mem.Allocator, rt: *Runtime, func: *Function, reg
 }
 
 inline fn symbolFastBlock(rt: *const Runtime, b: *const RBlock, comptime arity: u8) ?Value {
-    if (!b.isSymbolProc() or !b.self.isSymbol()) return null;
+    if (!b.isSymbolProc() or !b.self.isStaticSymbol()) return null;
     if (b.cref.isCref() and b.cref.cast(RCRef).has_refinements) return null;
-    return rt.shared.sym_fast.get(b.self.toSymbolId(), arity);
+    return rt.shared.sym_fast.get(b.self.staticSymbolId(), arity);
 }
 
 /// Ensures the process-wide `Shared.sym_fast` LUT has prebuilt 1-arg and 2-arg

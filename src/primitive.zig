@@ -785,42 +785,46 @@ fn symLutPut(rt: *Runtime, idx: usize, proc_v: Value) Error!Value {
 
 /// Paged LUT lookup in `Runtime.sym_proc_cache`. Dynamic symbols skip the LUT.
 fn symProcLookup(rt: *Runtime, sym: Value) Error!Value {
-    const id = sym.toSymbolId();
-    if (!id.isStatic()) return Value.qnil;
-    return symLutGet(rt.sym_proc_cache, id.staticIndex());
+    if (!sym.isStaticSymbol()) return Value.qnil;
+    return symLutGet(rt.sym_proc_cache, sym.staticSymbolId().staticIndex());
 }
 
 /// Finalizes a `Symbol#to_proc` proc: marks `symbol_proc` on the header, and for
 /// unrefined static symbols caches it in `Runtime.sym_proc_cache`. Fast 1-arg /
 /// 2-arg blocks are prebuilt at load time in `Shared.sym_fast`.
 fn symProcStore(rt: *Runtime, sym: Value, proc: Value, cache_it: Value) Error!Value {
-    const id = sym.toSymbolId();
     proc.cast(method.RBlock).markSymbolProc();
-    if (!id.isStatic() or !cache_it.isTruthy()) return proc;
-    return symLutPut(rt, id.staticIndex(), proc);
+    if (!sym.isStaticSymbol() or !cache_it.isTruthy()) return proc;
+    return symLutPut(rt, sym.staticSymbolId().staticIndex(), proc);
 }
 
 fn symToS(rt: *Runtime, sym: Value) Error!Value {
-    return rt.symbolString(sym.toSymbolId());
+    return rt.symString(sym);
 }
 
 fn symAllSymbols(rt: *Runtime) Error!Value {
+    const DynamicSymbolTable = @import("symbol.zig").DynamicSymbolTable;
     const syms = &rt.shared.symbols;
     const n_static = syms.staticCount();
-    const n_dynamic = syms.dynamicCount();
-    const arr = try RArray.init(rt, n_static + n_dynamic, rt.cArray);
+    const n_dynamic = if (DynamicSymbolTable.current(rt)) |t| t.liveCount() else 0;
+    const scope = rt.newScope();
+    defer scope.release();
+    const arr = scope.hold(RArray, try RArray.init(rt, n_static + n_dynamic, rt.cArray));
     for (0..n_static) |i| {
-        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(syms.staticIdAt(i)));
+        arr.ptr().pushPresized(rt.heap, Value.fromSymbolId(syms.staticIdAt(i)));
     }
-    for (0..n_dynamic) |i| {
-        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(syms.dynamicIdAt(i)));
+    if (DynamicSymbolTable.current(rt)) |t0| {
+        const tbl = scope.hold(DynamicSymbolTable, Value.fromHeapPtr(t0));
+        const cap = tbl.ptr().cap;
+        for (0..cap) |i| {
+            const k = @atomicLoad(Value, &tbl.ptr().slots()[i], .acquire);
+            if (k.isHeapObject()) try arr.ptr().push(rt, k);
+        }
     }
-    return arr;
+    return arr.get();
 }
 
-pub fn formatSymbolInspect(rt: *Runtime, id: SymbolId, out: *std.ArrayList(u8)) std.mem.Allocator.Error!encoding.Enc {
-    const name = rt.shared.symbols.nameOf(id);
-    const idx = rt.symbolEncoding(id);
+pub fn formatSymbolInspectBytes(rt: *Runtime, name: []const u8, idx: encoding.Enc, out: *std.ArrayList(u8)) std.mem.Allocator.Error!encoding.Enc {
     try out.append(rt.mem, ':');
     if (symbolIsBareName(name, idx)) {
         try out.appendSlice(rt.mem, name);
@@ -833,10 +837,14 @@ pub fn formatSymbolInspect(rt: *Runtime, id: SymbolId, out: *std.ArrayList(u8)) 
     return .utf_8;
 }
 
+pub fn formatSymbolInspect(rt: *Runtime, id: SymbolId, out: *std.ArrayList(u8)) std.mem.Allocator.Error!encoding.Enc {
+    return formatSymbolInspectBytes(rt, rt.shared.symbols.nameOf(id), rt.symbolEncoding(id), out);
+}
+
 fn symInspect(rt: *Runtime, sym: Value) Error!Value {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(rt.mem);
-    const idx = try formatSymbolInspect(rt, sym.toSymbolId(), &out);
+    const idx = try formatSymbolInspectBytes(rt, rt.symName(sym), rt.symEncoding(sym), &out);
     return rt.newStringIn(out.items, idx);
 }
 
@@ -929,7 +937,7 @@ fn symbolPrintable(name: []const u8, idx: encoding.Enc) bool {
 }
 
 fn symKeyNeedsQuote(rt: *Runtime, sym: Value) Error!Value {
-    return Value.fromBool(symbolKeyNeedsQuote(rt.shared.symbols.nameOf(sym.toSymbolId())));
+    return Value.fromBool(symbolKeyNeedsQuote(rt.symName(sym)));
 }
 
 fn symbolKeyNeedsQuote(name: []const u8) bool {
@@ -975,7 +983,8 @@ fn methodBodyOwner(_: *Runtime, m: Value) Error!Value {
 }
 
 fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Value {
-    const found = rt.findMethod(recv, mid.toSymbolId()) orelse return Value.qfalse;
+    const mid_id = mid.trySymbolId() orelse return Value.qfalse;
+    const found = rt.findMethod(recv, mid_id) orelse return Value.qfalse;
     const m = found.cast(method.RMethod);
     return Value.fromBool(m.builtin and m.owner == owner);
 }
@@ -1128,7 +1137,7 @@ fn defineIvarType(rt: *Runtime, cls: Value, name: Value, atoms: Value, class_pat
     const bits: @import("object.zig").TypeSet.Bits = @intCast(atoms.toInt());
     const path = if (class_path.isNil()) Value.absent else class_path;
     const p: u8 = if (param.isNil()) RIvarType.no_param else @intCast(param.toInt());
-    try @import("class.zig").RClass.setIvarType(cls, rt, name.toSymbolId(), bits, p, path, rt.currentCref());
+    try @import("class.zig").RClass.setIvarType(cls, rt, try rt.symToId(name), bits, p, path, rt.currentCref());
     return Value.qnil;
 }
 
@@ -1136,7 +1145,7 @@ fn defineIvarType(rt: *Runtime, cls: Value, name: Value, atoms: Value, class_pat
 fn checkBuiltinTypeNames(rt: *Runtime, names: Value) Error!Value {
     const RClass = @import("class.zig").RClass;
     for (names.cast(RArray).slice()) |n| {
-        const id = n.toSymbolId();
+        const id = try rt.symToId(n);
         const hit = rt.crefConstGet(rt.currentCref(), id) orelse continue;
         const top = rt.cObject.cast(RClass).constLookupEntry(id) orelse continue;
         if (hit.value == top.value) continue;
@@ -1186,7 +1195,8 @@ fn defineMethodType(
     if (!target_cls.isHeapObject()) return Value.qnil;
     const mt_val = target_cls.resolveIClass().cast(class_mod.RClass).method_table;
     if (!mt_val.isHeapObject()) return Value.qnil;
-    const m_val = mt_val.cast(IdTable).get(name_sym.toSymbolId()) orelse return Value.qnil;
+    const mid_id = name_sym.trySymbolId() orelse return Value.qnil;
+    const m_val = mt_val.cast(IdTable).get(mid_id) orelse return Value.qnil;
     const def_ref = scope.holdRef(m_val.cast(method_mod.RMethod).def);
 
     const mt = try method_mod.RMethodType.init(rt, cr.get(), spec.get());

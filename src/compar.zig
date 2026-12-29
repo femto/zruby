@@ -40,7 +40,7 @@ pub fn describe(rt: *Runtime, buf: *[128]u8, b: Value) []const u8 {
     else if (b.isFloat())
         RNumeric.formatFloat(buf[0..66], b.floatValue())
     else if (b.isSymbol())
-        std.fmt.bufPrint(buf, ":{s}", .{rt.shared.symbols.nameOf(b.toSymbolId())}) catch rt.shared.symbols.nameOf(b.toSymbolId())
+        std.fmt.bufPrint(buf, ":{s}", .{rt.symName(b)}) catch rt.symName(b)
     else
         rt.nameOfClassOf(b);
 }

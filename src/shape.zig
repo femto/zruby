@@ -1143,15 +1143,18 @@ pub fn primShapeWordOf(rt: *Runtime, obj: Value) RtError!Value {
     }
     const w = obj.header().shape();
     // `@tagName` so the symbol cannot drift away from `FieldLayout`.
-    const storage = Value.fromSymbolId(try rt.intern(@tagName(w.layout)));
-    return tuple(rt, &.{
+    const storage_id = try rt.intern(@tagName(w.layout));
+    const out = try RArray.init(rt, 6, rt.cArray);
+    const items = [_]Value{
         Value.fromInt(@backingInt(w.id)),
-        storage,
+        rt.id2sym(storage_id),
         Value.fromInt(w.capacity),
         boolValue(w.frozen),
         boolValue(w.complex),
         boolValue(w.has_object_id),
-    });
+    };
+    for (items) |v| out.cast(RArray).pushPresized(rt.heap, v);
+    return out;
 }
 
 /// `Primitive.rb_shape_node(id)` -> `[edge_name, parent_id, field_count, bound_types,
@@ -1181,13 +1184,13 @@ pub fn primShapeNode(rt: *Runtime, id: Value) RtError!Value {
         const nil_sym = try rt.intern("nil");
         const pair = try RArray.init(rt, 2, rt.cArray);
         pair.cast(RArray).pushPresized(rt.heap, bound_type.get());
-        pair.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(nil_sym));
+        pair.cast(RArray).pushPresized(rt.heap, rt.id2sym(nil_sym));
         bound_type = scope.holdRef(pair);
     }
     const out = try RArray.init(rt, 5, rt.cArray);
     // Read after the allocation, which can move the held `bound_type`.
     const items = [_]Value{
-        if (name) |n| Value.fromSymbolId(n) else Value.qnil,
+        if (name) |n| rt.id2sym(n) else Value.qnil,
         if (is_root) Value.qnil else Value.fromInt(@backingInt(node.parent)),
         Value.fromInt(node.fieldCount()),
         if (node.boundTypesNode() == .none) Value.qnil else Value.fromInt(@backingInt(node.boundTypesNode())),
@@ -1430,7 +1433,7 @@ fn atomNames(rt: *Runtime, atoms: TypeSet.Bits) RtError!Value {
     const arr = scope.hold(RArray, try RArray.init(rt, 0, rt.cArray));
     inline for (@typeInfo(@import("object.zig").Atom).@"enum".field_names) |n| {
         if (set.contains(@field(@import("object.zig").Atom, n))) {
-            const sym = Value.fromSymbolId(try rt.intern(n));
+            const sym = rt.id2sym(try rt.intern(n));
             try arr.ptr().push(rt, sym);
         }
     }

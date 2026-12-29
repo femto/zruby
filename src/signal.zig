@@ -247,7 +247,7 @@ pub fn primNumber(rt: *Runtime, sig: Value) Error!Value {
         return sig;
     }
     const full: []const u8 = if (sig.isSymbol())
-        rt.id2name(sig.toSymbolId())
+        rt.symName(sig)
     else if (sig.isString())
         sig.cast(RString).slice()
     else
@@ -274,7 +274,7 @@ pub fn primTrap(rt: *Runtime, signo_v: Value, kind_v: Value, handler: Value) Err
     const signo: usize = @intCast(signo_v.toInt());
     const name = nameOf(signo) orelse "?";
     if (reserved(signo)) return rt.raisef(rt.eArgumentError, "can't trap reserved signal: SIG{s}", .{name});
-    const kind = std.meta.stringToEnum(Disposition, rt.id2name(kind_v.toSymbolId())) orelse unreachable;
+    const kind = std.meta.stringToEnum(Disposition, rt.symName(kind_v)) orelse unreachable;
     std.debug.assert(kind != .untouched);
     if (signo == 0) return trapExit(rt, kind, handler);
 

@@ -154,7 +154,7 @@ fn mainDefineMethod(rt: *Runtime, _: Value, args: []const Value) Error!Value {
 
 pub fn methodMissingDefault(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
     if (args.len == 0 or !args[0].isSymbol()) return rt.raiseWith(rt.eArgumentError, "no method name given");
-    return rt.raiseNoMethod(recv, args[0].toSymbolId());
+    return rt.raiseNoMethod(recv, try rt.symToId(args[0]));
 }
 
 pub const AllocFn = *const fn (*Runtime, Value) Error!Value;
@@ -991,31 +991,134 @@ pub const Runtime = struct {
 
     /// `enc` matters only for a name with non-ASCII bytes; an ASCII name's symbol is
     /// UTF-8. Allocates; `string` may point into the heap.
+    /// If a live dynamic symbol already exists for `string`, pins and returns its
+    /// `SymbolId` so Ruby identity (`equal?`) is preserved.
     pub fn internWithEncoding(self: *Runtime, string: []const u8, enc: encoding.Enc) !SymbolId {
-        return self.internKind(string, enc, false);
-    }
-
-    pub fn internDynamic(self: *Runtime, string: []const u8) !SymbolId {
-        return self.internKind(string, .utf_8, true);
-    }
-
-    pub fn internDynamicWithEncoding(self: *Runtime, string: []const u8, enc: encoding.Enc) !SymbolId {
-        return self.internKind(string, enc, true);
-    }
-
-    fn internKind(self: *Runtime, string: []const u8, enc: encoding.Enc, dynamic: bool) !SymbolId {
         const syms = &self.shared.symbols;
         if (syms.lookup(string)) |id| return id;
-        // Copied first: making the String can move a heap `string`.
-        const owned = try self.mem.dupe(u8, string);
-        if (coderange.searchNonAscii(owned) == null) {
-            return if (dynamic) syms.insertDynamic(self.mem, owned, Value.absent) else syms.insert(self.mem, owned, Value.absent);
+        const h = symbol.DynamicSymbolTable.hashOf(string);
+        if (symbol.DynamicSymbolTable.current(self)) |t| {
+            if (t.find(string, h)) |rsym| return self.pinDynamicSymbol(rsym);
         }
-        const str = self.newFrozenStringIn(owned, enc) catch |err| {
+
+        // Copy before taking the lock or allocating: either can trigger GC and move `string`.
+        const owned = try self.mem.dupe(u8, string);
+        const str = if (coderange.searchNonAscii(owned) == null)
+            Value.absent
+        else
+            self.newFrozenStringIn(owned, enc) catch |err| {
+                self.mem.free(owned);
+                return err;
+            };
+
+        const scope = self.newScope();
+        defer scope.release();
+        const held_str = scope.holdRef(str);
+
+        const lock = &self.shared.dynamic_symbol_lock;
+        self.shared.barrier.lock(self, lock);
+        defer lock.unlock(self.io);
+
+        if (syms.lookup(owned)) |id| {
             self.mem.free(owned);
-            return err;
-        };
-        return if (dynamic) syms.insertDynamic(self.mem, owned, str) else syms.insert(self.mem, owned, str);
+            return id;
+        }
+        if (symbol.DynamicSymbolTable.current(self)) |t| {
+            if (t.find(owned, h)) |rsym| {
+                return syms.insertPinnedDynamic(self.mem, owned, rsym);
+            }
+        }
+        return syms.insert(self.mem, owned, held_str.get());
+    }
+
+    /// Returns a Ruby `Symbol` Value (static immediate if already static, pinned
+    /// `RSymbol` if already pinned, or a GC-able heap `RSymbol`). Does not pin.
+    pub fn internDynamicValue(self: *Runtime, string: []const u8) !Value {
+        return self.internDynamicValueWithEncoding(string, .utf_8);
+    }
+
+    pub fn internDynamicValueWithEncoding(self: *Runtime, string: []const u8, enc: encoding.Enc) !Value {
+        const syms = &self.shared.symbols;
+        if (syms.lookup(string)) |id| return syms.symOf(id);
+        const h = symbol.DynamicSymbolTable.hashOf(string);
+        if (symbol.DynamicSymbolTable.current(self)) |t| {
+            if (t.find(string, h)) |rsym| return rsym;
+        }
+
+        // Copy bytes before allocating: `newFrozenStringIn` / `RSymbol.init` can move `string`.
+        const owned = try self.mem.dupe(u8, string);
+        defer self.mem.free(owned);
+        const str_enc: encoding.Enc = if (coderange.searchNonAscii(owned) == null) .utf_8 else enc;
+
+        const scope = self.newScope();
+        defer scope.release();
+        const str = scope.holdRef(try self.newFrozenStringIn(owned, str_enc));
+        const rsym = scope.holdRef(try symbol.RSymbol.init(self, str.get(), h));
+
+        const lock = &self.shared.dynamic_symbol_lock;
+        self.shared.barrier.lock(self, lock);
+        defer lock.unlock(self.io);
+
+        if (syms.lookup(owned)) |id| return syms.symOf(id);
+        if (symbol.DynamicSymbolTable.current(self)) |t| {
+            if (t.find(owned, h)) |found| return found;
+        }
+        try symbol.DynamicSymbolTable.ensureRoom(self);
+        symbol.DynamicSymbolTable.putHeld(self, rsym.get(), h);
+        return rsym.get();
+    }
+
+    /// Pins a heap `RSymbol` to a permanent `SymbolId` (with `dynamic_bit` set) and
+    /// roots it in `SymbolTable.dynamic_chunks`.
+    pub fn pinDynamicSymbol(self: *Runtime, sym_val: Value) !SymbolId {
+        std.debug.assert(sym_val.isDynamicSymbol());
+        if (sym_val.cast(symbol.RSymbol).pinnedId()) |id| return id;
+
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.holdRef(sym_val);
+
+        const lock = &self.shared.dynamic_symbol_lock;
+        self.shared.barrier.lock(self, lock);
+        defer lock.unlock(self.io);
+
+        const rsym = held.get().cast(symbol.RSymbol);
+        if (rsym.pinnedId()) |id| return id;
+        const owned = try self.mem.dupe(u8, rsym.nameSlice());
+        return self.shared.symbols.insertPinnedDynamic(self.mem, owned, held.get());
+    }
+
+    /// Converts any Symbol `Value` to a `SymbolId`, pinning if it is an unpinned dynamic symbol.
+    pub fn symToId(self: *Runtime, sym_val: Value) !SymbolId {
+        std.debug.assert(sym_val.isSymbol());
+        if (sym_val.trySymbolId()) |id| return id;
+        return self.pinDynamicSymbol(sym_val);
+    }
+
+    /// Converts any `SymbolId` (static or pinned dynamic) back to its Ruby `Symbol` Value.
+    pub inline fn id2sym(self: *const Runtime, id: SymbolId) Value {
+        return self.shared.symbols.symOf(id);
+    }
+
+    /// The symbol's bytes, without pinning. Note: for a dynamic symbol this slices
+    /// into its heap `RString`, so do not hold across allocations.
+    pub inline fn symName(self: *const Runtime, sym_val: Value) []const u8 {
+        std.debug.assert(sym_val.isSymbol());
+        if (sym_val.isDynamicSymbol()) return sym_val.cast(symbol.RSymbol).nameSlice();
+        return self.shared.symbols.nameOf(sym_val.staticSymbolId());
+    }
+
+    /// The symbol's frozen String (`Symbol#name`), without pinning.
+    pub fn symString(self: *Runtime, sym_val: Value) !Value {
+        std.debug.assert(sym_val.isSymbol());
+        if (sym_val.isDynamicSymbol()) return sym_val.cast(symbol.RSymbol).str;
+        return self.symbolString(sym_val.staticSymbolId());
+    }
+
+    pub inline fn symEncoding(self: *const Runtime, sym_val: Value) encoding.Enc {
+        std.debug.assert(sym_val.isSymbol());
+        if (sym_val.isDynamicSymbol()) return sym_val.cast(symbol.RSymbol).str.encodingIndex();
+        return self.symbolEncoding(sym_val.staticSymbolId());
     }
 
     /// The symbol's frozen String, what `Symbol#name` returns: the same object every
@@ -1028,7 +1131,7 @@ pub const Runtime = struct {
         return syms.publishString(self.mem, id, str);
     }
 
-    pub fn symbolEncoding(self: *Runtime, id: SymbolId) encoding.Enc {
+    pub fn symbolEncoding(self: *const Runtime, id: SymbolId) encoding.Enc {
         const s = self.shared.symbols.stringOf(id) orelse return .utf_8;
         return s.encodingIndex();
     }
@@ -1041,11 +1144,12 @@ pub const Runtime = struct {
     // field, which is what roots it.
     fn bootClass(self: *Runtime, outer: ?Value, name: []const u8, super: Value) !Value {
         _ = outer;
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(try self.classBoot(Value.qnil, super));
 
-        const cls = try self.classBoot(Value.qnil, super);
-
-        _ = try self.shared.symbols.intern(self.mem, name);
-        return cls;
+        _ = try self.intern(name);
+        return cls.get();
     }
 
     pub fn classOf(self: *const Runtime, v: Value) Value {
@@ -1064,7 +1168,7 @@ pub const Runtime = struct {
     }
 
     fn refusesSingleton(obj: Value) bool {
-        return obj.isBignum() or obj.isFloat() or (obj.isString() and object.isFstring(obj));
+        return obj.isBignum() or obj.isFloat() or obj.isDynamicSymbol() or (obj.isString() and object.isFstring(obj));
     }
 
     /// Immediates other than `nil`/`true`/`false`, boxed numerics (Bignum, heap
@@ -1180,11 +1284,15 @@ pub const Runtime = struct {
     }
 
     pub fn defineClassUnder(self: *Runtime, outer: Value, name: []const u8, super: Value) !Value {
-        const n = try self.shared.symbols.intern(self.mem, name);
+        const scope = self.newScope();
+        defer scope.release();
+        const sup = scope.holdRef(super);
+        const under = scope.holdRef(outer);
+        const n = try self.intern(name);
 
-        if (outer.cast(RClass).constGet(n)) |constant| {
+        if (under.get().cast(RClass).constGet(n)) |constant| {
             if (constant.isClass()) {
-                if (constant.superclassOf() == super) {
+                if (constant.superclassOf() == sup.get()) {
                     return constant;
                 } else {
                     return self.raisef(self.eTypeError, "superclass mismatch for class {s}", .{name});
@@ -1193,11 +1301,6 @@ pub const Runtime = struct {
                 return self.raisef(self.eTypeError, "{s} is not a class", .{name});
             }
         } else {
-            const scope = self.newScope();
-            defer scope.release();
-            const sup = scope.holdRef(super);
-            const under = scope.holdRef(outer);
-
             const cls = scope.holdRef(try self.classBoot(Value.qnil, sup.get()));
             try self.constSet(under.get(), n, cls.get());
             try self.ensureMetaclass(cls.get());
@@ -1220,18 +1323,18 @@ pub const Runtime = struct {
     }
 
     pub fn defineModuleUnder(self: *Runtime, outer: Value, name: []const u8) !Value {
-        const n = try self.shared.symbols.intern(self.mem, name);
+        const scope = self.newScope();
+        defer scope.release();
+        const under = scope.holdRef(outer);
+        const n = try self.intern(name);
 
-        if (outer.cast(RClass).constGet(n)) |constant| {
+        if (under.get().cast(RClass).constGet(n)) |constant| {
             if (!constant.isModule()) {
                 return self.raisef(self.eTypeError, "{s} is not a module", .{name});
             }
             return constant;
         }
 
-        const scope = self.newScope();
-        defer scope.release();
-        const under = scope.holdRef(outer);
         const mod = scope.holdRef(try self.moduleBoot());
         try self.constSet(under.get(), n, mod.get());
         try self.constAdded(under.get(), n, .call);
@@ -1497,7 +1600,7 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const held = scope.holdRef(value);
-        const id = try self.shared.symbols.intern(self.mem, name);
+        const id = try self.intern(name);
         try self.constSet(self.cObject, id, held.get());
         return held.get();
     }
@@ -1570,11 +1673,10 @@ pub const Runtime = struct {
     fn setGlobalAlias(self: *Runtime, new_id: SymbolId, target_id: SymbolId) !void {
         const slot = &self.shared.global_aliases;
         if (!slot.*.isHeapObject()) @atomicStore(Value, slot, try IdTable.initDefault(self), .release);
-        const target_val = Value.fromSymbolId(target_id);
-        slot.*.cast(IdTable).put(self.heap, new_id, target_val) catch |err| switch (err) {
+        slot.*.cast(IdTable).put(self.heap, new_id, self.id2sym(target_id)) catch |err| switch (err) {
             error.FullTable => {
                 @atomicStore(Value, slot, try slot.*.cast(IdTable).grow(self), .release);
-                slot.*.cast(IdTable).put(self.heap, new_id, target_val) catch unreachable;
+                slot.*.cast(IdTable).put(self.heap, new_id, self.id2sym(target_id)) catch unreachable;
             },
         };
     }
@@ -1584,8 +1686,11 @@ pub const Runtime = struct {
         if (self.ractor_id != 0) {
             return self.raiseWith(self.eRactorIsolationError, "can not access global variables from non-main Ractors");
         }
-        const target = self.resolveGlobalAlias(old_sym.toSymbolId());
-        try self.setGlobalAlias(new_sym.toSymbolId(), target);
+        const scope = self.newScope();
+        defer scope.release();
+        const held_new = scope.holdRef(new_sym);
+        const target = self.resolveGlobalAlias(try self.symToId(old_sym));
+        try self.setGlobalAlias(try self.symToId(held_new.get()), target);
         return Value.qnil;
     }
 
@@ -1734,7 +1839,7 @@ pub const Runtime = struct {
 
         const ary = try RArray.init(self, ids.items.len, self.cArray);
         const a = ary.cast(RArray);
-        for (ids.items) |id| a.pushPresized(self.heap, Value.fromSymbolId(id));
+        for (ids.items) |id| a.pushPresized(self.heap, self.id2sym(id));
         return ary;
     }
 
@@ -1795,7 +1900,7 @@ pub const Runtime = struct {
     /// `Primitive.rb_gvar_check(name, val)`: what assigning `val` to the special
     /// global `name` stores. Raises the way Ruby's setter for it does.
     pub fn primitiveGvarCheck(self: *Runtime, name: Value, val: Value) Error!Value {
-        const id = name.toSymbolId();
+        const id = try self.symToId(name);
         try self.checkGlobalAccess(id);
         const target = self.resolveGlobalAlias(id);
         try self.checkGlobalAccess(target);
@@ -1986,7 +2091,10 @@ pub const Runtime = struct {
         const rooted = std.mem.startsWith(u8, path, "::");
         const owner = scope.holdRef(if (rooted) self.cObject else from);
         var names = std.mem.splitSequence(u8, if (rooted) path[2..] else path, "::");
-        while (names.next()) |name| owner.set(try self.constLookup(owner.get(), try self.intern(name), null));
+        while (names.next()) |name| {
+            const id = try self.intern(name);
+            owner.set(try self.constLookup(owner.get(), id, null));
+        }
         return owner.get();
     }
 
@@ -2059,7 +2167,7 @@ pub const Runtime = struct {
         // `super` must not see another thread's miss.
         self.vm.ec.private_const_ref = ref.get();
         defer self.vm.ec.private_const_ref = .qnil;
-        return self.funcall(target.get(), name, &.{Value.fromSymbolId(id)});
+        return self.funcall(target.get(), name, &.{self.id2sym(id)});
     }
 
     /// Run the pending autoload for `id` on `owner`. true when that settled it: the
@@ -2073,13 +2181,14 @@ pub const Runtime = struct {
         if (self.ractor_id != 0) {
             const on_main = try self.intern("__on_main");
             const kind = try self.intern("autoload");
-            const settled = try self.funcall(self.cRactor, on_main, &.{ Value.fromSymbolId(kind), owner.get(), Value.fromSymbolId(id) });
+            const settled = try self.funcall(self.cRactor, on_main, &.{ self.id2sym(kind), owner.get(), self.id2sym(id) });
             return settled.isTruthy();
         }
 
-        const table = owner.get().readIvarInternal(self, try self.intern("__autoload__"));
+        const id_al = try self.intern("__autoload__");
+        const table = owner.get().readIvarInternal(self, id_al);
         if (table.isHeapObject()) {
-            const entry = scope.holdRef(try RHash.aref(self, table, Value.fromSymbolId(id)));
+            const entry = scope.holdRef(try RHash.aref(self, table, self.id2sym(id)));
             if (entry.get().isString()) {
                 const run_id = try self.intern("run_autoload");
                 const loader = self.lookupConstant("RubyVM::FeatureLoader").?;
@@ -2101,7 +2210,8 @@ pub const Runtime = struct {
     /// `Primitive.rb_autoload_load(mod, name)`: `autoloadConst` on the main Ractor for
     /// another one.
     pub fn primitiveAutoloadLoad(self: *Runtime, mod: Value, name: Value) Error!Value {
-        return Value.fromBool(try self.autoloadConst(mod, name.toSymbolId()));
+        const id = name.trySymbolId() orelse return Value.qfalse;
+        return Value.fromBool(try self.autoloadConst(mod, id));
     }
 
     pub fn crefConstSet(self: *Runtime, cref: Value, id: SymbolId, val: Value) !void {
@@ -2346,7 +2456,7 @@ pub const Runtime = struct {
         if (!self.pending_signatures.isHeapObject()) self.pending_signatures = try self.newArray(0);
         // Read back after each push, which can move them.
         try self.pending_signatures.cast(RArray).push(self, cls.get());
-        try self.pending_signatures.cast(RArray).push(self, Value.fromSymbolId(id));
+        try self.pending_signatures.cast(RArray).push(self, self.id2sym(id));
         try self.pending_signatures.cast(RArray).push(self, d.get());
     }
 
@@ -2446,7 +2556,7 @@ pub const Runtime = struct {
             const entry = m.cast(RMethod);
             if (entry.builtin and (entry.owner == self.cModule or entry.owner == self.cBasicObject)) return;
         }
-        _ = try self.funcall(recv, hook_id, &.{id.toValue()});
+        _ = try self.funcall(recv, hook_id, &.{self.id2sym(id)});
     }
 
     /// What set a constant: code running in the innermost frame, or a method it called,
@@ -2468,7 +2578,7 @@ pub const Runtime = struct {
             const entry = m.cast(RMethod);
             if (entry.builtin and entry.owner == self.cModule) return;
         }
-        _ = try self.funcall(mod, .const_added, &.{id.toValue()});
+        _ = try self.funcall(mod, .const_added, &.{self.id2sym(id)});
     }
 
     fn constLocationHere(self: *Runtime, setter: ConstSetter) !?RClass.ConstLocation {
@@ -2740,7 +2850,7 @@ pub const Runtime = struct {
     fn fcoreUndefineMethod(rt: *Runtime, _: Value, cref: Value, sym: Value) Error!Value {
         std.debug.assert(sym.isSymbol());
         const target = try cref.cast(RCRef).definitionTarget(rt);
-        try rt.undefMethod(target, sym.toSymbolId());
+        try rt.undefMethod(target, try rt.symToId(sym));
         return Value.qnil;
     }
 
@@ -3331,7 +3441,7 @@ pub const Runtime = struct {
             for (prev.cast(ArrayBuffer).slice()) |elem| dst.push(self.heap, elem);
         }
         dst.push(self.heap, held_owner.get());
-        dst.push(self.heap, id.toValue());
+        dst.push(self.heap, self.id2sym(id));
         dst.push(self.heap, held_orig.get());
         @atomicStore(Value, list_slot, fresh, .release);
     }
@@ -3339,10 +3449,9 @@ pub const Runtime = struct {
     fn findShadowedBuiltin(list: Value, owner: Value, id: SymbolId) ?Value {
         if (!list.isHeapObject()) return null;
         const elems = list.cast(ArrayBuffer).slice();
-        const key = id.toValue();
         var i: usize = 0;
         while (i + 2 < elems.len) : (i += 3) {
-            if (elems[i] == owner and elems[i + 1] == key) return elems[i + 2];
+            if (elems[i] == owner and elems[i + 1].trySymbolId() == id) return elems[i + 2];
         }
         return null;
     }
@@ -3407,17 +3516,36 @@ pub const Runtime = struct {
         return owner;
     }
 
-    /// A method-name argument to `private`/`public`/`protected`: a Symbol or a String.
-    pub fn nameArgToId(self: *Runtime, v: Value) !SymbolId {
-        if (v.isSymbol()) return v.toSymbolId();
-        if (v.isString()) return self.internDynamicWithEncoding(v.cast(RString).slice(), v.encodingIndex());
+    /// Converts a method-name argument (Symbol or String / `to_str`) to a Symbol Value
+    /// without pinning dynamic symbols.
+    pub fn nameArgToSym(self: *Runtime, v: Value) !Value {
+        if (v.isSymbol()) return v;
+        if (v.isString()) return self.internDynamicValueWithEncoding(v.cast(RString).slice(), v.encodingIndex());
         const scope = self.newScope();
         defer scope.release();
         const obj = scope.holdRef(v);
         const id_to_str = try self.intern("to_str");
-        if (try object.RObject.checkRespondTo(self, obj.get(), Value.fromSymbolId(id_to_str))) {
+        if (try object.RObject.checkRespondTo(self, obj.get(), self.id2sym(id_to_str))) {
             const res = try self.dispatch(id_to_str, obj.get(), &.{});
-            if (res.isString()) return self.internDynamicWithEncoding(res.cast(RString).slice(), res.encodingIndex());
+            if (res.isString()) return self.internDynamicValueWithEncoding(res.cast(RString).slice(), res.encodingIndex());
+            const obj_cls = self.nameOfClassOf(obj.get());
+            const res_cls = self.nameOfClassOf(res);
+            return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
+        }
+        return self.raisef(self.eTypeError, "{s} is not a symbol nor a string", .{self.nameOfClassOf(obj.get())});
+    }
+
+    /// A method-name argument to `private`/`public`/`protected`: a Symbol or a String.
+    pub fn nameArgToId(self: *Runtime, v: Value) !SymbolId {
+        if (v.isSymbol()) return self.symToId(v);
+        if (v.isString()) return self.internWithEncoding(v.cast(RString).slice(), v.encodingIndex());
+        const scope = self.newScope();
+        defer scope.release();
+        const obj = scope.holdRef(v);
+        const id_to_str = try self.intern("to_str");
+        if (try object.RObject.checkRespondTo(self, obj.get(), self.id2sym(id_to_str))) {
+            const res = try self.dispatch(id_to_str, obj.get(), &.{});
+            if (res.isString()) return self.internWithEncoding(res.cast(RString).slice(), res.encodingIndex());
             const obj_cls = self.nameOfClassOf(obj.get());
             const res_cls = self.nameOfClassOf(res);
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
@@ -3540,7 +3668,7 @@ pub const Runtime = struct {
             const mm = self.findMethodMissing(recv) orelse return self.raiseNoMethod(recv, id);
             const full = try self.mem.alloc(Value, args.len + 1);
             defer self.mem.free(full);
-            full[0] = Value.fromSymbolId(id);
+            full[0] = self.id2sym(id);
             @memcpy(full[1..], args);
             return self.dispatchEntryWithBlock(mm, .method_missing, recv, full, blk);
         };
@@ -3627,7 +3755,7 @@ pub const Runtime = struct {
                 const mm = self.findMethodMissing(r.get()) orelse return self.raiseNoMethod(r.get(), id);
                 const full = try self.mem.alloc(Value, args.len + 1);
                 defer self.mem.free(full);
-                full[0] = Value.fromSymbolId(id);
+                full[0] = self.id2sym(id);
                 @memcpy(full[1..], args);
                 return self.dispatchEntryWithBlock(mm, .method_missing, r.get(), full, b.get());
             },
@@ -4424,7 +4552,7 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const cls = scope.holdRef(class);
-        const category = Value.fromSymbolId(try self.intern("performance"));
+        const category = self.id2sym(try self.intern("performance"));
         if (!(try self.callRuby(self.mWarning, "[]", &.{category})).isTruthy()) return;
 
         var buf: [128]u8 = undefined;
@@ -4471,7 +4599,7 @@ pub const Runtime = struct {
         const path_val = scope.holdRef(if (at) |a| try self.newString(self.id2name(a.path.?)) else Value.qnil);
         const line_val = if (at) |a| if (a.line) |l| Value.fromInt(@intCast(l)) else Value.qnil else Value.qnil;
         const method_id = try self.intern("deprecated_constant");
-        _ = self.dispatch(method_id, self.mWarning, &.{ owner.get(), Value.fromSymbolId(id), path_val.get(), line_val }) catch |err| switch (err) {
+        _ = self.dispatch(method_id, self.mWarning, &.{ owner.get(), self.id2sym(id), path_val.get(), line_val }) catch |err| switch (err) {
             error.RubyException => self.ec().errinfo = Value.qnil,
             error.OutOfMemory => return error.OutOfMemory,
             error.NotImplemented => {},
@@ -4541,7 +4669,7 @@ pub const Runtime = struct {
         const msg = scope.holdRef(try self.newString(msg_slice));
         const exc = scope.holdRef(try @import("exception.zig").RException.init(self, @field(self, class_field), msg.get()));
         const id_name = try self.intern("@name");
-        try exc.get().writeIvar(self, id_name, Value.fromSymbolId(id));
+        try exc.get().writeIvar(self, id_name, self.id2sym(id));
         const id_recv = try self.intern("@receiver");
         try exc.get().writeIvar(self, id_recv, recv.get());
         return self.raiseException(exc.get());
@@ -4651,10 +4779,10 @@ pub const Runtime = struct {
         try text.appendSlice(self.mem, ": ");
 
         // An `inspect` that modifies the object would come back here forever.
-        const mid = Value.fromSymbolId(try self.intern("frozen_object"));
+        const mid_id = try self.intern("frozen_object");
         const context = self.ec();
-        if (try context.recursionPush(self.mem, mid, recv.get(), .qnil)) {
-            defer context.recursionPop(mid, recv.get(), .qnil);
+        if (try context.recursionPush(self.mem, self.id2sym(mid_id), recv.get(), .qnil)) {
+            defer context.recursionPop(self.id2sym(mid_id), recv.get(), .qnil);
             const inspected = scope.holdRef(try self.dispatch(inspect, recv.get(), &.{}));
             if (!inspected.get().isString()) inspected.set(try self.dispatch(to_s, inspected.get(), &.{}));
             if (inspected.get().isString()) try text.appendSlice(self.mem, inspected.get().cast(RString).slice());
@@ -4748,7 +4876,7 @@ pub const Runtime = struct {
         var count: usize = 0;
         for (0..keys.ptr().len()) |i| {
             const key = keys.ptr().get(@intCast(i)) catch unreachable;
-            if (key.isSymbol() and std.mem.indexOfScalar(SymbolId, declared, key.toSymbolId()) != null) continue;
+            if (key.trySymbolId()) |kid| if (std.mem.indexOfScalar(SymbolId, declared, kid) != null) continue;
             const shown = try self.funcall(key, inspect_id, &.{});
             if (count > 0) try out.appendSlice(self.mem, ", ");
             try out.appendSlice(self.mem, if (shown.isString()) shown.cast(RString).slice() else "?");

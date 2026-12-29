@@ -56,6 +56,10 @@ pub const Shared = struct {
     main_ractor: ?*RactorState = null,
 
     symbols: symbol.SymbolTable = .{ .preset = &symbol.builtin_preset },
+    /// Weak table of live dynamic `RSymbol`s (`DynamicSymbolTable`), made on first dynamic intern.
+    dynamic_symbols: Value = Value.absent,
+    /// Serializes insertions across `dynamic_symbols` and `symbols`. Readers take no lock.
+    dynamic_symbol_lock: std.Io.Mutex = .init,
     sym_fast: symbol.SymbolFastLut = .{},
     shapes: ShapeTree,
     // A `WeakList` of the classes used in the shape tree.

@@ -107,13 +107,13 @@ fn isSubclassOf(sub: Value, sup: Value) bool {
 const Dumper = struct {
     rt: *Runtime,
     buf: std.ArrayList(u8) = .empty,
-    symbols: std.AutoHashMapUnmanaged(SymbolId, usize) = .empty,
+    symbols: handle.Local(IdentityHash),
+    next_sym_id: usize = 0,
     data: handle.Local(IdentityHash),
     next_obj_id: usize = 0,
 
     fn deinit(self: *Dumper) void {
         self.buf.deinit(self.rt.mem);
-        self.symbols.deinit(self.rt.mem);
     }
 
     fn writeByte(self: *Dumper, b: u8) !void {
@@ -161,12 +161,19 @@ const Dumper = struct {
     }
 
     fn writeSymbol(self: *Dumper, sym: SymbolId) Error!void {
-        if (self.symbols.get(sym)) |idx| {
+        return self.writeSymbolVal(self.rt.id2sym(sym));
+    }
+
+    fn writeSymbolVal(self: *Dumper, sym_arg: Value) Error!void {
+        if (self.symbols.ptr().get(sym_arg)) |idx_val| {
             try self.writeByte(TYPE_SYMLINK);
-            try self.writeLong(@intCast(idx));
+            try self.writeLong(idx_val.toInt());
             return;
         }
-        const name = self.rt.shared.symbols.nameOf(sym);
+        const scope = self.rt.newScope();
+        defer scope.release();
+        const sym = scope.holdRef(sym_arg);
+        const name = self.rt.symName(sym.get());
         var non_ascii = false;
         for (name) |b| {
             if (b >= 0x80) {
@@ -180,8 +187,9 @@ const Dumper = struct {
         }
         try self.writeByte(TYPE_SYMBOL);
         try self.writeBytes(name);
-        const idx = self.symbols.count();
-        try self.symbols.put(self.rt.mem, sym, idx);
+        const idx = self.next_sym_id;
+        self.next_sym_id += 1;
+        try self.symbols.ptr().put(self.rt, sym.get(), Value.fromInt(@intCast(idx)));
         if (is_utf8) {
             try self.writeLong(1);
             try self.writeSymbol(try self.rt.intern("E"));
@@ -376,7 +384,7 @@ const Dumper = struct {
             return;
         }
         if (obj_arg.isSymbol()) {
-            try self.writeSymbol(obj_arg.toSymbolId());
+            try self.writeSymbolVal(obj_arg);
             return;
         }
         if (obj_arg.isFixnum()) {
@@ -614,7 +622,7 @@ const Dumper = struct {
             try self.writeLong(@intCast(len));
             var i: usize = 0;
             while (i < len) : (i += 1) {
-                try self.writeSymbol(members.get().cast(RArray).slice()[i].toSymbolId());
+                try self.writeSymbolVal(members.get().cast(RArray).slice()[i]);
                 try self.writeObject(obj.get().cast(RStruct).values()[i], limit);
             }
         } else if (obj.get().isLayout(.object)) {
@@ -638,14 +646,12 @@ const Loader = struct {
     src: handle.Ref,
     is_string: bool,
     offset: usize = 0,
-    symbols: std.ArrayList(SymbolId) = .empty,
+    symbols: handle.Local(RArray),
     data: handle.Local(RArray),
     proc: handle.Ref,
     freeze: bool,
 
-    fn deinit(self: *Loader) void {
-        self.symbols.deinit(self.rt.mem);
-    }
+    fn deinit(_: *Loader) void {}
 
     fn readByte(self: *Loader) Error!u8 {
         if (self.is_string) {
@@ -662,7 +668,8 @@ const Loader = struct {
             try self.rt.dispatch(id_getbyte, self.src.get(), &.{})
         else
             try self.rt.dispatch(try self.rt.intern("getc"), self.src.get(), &.{});
-        const eEOF = self.rt.cObject.cast(RClass).constGet(try self.rt.intern("EOFError")) orelse self.rt.eIOError;
+        const id_eof = try self.rt.intern("EOFError");
+        const eEOF = self.rt.cObject.cast(RClass).constGet(id_eof) orelse self.rt.eIOError;
         if (v.isNil()) {
             return self.rt.raiseWith(eEOF, "end of file reached");
         }
@@ -733,11 +740,13 @@ const Loader = struct {
         return self.readBytesAlloc(@intCast(len));
     }
 
-    fn readSymbolReal(self: *Loader, iv: bool) Error!SymbolId {
+    fn readSymbolReal(self: *Loader, iv: bool) Error!Value {
         const bytes = try self.readSizedBytesAlloc();
         defer self.rt.mem.free(bytes);
-        const sym = try self.rt.internDynamic(bytes);
-        try self.symbols.append(self.rt.mem, sym);
+        const scope = self.rt.newScope();
+        defer scope.release();
+        const sym = scope.holdRef(try self.rt.internDynamicValue(bytes));
+        try self.symbols.ptr().push(self.rt, sym.get());
         if (iv) {
             var num = try self.readLong();
             while (num > 0) : (num -= 1) {
@@ -745,18 +754,19 @@ const Loader = struct {
                 _ = try self.readObject();
             }
         }
-        return sym;
+        return sym.get();
     }
 
-    fn readSymlink(self: *Loader) Error!SymbolId {
+    fn readSymlink(self: *Loader) Error!Value {
         const id = try self.readLong();
-        if (id < 0 or @as(usize, @intCast(id)) >= self.symbols.items.len) {
+        const syms = self.symbols.ptr().slice();
+        if (id < 0 or @as(usize, @intCast(id)) >= syms.len) {
             return self.rt.raiseWith(self.rt.eArgumentError, "bad symbol");
         }
-        return self.symbols.items[@intCast(id)];
+        return syms[@intCast(id)];
     }
 
-    fn readSymbol(self: *Loader) Error!SymbolId {
+    fn readSymbolVal(self: *Loader) Error!Value {
         var iv = false;
         while (true) {
             const c = try self.readByte();
@@ -773,6 +783,10 @@ const Loader = struct {
                 else => return self.rt.raisef(self.rt.eArgumentError, "dump format error for symbol(0x{x})", .{c}),
             }
         }
+    }
+
+    fn readSymbol(self: *Loader) Error!SymbolId {
+        return self.rt.symToId(try self.readSymbolVal());
     }
 
     fn readUnique(self: *Loader) Error![]const u8 {
@@ -1170,7 +1184,7 @@ const Loader = struct {
                 if (!extmod.get().isNil()) try self.extendWithModules(v.get(), extmod);
                 var i: usize = 0;
                 while (i < members.get().cast(RArray).len()) : (i += 1) {
-                    const want = members.get().cast(RArray).slice()[i].toSymbolId();
+                    const want = try self.rt.symToId(members.get().cast(RArray).slice()[i]);
                     const slot = try self.readSymbol();
                     if (slot != want) {
                         // Copied out: the names point into the symbol table, which the raise can move.
@@ -1268,13 +1282,13 @@ const Loader = struct {
             TYPE_SYMBOL => {
                 const sym = try self.readSymbolReal(ivp != null and ivp.?.*);
                 if (ivp) |p| p.* = false;
-                return self.leave(Value.fromSymbolId(sym), false);
+                return self.leave(sym, false);
             },
             TYPE_SYMLINK => {
                 if (ivp != null and ivp.?.*) {
                     return self.rt.raiseWith(self.rt.eArgumentError, "dump format error (symlink with encoding)");
                 }
-                return self.leave(Value.fromSymbolId(try self.readSymlink()), false);
+                return self.leave(try self.readSymlink(), false);
             },
             else => return self.rt.raisef(self.rt.eArgumentError, "dump format error(0x{x})", .{c}),
         }
@@ -1421,10 +1435,12 @@ pub fn primitiveDump(rt: *Runtime, args_arr: Value) Error!Value {
         }
     }
 
+    const symbols = scope.hold(IdentityHash, try IdentityHash.init(rt, 8, Value.absent));
     const data = scope.hold(IdentityHash, try IdentityHash.init(rt, 8, Value.absent));
 
     var dumper: Dumper = .{
         .rt = rt,
+        .symbols = symbols,
         .data = data,
     };
     defer dumper.deinit();
@@ -1479,11 +1495,13 @@ pub fn primitiveLoad(rt: *Runtime, source_arg: Value, proc_arg: Value, freeze_ar
         }
     }
 
+    const symbols = scope.hold(RArray, try RArray.init(rt, 16, rt.cArray));
     const data = scope.hold(RArray, try RArray.init(rt, 16, rt.cArray));
     var loader: Loader = .{
         .rt = rt,
         .src = src,
         .is_string = is_string,
+        .symbols = symbols,
         .data = data,
         .proc = proc,
         .freeze = freeze_arg.isTruthy(),

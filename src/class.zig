@@ -620,7 +620,7 @@ pub const RClass = extern struct {
         w.writeByte('[') catch {};
         for (names, 0..) |n, i| {
             if (i > 0) w.writeAll(", ") catch {};
-            w.writeAll(rt.shared.symbols.nameOf(n.toSymbolId())) catch {};
+            w.writeAll(rt.symName(n)) catch {};
         }
         w.writeByte(']') catch {};
         return w.buffered();
@@ -998,7 +998,7 @@ pub const RClass = extern struct {
             table = scope.holdRef(try RHash.init(rt, 4, rt.cHash));
             try m.get().writeIvarInternal(rt, key, table.get());
         }
-        _ = try RHash.hashAset(rt, table.get(), Value.fromSymbolId(id), p.get());
+        _ = try RHash.hashAset(rt, table.get(), rt.id2sym(id), p.get());
         try m.get().cast(RClass).constSet(rt, id, Value.absent);
         try rt.constAdded(m.get(), id, .call);
         return Value.qnil;
@@ -1023,15 +1023,16 @@ pub const RClass = extern struct {
             m.get().resolveIClass();
         if (!owner.cast(RClass).isAutoload(id)) return Value.qnil;
         const owner_h = scope.holdRef(owner);
-        const table = owner_h.get().readIvarInternal(rt, try rt.intern("__autoload__"));
+        const id_al = try rt.intern("__autoload__");
+        const table = owner_h.get().readIvarInternal(rt, id_al);
         if (!table.isHeapObject()) return Value.qnil;
-        const val = try RHash.aref(rt, table, Value.fromSymbolId(id));
+        const val = try RHash.aref(rt, table, rt.id2sym(id));
         return if (val.isString()) val else Value.qnil;
     }
 
     fn autoloadName(rt: *Runtime, name: Value) Error!SymbolId {
         if (name.isSymbol()) {
-            const id = name.toSymbolId();
+            const id = try rt.symToId(name);
             const str = rt.shared.symbols.nameOf(id);
             if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
             return id;
@@ -1344,7 +1345,7 @@ pub const RClass = extern struct {
         }
 
         const out = try RArray.init(rt, names.items.len, rt.cArray);
-        for (names.items) |id| out.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(id));
+        for (names.items) |id| out.cast(RArray).pushPresized(rt.heap, rt.id2sym(id));
         return out;
     }
 
@@ -1449,7 +1450,7 @@ pub const RClass = extern struct {
         }
 
         const out = try RArray.init(rt, collect.names.items.len, rt.cArray);
-        for (collect.names.items) |id| out.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(id));
+        for (collect.names.items) |id| out.cast(RArray).pushPresized(rt.heap, rt.id2sym(id));
         return out;
     }
 
@@ -1562,7 +1563,7 @@ pub const RClass = extern struct {
         }
 
         const out = try RArray.init(rt, collect.names.items.len, rt.cArray);
-        for (collect.names.items) |id| out.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(id));
+        for (collect.names.items) |id| out.cast(RArray).pushPresized(rt.heap, rt.id2sym(id));
         return out;
     }
 
@@ -1654,12 +1655,12 @@ pub const RClass = extern struct {
 
             if (read) {
                 try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, .public);
-                try out.get().cast(RArray).push(rt, Value.fromSymbolId(id));
+                try out.get().cast(RArray).push(rt, rt.id2sym(id));
             }
             if (write) {
                 const setter = try rt.intern(buf[1 .. name.len + 2]);
                 try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, .public);
-                try out.get().cast(RArray).push(rt, Value.fromSymbolId(setter));
+                try out.get().cast(RArray).push(rt, rt.id2sym(setter));
             }
         }
         return out.get();
@@ -1681,7 +1682,7 @@ pub const RClass = extern struct {
         const old_id = try rt.nameArgToId(old_name);
         const new_id = try rt.nameArgToId(new_name);
         try rt.aliasMethod(recv, new_id, old_id);
-        return Value.fromSymbolId(new_id);
+        return rt.id2sym(new_id);
     }
 
     fn modUndefMethod(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -1723,7 +1724,7 @@ pub const RClass = extern struct {
         const msg = scope.holdRef(try rt.newString(msg_bytes));
         const exc = scope.holdRef(try RException.init(rt, rt.eNameError, msg.get()));
         const id_name = try rt.intern("@name");
-        try exc.get().writeIvar(rt, id_name, Value.fromSymbolId(id));
+        try exc.get().writeIvar(rt, id_name, rt.id2sym(id));
         const id_recv = try rt.intern("@receiver");
         try exc.get().writeIvar(rt, id_recv, target.get());
         return rt.raiseException(exc.get());
@@ -1795,7 +1796,7 @@ pub const RClass = extern struct {
 
         for (args) |a| {
             const name = if (a.isSymbol())
-                rt.shared.symbols.nameOf(a.toSymbolId())
+                rt.symName(a)
             else if (a.isString())
                 a.cast(RString).slice()
             else
@@ -2005,9 +2006,9 @@ pub const RClass = extern struct {
         var mod = scope.holdRef(recv);
 
         if (args[0].isSymbol()) {
-            const id = args[0].toSymbolId();
-            const name = rt.shared.symbols.nameOf(id);
-            if (!isConstName(name, rt.symbolEncoding(id))) return wrongConstName(rt, name);
+            const name = rt.symName(args[0]);
+            if (!isConstName(name, rt.symEncoding(args[0]))) return wrongConstName(rt, name);
+            const id = args[0].trySymbolId() orelse return Value.qfalse;
             const reach: ConstReach = if (inherit) .ancestry_or_object else .here;
             return Value.fromBool(constNodeFor(rt, mod.get(), id, reach) != null);
         }
@@ -2056,7 +2057,7 @@ pub const RClass = extern struct {
             return val.get();
         }
         const missing = try rt.intern("const_missing");
-        return rt.funcall(mod.get(), missing, &.{Value.fromSymbolId(id)});
+        return rt.funcall(mod.get(), missing, &.{rt.id2sym(id)});
     }
 
     fn modConstGet(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -2070,8 +2071,13 @@ pub const RClass = extern struct {
         var mod = scope.holdRef(recv);
 
         if (args[0].isSymbol()) {
-            const id = args[0].toSymbolId();
-            if (!isConstName(rt.shared.symbols.nameOf(id), rt.symbolEncoding(id))) return wrongConstName(rt, rt.shared.symbols.nameOf(id));
+            const sym = scope.holdRef(args[0]);
+            const name = rt.symName(sym.get());
+            if (!isConstName(name, rt.symEncoding(sym.get()))) return wrongConstName(rt, name);
+            const id = sym.get().trySymbolId() orelse {
+                const missing = try rt.intern("const_missing");
+                return rt.funcall(mod.get(), missing, &.{sym.get()});
+            };
             return constGetIn(rt, mod.get(), id, if (inherit) .ancestry_or_object else .here);
         }
         if (!args[0].isString()) {
@@ -2108,9 +2114,9 @@ pub const RClass = extern struct {
         var mod = scope.holdRef(recv);
 
         if (args[0].isSymbol()) {
-            const id = args[0].toSymbolId();
-            const name = rt.shared.symbols.nameOf(id);
-            if (!isConstName(name, rt.symbolEncoding(id))) return wrongConstName(rt, name);
+            const name = rt.symName(args[0]);
+            if (!isConstName(name, rt.symEncoding(args[0]))) return wrongConstName(rt, name);
+            const id = args[0].trySymbolId() orelse return Value.qnil;
             return constLocationIn(rt, mod.get(), id, reach);
         }
         const str = scope.hold(RString, try encoding.REncoding.coerceToStr(rt, args[0]));
@@ -2148,17 +2154,16 @@ pub const RClass = extern struct {
 
     fn constNameArg(rt: *Runtime, v: Value, comptime fmt: []const u8) Error!SymbolId {
         if (v.isSymbol()) {
-            const id = v.toSymbolId();
-            const str = rt.shared.symbols.nameOf(id);
-            if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, fmt, .{str});
-            return id;
+            const str = rt.symName(v);
+            if (!isConstName(str, rt.symEncoding(v))) return rt.raisef(rt.eNameError, fmt, .{str});
+            return rt.symToId(v);
         }
         const scope = rt.newScope();
         defer scope.release();
         const s = scope.holdRef(v);
         if (!s.get().isString()) {
             const id_to_str = try rt.intern("to_str");
-            if (try object.RObject.checkRespondTo(rt, s.get(), Value.fromSymbolId(id_to_str))) {
+            if (try object.RObject.checkRespondTo(rt, s.get(), rt.id2sym(id_to_str))) {
                 const res = try rt.dispatch(id_to_str, s.get(), &.{});
                 if (!res.isString()) {
                     const obj_cls = rt.nameOfClassOf(s.get());
@@ -2172,7 +2177,7 @@ pub const RClass = extern struct {
         const bytes = s.get().cast(RString).slice();
         const enc = s.get().encodingIndex();
         if (!isConstName(bytes, enc)) return rt.raisef(rt.eNameError, fmt, .{bytes});
-        return rt.internDynamicWithEncoding(bytes, enc);
+        return rt.internWithEncoding(bytes, enc);
     }
 
     fn modConstSet(rt: *Runtime, recv: Value, name: Value, value: Value) Error!Value {

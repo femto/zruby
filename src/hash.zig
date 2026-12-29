@@ -188,6 +188,7 @@ pub const ObjectKeyOps = struct {
         if (key.isFloat()) return hashBits(RNumeric.floatHash(key.floatValue()));
         // `rb_any_hash`: an immediate hashes by its word...
         if (!key.isHeapObject()) return hashBits(object.hashToFixnum(object.immediateHash(key.raw())));
+        if (key.isDynamicSymbol()) return hashBits(object.hashToFixnum(key.cast(@import("symbol.zig").RSymbol).hash));
         // ...and a string by its bytes. On the layout, not the class, which is CRuby's
         // check: a `String` subclass overriding `hash` is ignored here. `eql` below
         // does look at the class, so an overridden `eql?` is not — CRuby's asymmetry.
@@ -219,6 +220,7 @@ pub const ObjectKeyOps = struct {
         // `compare_by_identity`: nothing but the same object is equal, so a raw-word
         // mismatch is the final answer — no contents, no `eql?`.
         if (ctx.by_identity) return false;
+        if (a.isSymbol() and b.isSymbol()) return false;
 
         if (isDirectString(ctx.rt, a) and isDirectString(ctx.rt, b)) {
             return RString.eqlBytes(a, b);
@@ -1558,7 +1560,7 @@ pub fn primForwardSplitKw(rt: *Runtime, rest_arg: Value, ci: Value) Error!Value 
     const first = rest.ptr().len() - n;
     for (0..n) |j| {
         const name = CallInfo.kwNamesOf(site.get())[j];
-        try out.ptr().put(rt, Value.fromSymbolId(name), rest.ptr().slice()[first + j]);
+        try out.ptr().put(rt, rt.id2sym(name), rest.ptr().slice()[first + j]);
     }
     for (0..n) |_| _ = rest.ptr().pop();
     return out.get();

@@ -170,7 +170,7 @@ pub const REncoding = struct {
         defer scope.release();
         const held = scope.holdRef(arg);
         const id_to_str = try rt.intern("to_str");
-        if (try @import("object.zig").RObject.checkRespondTo(rt, held.get(), Value.fromSymbolId(id_to_str))) {
+        if (try @import("object.zig").RObject.checkRespondTo(rt, held.get(), rt.id2sym(id_to_str))) {
             const converted = try rt.dispatch(id_to_str, held.get(), &.{});
             if (!converted.isString()) {
                 return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{
@@ -252,10 +252,9 @@ pub const REncoding = struct {
             };
         }
         if (v.isSymbol()) {
-            const sym_id = v.toSymbolId();
-            const bytes = rt.shared.symbols.nameOf(sym_id);
+            const bytes = rt.symName(v);
             return .{
-                .idx = rt.symbolEncoding(sym_id).index(),
+                .idx = rt.symEncoding(v).index(),
                 .empty = bytes.len == 0,
                 .seven_bit = coderange.searchNonAscii(bytes) == null,
             };
@@ -450,11 +449,11 @@ pub const REncoding = struct {
     }
 
     fn isSym(rt: *Runtime, v: Value, n: []const u8) bool {
-        return v.isSymbol() and std.mem.eql(u8, rt.shared.symbols.nameOf(v.toSymbolId()), n);
+        return v.isSymbol() and std.mem.eql(u8, rt.symName(v), n);
     }
 
     fn opt(rt: *Runtime, h: Handle, key: []const u8) Error!Value {
-        const k = Value.fromSymbolId(try rt.intern(key));
+        const k = rt.id2sym(try rt.intern(key));
         return (try h.get().cast(RHash).get(rt, k)) orelse Value.qnil;
     }
 
@@ -482,7 +481,7 @@ pub const REncoding = struct {
             } else if (isSym(rt, v, "attr")) {
                 ecflags |= transcode.XML_ATTR_CONTENT_DECORATOR | transcode.XML_ATTR_QUOTE_DECORATOR | transcode.UNDEF_HEX_CHARREF;
             } else if (v.isSymbol()) {
-                return rt.raisef(rt.eArgumentError, "unexpected value for xml option: {s}", .{rt.shared.symbols.nameOf(v.toSymbolId())});
+                return rt.raisef(rt.eArgumentError, "unexpected value for xml option: {s}", .{rt.symName(v)});
             } else {
                 return rt.raiseWith(rt.eArgumentError, "unexpected value for xml option");
             }
@@ -502,7 +501,7 @@ pub const REncoding = struct {
             } else if (isSym(rt, v, "lf")) {
                 ecflags |= transcode.LF_NEWLINE_DECORATOR;
             } else if (v.isSymbol()) {
-                return rt.raisef(rt.eArgumentError, "unexpected value for newline option: {s}", .{rt.shared.symbols.nameOf(v.toSymbolId())});
+                return rt.raisef(rt.eArgumentError, "unexpected value for newline option: {s}", .{rt.symName(v)});
             } else {
                 return rt.raiseWith(rt.eArgumentError, "unexpected value for newline option");
             }

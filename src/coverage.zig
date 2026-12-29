@@ -445,7 +445,7 @@ pub fn builtinMethods(rt: *Runtime) Error!Value {
         const key = try rt.newArray(6);
         const ary = key.cast(RArray);
         ary.pushPresized(rt.heap, owners.get().cast(RArray).slice()[i]);
-        ary.pushPresized(rt.heap, Value.fromSymbolId(method.name));
+        ary.pushPresized(rt.heap, rt.id2sym(method.name));
         pushLocation(rt, ary, method.site.location);
         key.freeze(rt);
         out.get().cast(RArray).pushPresized(rt.heap, key);
@@ -459,7 +459,7 @@ fn branchKey(rt: *Runtime, name: []const u8, id: *i64, at: Location) Error!Value
     const symbol = try rt.intern(name);
     const key = try rt.newArray(6);
     const ary = key.cast(RArray);
-    ary.pushPresized(rt.heap, Value.fromSymbolId(symbol));
+    ary.pushPresized(rt.heap, rt.id2sym(symbol));
     ary.pushPresized(rt.heap, Value.fromInt(id.*));
     pushLocation(rt, ary, at);
     key.freeze(rt);

@@ -86,7 +86,7 @@ pub fn primitiveParse(rt: *Runtime, source: Value, error_class: Value, nesting_c
             .null => Value.qnil,
             .string, .allocated_string => |bytes| blk: {
                 const is_key = stack.ptr().len() > 0 and (try stack.ptr().get(-1)).isHash();
-                if (is_key and flags & parse_symbolize_names != 0) break :blk Value.fromSymbolId(try rt.internDynamic(bytes));
+                if (is_key and flags & parse_symbolize_names != 0) break :blk try rt.internDynamicValue(bytes);
                 if (flags & parse_freeze != 0) break :blk try rt.newFrozenString(bytes);
                 break :blk try rt.newString(bytes);
             },
@@ -133,7 +133,7 @@ fn add(rt: *Runtime, stack: *const RArray, value: Value, allow_duplicate: bool, 
     _ = try RHash.hashAset(rt, hash.get(), key.get(), value);
     if (!allow_duplicate and hash.ptr().size() == before) {
         const k = key.get();
-        const name = if (k.isSymbol()) rt.id2name(k.toSymbolId()) else k.cast(RString).slice();
+        const name = if (k.isSymbol()) rt.symName(k) else k.cast(RString).slice();
         return rt.raisef(err_class.get(), "duplicate key \"{s}\"", .{name});
     }
 }
@@ -226,7 +226,7 @@ fn write(mem: std.mem.Allocator, out: *std.ArrayList(u8), rt: *Runtime, cfg: *co
     }
     if (v.isSymbol()) {
         if (cfg.flags & gen_strict == 0) return error.Fallback;
-        return writeString(mem, out, rt.id2name(v.toSymbolId()), cfg.flags);
+        return writeString(mem, out, rt.symName(v), cfg.flags);
     }
     if (!v.isHeapObject()) return error.Fallback;
     if (v.isString()) {
@@ -299,9 +299,8 @@ fn enter(cfg: *const Config, depth: usize) Fallback!usize {
 /// A String or Symbol key.
 fn writeKey(mem: std.mem.Allocator, out: *std.ArrayList(u8), rt: *Runtime, cfg: *const Config, k: Value) Fallback!void {
     if (k.isSymbol()) {
-        const id = k.toSymbolId();
-        const name = rt.id2name(id);
-        if (rt.symbolEncoding(id) != .utf_8) {
+        const name = rt.symName(k);
+        if (rt.symEncoding(k) != .utf_8) {
             for (name) |b| if (b >= 0x80) return error.Fallback;
         } else if (!std.unicode.utf8ValidateSlice(name)) {
             return error.Fallback;

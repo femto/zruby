@@ -140,7 +140,7 @@ pub fn primGcDisable(rt: *Runtime) Error!Value {
 
 /// The name of the collector this was built with.
 pub fn primGcImplementation(rt: *Runtime) Error!Value {
-    return Value.fromSymbolId(try rt.intern(@tagName(build_options.gc_backend)));
+    return rt.id2sym(try rt.intern(@tagName(build_options.gc_backend)));
 }
 
 /// Cells allocated so far, internal ones included.
