@@ -3,7 +3,9 @@
 # ZRuby's stand-in for prism's FFI backend, which prism.rb loads on any engine
 # but CRuby. LibRubyParser below plays the part of the FFI bindings, calling
 # the prism ZRuby is built with through ZRuby::Prism. Everything from
-# `class << self` down is copied unchanged from prism's lib/prism/ffi.rb.
+# `class << self` down is copied from prism's lib/prism/ffi.rb. The one change is
+# that the "current" version is always supported, since this prism is the parser
+# ZRuby runs on. It's the latest syntax when prism doesn't know RUBY_VERSION yet.
 
 require "rbconfig"
 
@@ -451,7 +453,7 @@ module Prism # :nodoc:
     def dump_options_version(version)
       case version
       when "current"
-        version_string_to_number(RUBY_VERSION) || raise(CurrentVersionError, RUBY_VERSION)
+        version_string_to_number(RUBY_VERSION) || 0 # Handled in pm_parser_init
       when "latest"
         0 # Handled in pm_parser_init
       when "nearest", nil
@@ -690,9 +692,9 @@ module Prism # :nodoc:
       # Read the version option of a string query the way the version option
       # of the parse methods reads it. The nearest version is the running Ruby
       # if prism supports it, 3.3 for an older Ruby, and otherwise the latest
-      # (nil). The current version is the running Ruby, which prism must
-      # support. Any other version is passed on as it is, and the query itself
-      # checks it.
+      # (nil). The current version is the running Ruby, or the latest if prism
+      # doesn't support that. Any other version is passed on as it is, and the
+      # query itself checks it.
       def query_version(version)
         case version
         when nil, "nearest"
@@ -702,8 +704,7 @@ module Prism # :nodoc:
             "3.3"
           end
         when "current"
-          raise CurrentVersionError, RUBY_VERSION unless running_version_supported?
-          RUBY_VERSION
+          RUBY_VERSION if running_version_supported?
         else
           version = String.try_convert(version) || raise(TypeError, "no implicit conversion of #{version.class} into String")
           raise ArgumentError, "string contains null byte" if version.include?("\0")
