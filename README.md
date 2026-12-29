@@ -462,6 +462,27 @@ C extension support is experimental, but working for real extensions compiled wi
 Extensions have to be compiled against ZRuby's own `ruby.h`, and extensions built for CRuby won't load.
 See [docs/c-extensions.md](docs/c-extensions.md) for the handle design and details.
 
+### A local doesn't keep its object alive after its last use
+
+ZRuby can collect the object in a local as soon as nothing uses that local again, while CRuby usually keeps it until the method returns.
+You'd only notice with an object that does something when it's collected, like a `File`, which closes its descriptor:
+
+```ruby
+file = File.open("log.txt")
+fd = file.fileno
+# `file` isn't used after this, so the GC can close it before `spawn` runs
+Process.wait spawn("cat", in: fd)
+```
+
+A descriptor is just a number, so having one doesn't keep the file open.
+If you need the descriptor, use the file again when you're done with it, for example by closing it, or open it with a block:
+
+```ruby
+File.open("log.txt") do |file|
+  Process.wait spawn("cat", in: file.fileno)
+end
+```
+
 ### Zlib output differs slightly
 
 ZRuby's `zlib` is built on Zig's deflate implementation instead of C zlib.
