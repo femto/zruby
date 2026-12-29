@@ -454,3 +454,17 @@ test "instance_eval lazy singleton materialization roots def and const values ac
     ));
     try testing.expectEqualStrings("hello:ok", v.cast(RString).slice());
 }
+
+test "inline eval preserves keyword argument names after the eval string is freed" {
+    const testing = std.testing;
+    const Process = @import("process.zig").Process;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const out = try vm.evalString(mem,
+        \\def kw_pair(a: 1, b: 2) = [a, b]
+        \\eval('kw_pair(a: 10, b: 20)').inspect
+    );
+    try testing.expectEqualStrings("[10, 20]", out.cast(RString).slice());
+}

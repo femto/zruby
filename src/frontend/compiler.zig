@@ -177,11 +177,16 @@ pub const Compiler = struct {
             .top_label = top_label,
             .command_line = command_line,
             .coverage_for = rt,
-        }, &message, &warnings) catch |err| switch (err) {
-            error.SyntaxError => return rt.raiseWith(rt.eSyntaxError, message.?),
-            error.TypeError => return rt.raiseWith(rt.eTypeError, message.?),
-            error.NotImplementedError => return rt.raiseWith(rt.eNotImplementedError, message orelse "unimplemented"),
-            else => |e| return e,
+        }, &message, &warnings) catch |err| {
+            if (err != error.OutOfMemory) {
+                for (warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
+            }
+            return switch (err) {
+                error.SyntaxError => rt.raiseWith(rt.eSyntaxError, message.?),
+                error.TypeError => rt.raiseWith(rt.eTypeError, message.?),
+                error.NotImplementedError => rt.raiseWith(rt.eNotImplementedError, message orelse "unimplemented"),
+                else => |e| e,
+            };
         };
 
         for (warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
@@ -264,6 +269,8 @@ pub const Compiler = struct {
 
         const root_node = parser.parse();
 
+        if (warnings_out) |out| try collectParserWarningsInto(alloc, parser.parser, path, out);
+
         if (parser.hasErrors()) {
             message.* = try prism.errorsText(parser.parser, alloc);
             return error.SyntaxError;
@@ -283,6 +290,10 @@ pub const Compiler = struct {
         }
 
         const res = cc.compile(&scope_node, null) catch |err| {
+            if (warnings_out) |out| {
+                try out.appendSlice(alloc, cc.warnings.items);
+                cc.warnings.clearRetainingCapacity();
+            }
             message.* = cc.takeErrorMessage(err);
             return err;
         };
@@ -329,8 +340,13 @@ pub const Compiler = struct {
         defer parser.deinit();
         const root_node = parser.parse();
 
-        if (parser.hasErrors())
+        var parser_warnings: std.ArrayList(Warning) = .empty;
+        try collectParserWarningsInto(alloc, parser.parser, path, &parser_warnings);
+
+        if (parser.hasErrors()) {
+            for (parser_warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
             return rt.raiseWith(rt.eSyntaxError, try prism.errorsText(parser.parser, alloc));
+        }
 
         const cc = try Compiler.initWithLine(alloc, parser, path, line);
         defer cc.deinit(alloc);
@@ -365,14 +381,21 @@ pub const Compiler = struct {
         defer if (fallback) |f| f.deinit();
 
         var scope_node = try prism.pmNewScopeNode(root_node);
-        const cfg = cc.compile(&scope_node, parent orelse fallback) catch |err| switch (err) {
-            error.SyntaxError => return rt.raiseWith(rt.eSyntaxError, cc.syntax_error.?),
-            error.TypeError => return rt.raiseWith(rt.eTypeError, cc.type_error.?),
-            error.NotImplementedError => return rt.raiseWith(rt.eNotImplementedError, cc.not_implemented orelse "unimplemented"),
-            else => |e| return e,
+        const cfg = cc.compile(&scope_node, parent orelse fallback) catch |err| {
+            if (err != error.OutOfMemory) {
+                for (parser_warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
+                for (cc.warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
+            }
+            return switch (err) {
+                error.SyntaxError => rt.raiseWith(rt.eSyntaxError, cc.syntax_error.?),
+                error.TypeError => rt.raiseWith(rt.eTypeError, cc.type_error.?),
+                error.NotImplementedError => rt.raiseWith(rt.eNotImplementedError, cc.not_implemented orelse "unimplemented"),
+                else => |e| e,
+            };
         };
         defer cfg.deinit();
 
+        for (parser_warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
         for (cc.warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
 
         const encoded = try vm_interp.compileISeq(alloc, cfg, lir.num_regs);
@@ -521,11 +544,6 @@ pub const Compiler = struct {
             .file = undefined,
         };
         cc.file = try origins.sources.addFileWithLine(allocator, path, prism.source(p), first_line);
-        var diag = c.pm_parser_warnings_first(p);
-        while (diag) |d| : (diag = c.pm_diagnostic_next(d)) {
-            const loc = c.pm_diagnostic_location(d);
-            try cc.addWarningLevel(prism.lineAt(p, loc.start), std.mem.span(c.pm_diagnostic_message(d)), c.pm_diagnostic_warning_level(d) == c.PM_WARNING_LEVEL_VERBOSE);
-        }
         return cc;
     }
 
@@ -1874,13 +1892,13 @@ pub const Compiler = struct {
         defer parser.deinit();
         const root = parser.parse();
 
+        // Its warnings belong to when the eval runs, under the `$VERBOSE` of then.
+        if (c.pm_parser_warnings_size(parser.parser) > 0) return null;
         if (parser.hasErrors()) {
             const msg = try prism.errorsText(parser.parser, cc.allocator);
             defer cc.allocator.free(msg);
             return try raiseSyntaxError(scope, msg);
         }
-        // Its warnings belong to when the eval runs, under the `$VERBOSE` of then.
-        if (c.pm_parser_warnings_size(parser.parser) > 0) return null;
 
         // The string's nodes name things through its own parser and sit in its own
         // source, so compile it with those in place of the file's.
@@ -2538,7 +2556,7 @@ pub const Compiler = struct {
                 if (std.mem.eql(u8, later, name)) break true;
             } else false;
             if (repeated) continue;
-            names[kept] = name;
+            names[kept] = try scope.arena.allocator().dupe(u8, name);
             kept += 1;
             try params.append(cc.allocator, value);
         }
@@ -4460,18 +4478,32 @@ pub const Compiler = struct {
 
     /// The warning outlives the compile, and the source table holding the path does not.
     fn addWarning(cc: *Compiler, line: i32, message: []const u8) !void {
-        return cc.addWarningLevel(line, message, false);
-    }
-
-    fn addWarningLevel(cc: *Compiler, line: i32, message: []const u8, verbose: bool) !void {
         // A def inside an overloaded method compiles once per copy of the body.
         for (cc.warnings.items) |w| if (w.line == line and std.mem.eql(u8, w.message, message)) return;
-        try cc.warnings.append(cc.allocator, .{
-            .path = try cc.allocator.dupe(u8, cc.origins.sources.file(cc.file).path),
+        try appendWarningInto(cc.allocator, &cc.warnings, cc.origins.sources.file(cc.file).path, line, message, false);
+    }
+
+    fn appendWarningInto(alloc: std.mem.Allocator, out: *std.ArrayList(Warning), source_path: []const u8, line: i32, message: []const u8, verbose: bool) !void {
+        const path = try alloc.dupe(u8, source_path);
+        errdefer alloc.free(path);
+        const msg = try alloc.dupe(u8, message);
+        errdefer alloc.free(msg);
+        try out.append(alloc, .{
+            .path = path,
             .line = line,
-            .message = try cc.allocator.dupe(u8, message),
+            .message = msg,
             .verbose = verbose,
         });
+    }
+
+    fn collectParserWarningsInto(alloc: std.mem.Allocator, parser: *c.pm_parser_t, source_path: []const u8, out: *std.ArrayList(Warning)) !void {
+        var diag = c.pm_parser_warnings_first(parser);
+        while (diag) |d| : (diag = c.pm_diagnostic_next(d)) {
+            const loc = c.pm_diagnostic_location(d);
+            const line = prism.lineAt(parser, loc.start);
+            const verbose = c.pm_diagnostic_warning_level(d) == c.PM_WARNING_LEVEL_VERBOSE;
+            try appendWarningInto(alloc, out, source_path, line, std.mem.span(c.pm_diagnostic_message(d)), verbose);
+        }
     }
 
     fn declaredIvarCheck(cc: *Compiler, name: []const u8) ?rbs.Check {

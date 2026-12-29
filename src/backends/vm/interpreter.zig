@@ -2078,9 +2078,11 @@ pub const VM = struct {
 
         const entry_sp = self.ec.sp;
         const entry_fp = self.ec.fp;
+        const entry_pc = self.ec.pc;
         defer {
             self.ec.sp = entry_sp;
             self.ec.fp = entry_fp;
+            self.ec.pc = entry_pc;
         }
 
         if (entry_sp + frame_header_len > self.ec.stack.len) return self.overflow();
@@ -2103,6 +2105,7 @@ pub const VM = struct {
 
         self.ec.sp = entry_sp + frame_header_len;
         self.ec.fp = entry_sp;
+        self.ec.pc = ExecutionContext.no_pc;
 
         return self.runToEntry(entry_sp);
     }
@@ -3146,7 +3149,10 @@ pub const VM = struct {
                 std.debug.assert(old_v.get().isSymbol());
 
                 const alias_target = try cr.get().cast(RCRef).definitionTarget(self.rt);
-                try self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock);
+                if (!publish) self.ec.pc = pc;
+                const aliased = self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                try aliased;
             },
             .aset => {
                 const x: Aset = @bitCast(word);
@@ -5195,10 +5201,12 @@ pub const VM = struct {
 
         const entry_sp = self.ec.sp;
         const entry_fp = self.ec.fp;
+        const entry_pc = self.ec.pc;
         defer {
             @memcpy(&self.ec.regs, self.ec.stack[entry_sp..][0..lir.total_regs]);
             self.ec.sp = entry_sp;
             self.ec.fp = entry_fp;
+            self.ec.pc = entry_pc;
         }
         @memcpy(self.ec.stack[entry_sp..][0..lir.total_regs], &self.ec.regs);
 
@@ -5213,6 +5221,7 @@ pub const VM = struct {
         // so the walk can name its line.
         const from_ruby = if (self.ec.fp) |f| frameKind(self.ec.stack[f + frame_method]) == .ruby else false;
         const caller_pc: u32 = if (!from_ruby or self.ec.pc == ExecutionContext.no_pc) 0 else @intCast(self.ec.pc + 1);
+        self.ec.pc = ExecutionContext.no_pc;
         self.ec.stack[frame_at + frame_ret_pc] = (FrameCall{
             .pc = caller_pc,
             .argc = @intCast(given + 1),

@@ -1,2 +1,1 @@
-fails:Warning.[]= emits and suppresses warnings for :deprecated
-fails:Warning.[]= :experimental emits and suppresses warnings for :experimental
+incompatible(no-separator-globals):Warning.[]= emits and suppresses warnings for :deprecated

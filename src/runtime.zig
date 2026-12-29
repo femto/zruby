@@ -2300,8 +2300,28 @@ pub const Runtime = struct {
 
         if (spec == .existing) entry.get().cast(RMethod).module_alias = spec.existing.module_alias;
 
+        const warn_perf_redef = !self.booting and self.relaxed and switch (spec) {
+            .zsuper, .native, .cext, .frame_special => false,
+            else => if (self.findInstanceMethod(cls.get(), id)) |existing|
+                self.redefinitionError(cls.get(), cls.get(), existing, if (spec == .existing) spec.existing.def else null) != null
+            else
+                false,
+        };
+
         try self.methodTableSet(cls.get(), id, entry.get());
         try self.shared.coverage.methodDefined(self, entry.get().cast(RMethod));
+
+        if (warn_perf_redef and self.mWarning != Value.absent and self.globalGet(.@"$VERBOSE") != Value.qnil) {
+            const cat = Value.fromSymbolId(try self.intern("performance"));
+            if ((try self.callRuby(self.mWarning, "[]", &.{cat})).isTruthy()) {
+                var obuf: [128]u8 = undefined;
+                const owner_name = cls.get().cast(RClass).class2name(&obuf);
+                const method_name = self.id2name(id);
+                const msg = try std.fmt.allocPrint(self.mem, "Redefining '{s}#{s}' disables interpreter and JIT optimizations", .{ owner_name, method_name });
+                defer self.mem.free(msg);
+                try self.emitCategoryWarning(cat, msg);
+            }
+        }
 
         // A final method can't land above something that already overrides it.
         const made = entry.get().cast(RMethod);
@@ -4457,6 +4477,21 @@ pub const Runtime = struct {
         };
     }
 
+    /// Emits a categorized warning through `Warning.emit_category` with the
+    /// innermost non-internal Ruby caller frame's location. Caller checks
+    /// `$VERBOSE` and `Warning[category]` first so disabled paths skip formatting.
+    pub fn emitCategoryWarning(self: *Runtime, category: Value, message: []const u8) Error!void {
+        const scope = self.newScope();
+        defer scope.release();
+
+        const at = try interp.innermostFrame(self.mem, self.ec(), self, isUserPath);
+        const msg_val = scope.holdRef(try self.newString(message));
+        const path_val = scope.holdRef(if (at) |a| try self.newString(self.id2name(a.path.?)) else Value.qnil);
+        const line_val = if (at) |a| if (a.line) |l| Value.fromInt(@intCast(l)) else Value.qnil else Value.qnil;
+        const method_id = try self.intern("emit_category");
+        _ = try self.dispatch(method_id, self.mWarning, &.{ category, msg_val.get(), path_val.get(), line_val });
+    }
+
     pub fn warn(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8) Error!void {
         return self.warnLevel(path, line, message, false);
     }
@@ -6179,4 +6214,28 @@ test "method_serial bumps across include, prepend, dynamic module inclusion, and
     try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
 
     try testing.expectEqual(unrel0, unrelated.get().cast(RClass).methodSerial());
+}
+
+test "overriding an inherited @final method in relaxed mode emits a performance warning" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    vm.runtime().relaxed = true;
+
+    const out = try vm.evalString(mem,
+        \\captured = []
+        \\Warning.singleton_class.prepend(Module.new {
+        \\  define_method(:warn) { |msg, category: nil| captured << [msg, category]; nil }
+        \\})
+        \\Warning[:performance] = true
+        \\class Base
+        \\  # @final
+        \\  def work = 1
+        \\end
+        \\class Sub < Base
+        \\  def work = 2
+        \\end
+        \\captured.map { |m, c| [m, c] }.inspect
+    );
+    try testing.expectEqualStrings("[[\"-e:11: warning: Redefining 'Sub#work' disables interpreter and JIT optimizations\\n\", :performance]]", out.cast(RString).slice());
 }

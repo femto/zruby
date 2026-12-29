@@ -507,6 +507,57 @@ fn takesSeparateValue(arg: []const u8, comptime profile: bool) bool {
     return false;
 }
 
+/// Warning-level and category switches accumulated in order (`RUBYOPT` first, then CLI).
+const WarnConfig = struct {
+    verbose: ?Value = null,
+    deprecated: ?bool = null,
+    experimental: ?bool = null,
+    performance: ?bool = null,
+    strict_unused_block: ?bool = null,
+
+    fn applyLevel(self: *WarnConfig, level: Value) void {
+        self.verbose = level;
+        if (level == Value.qnil) {
+            self.deprecated = false;
+            self.experimental = false;
+        } else if (level == Value.qfalse) {
+            self.deprecated = false;
+        } else {
+            self.deprecated = true;
+            self.experimental = true;
+        }
+    }
+
+    fn applyCategory(self: *WarnConfig, raw: []const u8) void {
+        const enabled = !std.mem.startsWith(u8, raw, "no-");
+        const name = if (enabled) raw else raw["no-".len..];
+        if (std.mem.eql(u8, name, "deprecated")) {
+            self.deprecated = enabled;
+        } else if (std.mem.eql(u8, name, "experimental")) {
+            self.experimental = enabled;
+        } else if (std.mem.eql(u8, name, "performance")) {
+            self.performance = enabled;
+        } else if (std.mem.eql(u8, name, "strict_unused_block")) {
+            self.strict_unused_block = enabled;
+        }
+    }
+
+    fn applyTo(self: WarnConfig, vm: *Process) !void {
+        if (self.verbose) |level| try vm.globalSet(.@"$VERBOSE", level);
+        const rt = vm.runtime();
+        inline for (.{
+            .{ "deprecated", self.deprecated },
+            .{ "experimental", self.experimental },
+            .{ "performance", self.performance },
+            .{ "strict_unused_block", self.strict_unused_block },
+        }) |entry| {
+            if (entry[1]) |val| {
+                _ = try rt.callRuby(rt.mWarning, "[]=", &.{ Value.fromSymbolId(try vm.intern(entry[0])), Value.fromBool(val) });
+            }
+        }
+    }
+};
+
 /// The switches in `RUBYOPT`, which apply to every program as if they came before the
 /// command line's: the command line's own `-w`/`-W`/`--enable`/`--disable` win over
 /// them, and their `-I` directories and `-r` libraries come after the command line's.
@@ -515,8 +566,8 @@ const RubyOpt = struct {
     includes: std.ArrayList([]const u8) = .empty,
     /// `--enable`/`--disable` feature lists, in order.
     features: std.ArrayList(struct { list: []const u8, enabled: bool }) = .empty,
-    /// What the last `-v`/`-w`/`-W` set `$VERBOSE` to.
-    verbose: ?Value = null,
+    /// Accumulated `-v`/`-w`/`-W`/`--verbose` settings.
+    warn: WarnConfig = .{},
     /// A `-v`: print the version banner.
     banner: bool = false,
 
@@ -548,9 +599,11 @@ const RubyOpt = struct {
                 },
                 'W' => {
                     const level = sw[i + 1 ..];
-                    // `-W:category` sets a warning category, which ZRuby ignores.
-                    if (level.len != 0 and level[0] == ':') break;
-                    opt.verbose = if (level.len == 0 or std.mem.eql(u8, level, "2"))
+                    if (level.len != 0 and level[0] == ':') {
+                        opt.warn.applyCategory(level[1..]);
+                        break;
+                    }
+                    const v = if (level.len == 0 or std.mem.eql(u8, level, "2"))
                         Value.qtrue
                     else if (std.mem.eql(u8, level, "1"))
                         Value.qfalse
@@ -558,11 +611,12 @@ const RubyOpt = struct {
                         Value.qnil
                     else
                         return error.InvalidSwitch;
+                    opt.warn.applyLevel(v);
                     break;
                 },
-                'w' => opt.verbose = Value.qtrue,
+                'w' => opt.warn.applyLevel(Value.qtrue),
                 'v' => {
-                    opt.verbose = Value.qtrue;
+                    opt.warn.applyLevel(Value.qtrue);
                     opt.banner = true;
                 },
                 // Allowed in `RUBYOPT` by CRuby, but not options ZRuby has.
@@ -598,7 +652,7 @@ const RubyOpt = struct {
     fn long(opt: *RubyOpt, gpa: Allocator, word: []const u8, words: anytype) ParseError!void {
         const arg = word[2..];
         if (std.mem.eql(u8, arg, "verbose")) {
-            opt.verbose = Value.qtrue;
+            opt.warn.verbose = Value.qtrue;
             return;
         }
         // JIT switches mean nothing to ZRuby, but they are common in a deployed
@@ -675,7 +729,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\-e, --eval <str>... Execute the given Ruby code instead of a file; may be repeated.
         \\-r <str>...      Require the library before executing your script; may be repeated.
         \\-I <str>...      Add directories to $LOAD_PATH; colon-delimited, may be repeated.
-        \\-W <str>         Warning level, as in CRuby's -W0/-W1/-W2 ($VERBOSE nil/false/true). A -W:category is accepted and ignored.
+        \\-W <str>...      Warning level (-W0/-W1/-W2 for $VERBOSE nil/false/true) or category (-W:[no-]category).
         \\-w               Turn warnings on: $VERBOSE is true.
         \\-c, --check      Check syntax only: compile the program, print "Syntax OK", and exit.
         \\--enable-frozen-string-literal   String literals are frozen where no magic comment says.
@@ -804,17 +858,15 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // Checked before the VM exists, so a typo is a usage error rather than a boot.
     // A bare `-W` would need a value clap cannot leave off, so only the attached
     // forms are accepted.
-    const warn_level: ?Value = if (res.args.W) |level| blk: {
-        if (level.len > 0 and level[0] == ':') break :blk null;
-        if (std.mem.eql(u8, level, "0")) break :blk Value.qnil;
-        if (std.mem.eql(u8, level, "1")) break :blk Value.qfalse;
-        if (std.mem.eql(u8, level, "2")) break :blk Value.qtrue;
+    for (res.args.W) |level| {
+        if (level.len > 0 and level[0] == ':') continue;
+        if (std.mem.eql(u8, level, "0") or std.mem.eql(u8, level, "1") or std.mem.eql(u8, level, "2")) continue;
         var ebuf: [256]u8 = undefined;
         var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
         try efw.interface.print("zruby: invalid warning level -W{s} (expected -W0, -W1 or -W2)\n", .{level});
         try efw.interface.flush();
         std.process.exit(1);
-    } else null;
+    }
 
     const command_line: Compiler.CommandLine = if (profile) .{ .eval = eval.len != 0 } else .{ .loop = res.args.n != 0, .print = res.args.p != 0, .eval = eval.len != 0 };
 
@@ -842,10 +894,11 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     defer vm.deinit(gpa);
     signal.installDefaults(vm.runtime());
 
-    // Apply `--enable`/`--disable` flags in order so the last flag wins, `RUBYOPT`'s
-    // before the command line's.
+    // Apply `--enable`/`--disable` and warning switches (`-v`/`-w`/`-W`/`--verbose`)
+    // in order so the last flag wins, `RUBYOPT`'s before the command line's.
     var gems_enabled = true;
     for (rubyopt.features.items) |f| applyFeatureList(vm.runtime(), &gems_enabled, f.list, f.enabled);
+    var warn_cfg = rubyopt.warn;
     while (if (gem_command == null) flag_iter.next() else null) |arg| {
         if (std.mem.eql(u8, arg, "--") or arg.len <= 1 or arg[0] != '-') break;
         if (std.mem.eql(u8, arg, "--enable-frozen-string-literal")) {
@@ -870,8 +923,45 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
             if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), &gems_enabled, list, true);
         } else if (std.mem.eql(u8, arg, "--disable")) {
             if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), &gems_enabled, list, false);
-        } else if (takesSeparateValue(arg, profile)) {
-            _ = flag_iter.next();
+        } else if (std.mem.eql(u8, arg, "--verbose")) {
+            warn_cfg.verbose = Value.qtrue;
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            if (takesSeparateValue(arg, profile)) _ = flag_iter.next();
+        } else {
+            for (arg[1..], 1..) |ch, i| {
+                switch (ch) {
+                    'v', 'w' => warn_cfg.applyLevel(Value.qtrue),
+                    'W' => {
+                        const level = if (i + 1 < arg.len) blk: {
+                            const raw = arg[i + 1 ..];
+                            break :blk if (raw[0] == '=') raw[1..] else raw;
+                        } else (flag_iter.next() orelse "");
+                        if (level.len > 0 and level[0] == ':') {
+                            warn_cfg.applyCategory(level[1..]);
+                        } else if (std.mem.eql(u8, level, "0")) {
+                            warn_cfg.applyLevel(Value.qnil);
+                        } else if (std.mem.eql(u8, level, "1")) {
+                            warn_cfg.applyLevel(Value.qfalse);
+                        } else if (std.mem.eql(u8, level, "2")) {
+                            warn_cfg.applyLevel(Value.qtrue);
+                        }
+                        break;
+                    },
+                    'i' => {
+                        if (profile and i + 1 == arg.len) _ = flag_iter.next();
+                        break;
+                    },
+                    'e', 'r', 'I' => {
+                        if (i + 1 == arg.len) _ = flag_iter.next();
+                        break;
+                    },
+                    'o', 'n' => if (profile) {
+                        if (i + 1 == arg.len) _ = flag_iter.next();
+                        break;
+                    },
+                    else => {},
+                }
+            }
         }
     }
 
@@ -908,11 +998,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // with `$VERBOSE` true (its boot default is false). Ordered before `eval` so the
     // banner precedes any output the program itself produces.
     if (res.args.verbose != 0 or rubyopt.banner) try printVersion(io, false);
-    // The command line's own warning switches win over `RUBYOPT`'s.
-    if (res.args.verbose != 0 or res.args.w != 0 or warn_level != null) {
-        if (res.args.verbose != 0 or res.args.w != 0) try vm.globalSet(try vm.intern("$VERBOSE"), Value.qtrue);
-        if (warn_level) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);
-    } else if (rubyopt.verbose) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);
+    try warn_cfg.applyTo(vm);
     try vm.globalSet(.@"$-p", Value.fromBool(command_line.print));
 
     const E = struct {
