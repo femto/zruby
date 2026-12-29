@@ -4285,10 +4285,11 @@ pub const Compiler = struct {
         const parsed = try rbs.readIvars(arena, comments.items, cc.enclosing_type_params);
         // Like a method's annotations, unchecked code doesn't hear about bad ones.
         if (cc.checksTypes()) for (parsed.warnings) |w| try cc.addWarning(w.line, w.message);
-        if (parsed.conflict) |w| {
+        // Relaxed code doesn't check the types, so two of them for one ivar don't clash.
+        if (parsed.conflict) |w| if (cc.sealed) {
             cc.type_error = try std.fmt.allocPrint(cc.allocator, "{s}:{d}: {s}", .{ cc.origins.sources.file(cc.file).path, w.line, w.message });
             return error.TypeError;
-        }
+        };
         if (inferred.items.len == 0) return parsed.decls;
 
         // A written declaration wins over one read off a parameter.

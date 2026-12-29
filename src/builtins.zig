@@ -4224,7 +4224,7 @@ test "RBS annotations aren't checked when ZRUBY_RELAXED is set" {
     try testing.expectEqualStrings(":sym", v.cast(RString).slice());
 }
 
-test "RBS annotations don't warn when ZRUBY_RELAXED is set" {
+test "RBS annotations don't warn or clash when ZRUBY_RELAXED is set" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
@@ -4237,6 +4237,7 @@ test "RBS annotations don't warn when ZRUBY_RELAXED is set" {
         \\end
         \\eval "class RelaxedAttrs\n#: Array[{ () -> void }]\nattr_reader :callbacks\nend"
         \\eval "h = Hash.new { |hash, k| hash[k] = [] } #: Hash[Integer, Array[untyped]]"
+        \\eval "class RelaxedClash\n#: Integer\nattr_reader :n\n#: String\nattr_writer :n\nend"
         \\$w.empty?
     ));
 }
