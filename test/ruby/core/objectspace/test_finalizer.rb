@@ -107,7 +107,7 @@ class TestFinalizer < ZRuby::TestCase
   def test_allocating_finalizer
     log = []
     hungry = proc do |id|
-      20_000.times { Array.new(256) }
+      100.times { Array.new(65_536) }
       log << id
     end
     good = proc { |id| log << id }
