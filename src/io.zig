@@ -31,7 +31,6 @@ pub const RIO = struct {
     append: bool = false,
     /// `IO#timeout`, applied to each wait for readiness.
     timeout_ns: ?u64 = null,
-    offset: i64 = 0,
     pid: std.c.pid_t = -1,
     readable: bool = true,
     writable: bool = true,
@@ -278,7 +277,7 @@ pub fn builtinIoEofP(rt: *Runtime, recv: Value) Error!Value {
         if (rio.regular) {
             var st: Stat = undefined;
             if (statOf(.{ .fd = rio.fd }, &st) != .SUCCESS) return Value.qtrue;
-            return Value.fromBool(rio.offset >= st.size);
+            return Value.fromBool(filePosition(rio.fd) >= st.size);
         }
         var b: [1]u8 = undefined;
         const n = std.c.recvfrom(rio.fd, &b, 1, @as(c_uint, @intCast(std.c.MSG.PEEK | std.c.MSG.DONTWAIT)), null, null);
@@ -418,13 +417,8 @@ pub fn builtinIoWrite(rt: *Runtime, recv: Value, str: Value) Error!Value {
             @memcpy(scratch[0..chunk_len], bytes[off..][0..chunk_len]);
             const n = if (!rio.regular)
                 (try writeFdBlocking(rt, io_h, scratch[0..chunk_len])) orelse continue
-            else if (rio.append)
-                try writeBlocking(rt, rio.fd, scratch[0..chunk_len])
-            else blk: {
-                const wrote = try pwriteBlocking(rt, rio.fd, scratch[0..chunk_len], rio.offset);
-                io_h.ptr().offset += @intCast(wrote);
-                break :blk wrote;
-            };
+            else
+                try writeBlocking(rt, rio.fd, scratch[0..chunk_len]);
             off += n;
             continue;
         }
@@ -474,8 +468,8 @@ const CopyFileRangeJob = struct {
     job: Job = .{ .run = run },
     src_fd: i32,
     dst_fd: i32,
-    in_off: i64,
-    out_off: i64,
+    /// Where to read from, or null to read from the source's position and move it.
+    in_off: ?i64,
     max_len: ?usize,
     copied: usize = 0,
     err: std.c.E = .INTR,
@@ -491,7 +485,7 @@ const CopyFileRangeJob = struct {
                 }
                 break :blk @min(m - self.copied, 1 << 24);
             } else 1 << 24;
-            const rc = linux.copy_file_range(self.src_fd, &self.in_off, self.dst_fd, &self.out_off, want, 0);
+            const rc = linux.copy_file_range(self.src_fd, if (self.in_off) |*off| off else null, self.dst_fd, null, want, 0);
             const e = linux.errno(rc);
             if (e == .SUCCESS) {
                 if (rc == 0) {
@@ -539,10 +533,14 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
     if (copy_len == 0) return Value.fromInt(0);
     if (explicit_off != null and !src0.regular) return errno.raise(rt, .SPIPE, "lseek", null);
 
-    var src_off: i64 = explicit_off orelse src0.offset;
+    var src_off = explicit_off;
+    var total: usize = 0;
 
-    if (src0.regular and dst0.regular) {
-        if (builtin.os.tag.isDarwin() and copy_len == null and explicit_off == null and src_off == 0 and dst0.offset == 0) {
+    // Neither system call below can append.
+    if (src0.regular and dst0.regular and !dst0.append) {
+        if (builtin.os.tag.isDarwin() and copy_len == null and explicit_off == null and
+            filePosition(src0.fd) == 0 and filePosition(dst0.fd) == 0)
+        {
             while (true) {
                 var job: FcopyfileJob = .{ .src_fd = src_h.ptr().fd, .dst_fd = dst_h.ptr().fd };
                 try rt.checkThreadInterrupt(true);
@@ -555,12 +553,16 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
                     var st: Stat = undefined;
                     if (try statBlocking(rt, .{ .fd = dst_h.ptr().fd }, &st) == .SUCCESS) {
                         const copied: i64 = st.size;
-                        src_h.ptr().offset += copied;
-                        dst_h.ptr().offset += copied;
+                        _ = std.c.lseek(src_h.ptr().fd, copied, std.c.SEEK.SET);
+                        _ = std.c.lseek(dst_h.ptr().fd, copied, std.c.SEEK.SET);
                         return Value.fromInt(copied);
                     }
                 }
-                if (job.err == .INVAL or job.err == .OPNOTSUPP or job.err == .XDEV) break;
+                if (job.err == .INVAL or job.err == .OPNOTSUPP or job.err == .XDEV) {
+                    _ = std.c.lseek(src_h.ptr().fd, 0, std.c.SEEK.SET);
+                    _ = std.c.lseek(dst_h.ptr().fd, 0, std.c.SEEK.SET);
+                    break;
+                }
                 return errno.raise(rt, job.err, "fcopyfile", null);
             }
         } else if (builtin.os.tag == .linux) {
@@ -568,7 +570,6 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
                 .src_fd = src0.fd,
                 .dst_fd = dst0.fd,
                 .in_off = src_off,
-                .out_off = dst0.offset,
                 .max_len = copy_len,
             };
             while (true) {
@@ -579,11 +580,14 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
                     continue;
                 }
                 if (job.err == .SUCCESS) {
-                    if (explicit_off == null) src_h.ptr().offset += @intCast(job.copied);
-                    dst_h.ptr().offset += @intCast(job.copied);
                     return Value.fromInt(@intCast(job.copied));
                 }
-                if (job.err == .INVAL or job.err == .NOSYS or job.err == .XDEV or job.err == .OPNOTSUPP) break;
+                if (job.err == .INVAL or job.err == .NOSYS or job.err == .XDEV or job.err == .OPNOTSUPP) {
+                    // Both files are past what it did copy. The loop below does the rest.
+                    total = job.copied;
+                    src_off = job.in_off;
+                    break;
+                }
                 return errno.raise(rt, job.err, "copy_file_range", null);
             }
         }
@@ -592,7 +596,6 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
     // Fallback: chunked read/write loop.
     const buf = try rt.mem.alloc(u8, 65536);
     defer rt.mem.free(buf);
-    var total: usize = 0;
 
     while (true) {
         const want: usize = if (copy_len) |m| blk: {
@@ -607,8 +610,7 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
         if (src.regular) {
             n = try preadBlocking(rt, src.fd, buf[0..want], src_off);
             if (n == 0) break;
-            src_off += @intCast(n);
-            if (explicit_off == null) src_h.ptr().offset += @intCast(n);
+            if (src_off) |*off| off.* += @intCast(n);
         } else if (isBlockingFd(src.fd)) {
             n = (try readFdBlocking(rt, src_h, buf[0..want])) orelse continue;
             if (n == 0) break;
@@ -634,14 +636,7 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
             const dst = dst_h.ptr();
             if (dst.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
             if (dst.regular) {
-                const w = if (dst.append)
-                    try writeBlocking(rt, dst.fd, buf[written..n])
-                else blk: {
-                    const pw = try pwriteBlocking(rt, dst.fd, buf[written..n], dst.offset);
-                    dst_h.ptr().offset += @intCast(pw);
-                    break :blk pw;
-                };
-                written += w;
+                written += try writeBlocking(rt, dst.fd, buf[written..n]);
             } else if (isBlockingFd(dst.fd)) {
                 written += (try writeFdBlocking(rt, dst_h, buf[written..n])) orelse continue;
             } else {
@@ -744,9 +739,8 @@ pub fn builtinIoRead(rt: *Runtime, recv: Value, len_arg: Value, outbuf_arg: Valu
         }
 
         if (rio.regular) {
-            const n = try preadBlocking(rt, rio.fd, buf[len..cap], rio.offset);
+            const n = try readBlocking(rt, rio.fd, buf[len..cap]);
             if (n == 0) break;
-            io_h.ptr().offset += @intCast(n);
             len += n;
             continue;
         }
@@ -852,9 +846,7 @@ pub fn builtinIoGets(rt: *Runtime, recv: Value, sep_val: Value, limit_val: Value
             byte[0] = b;
             break :blk 1;
         } else if (rio.regular) blk: {
-            const n = try preadBlocking(rt, rio.fd, &byte, rio.offset);
-            io_h.ptr().offset += @intCast(n);
-            break :blk n;
+            break :blk try readBlocking(rt, rio.fd, &byte);
         } else if (fd_blocking) blk: {
             const r = try readFdBlocking(rt, io_h, &byte);
             if (r == null) fd_blocking = false;
@@ -976,9 +968,7 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
             }
             if (pb_count < maxlen) {
                 if (cur_io.regular) {
-                    const got = preadBlocking(rt, cur_io.fd, buf[pb_count..maxlen], cur_io.offset) catch 0;
-                    io_h.ptr().offset += @intCast(got);
-                    pb_count += got;
+                    pb_count += readBlocking(rt, cur_io.fd, buf[pb_count..maxlen]) catch 0;
                 } else if (!isBlockingFd(cur_io.fd)) {
                     const n = std.c.read(cur_io.fd, buf[pb_count..].ptr, maxlen - pb_count);
                     if (n > 0) pb_count += @intCast(n);
@@ -990,7 +980,7 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
         }
         if (blocking and (cur_io.regular or isBlockingFd(cur_io.fd))) {
             const got: usize = if (cur_io.regular)
-                try preadBlocking(rt, cur_io.fd, buf, cur_io.offset)
+                try readBlocking(rt, cur_io.fd, buf)
             else
                 (readFdBlocking(rt, io_h, buf) catch |err| {
                     if (out_h) |oh| try RString.setLen(rt, oh.get(), 0);
@@ -1004,13 +994,9 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
                 const eof_cls = rt.cObject.cast(RClass).constGet(eof_id) orelse rt.eIOError;
                 return rt.raiseWith(eof_cls, "end of file reached");
             }
-            if (io_h.ptr().regular) io_h.ptr().offset += @intCast(got);
             const slice = buf[0..got];
             if (out_h) |oh| return writeOutbuf(rt, oh, slice);
             return rt.newStringIn(slice, .ascii_8bit);
-        }
-        if (cur_io.regular and !cur_io.append) {
-            _ = std.c.lseek(cur_io.fd, cur_io.offset, std.c.SEEK.SET);
         }
         const n: isize = blk: {
             if (comptime builtin.os.tag == .linux) {
@@ -1030,9 +1016,6 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
                 const eof_id = try rt.intern("EOFError");
                 const eof_cls = rt.cObject.cast(RClass).constGet(eof_id) orelse rt.eIOError;
                 return rt.raiseWith(eof_cls, "end of file reached");
-            }
-            if (io_h.ptr().regular) {
-                io_h.ptr().offset += @intCast(n);
             }
             const slice = buf[0..@intCast(n)];
             if (out_h) |oh| return writeOutbuf(rt, oh, slice);
@@ -1135,17 +1118,9 @@ pub fn builtinIoWriteNonblock(rt: *Runtime, recv: Value, str: Value, exception_a
         if (blocking and (cur_io.regular or isBlockingFd(cur_io.fd))) {
             const wrote = if (!cur_io.regular)
                 (try writeFdBlocking(rt, io_h, bytes)) orelse continue
-            else if (cur_io.append)
-                try writeBlocking(rt, cur_io.fd, bytes)
-            else blk: {
-                const w = try pwriteBlocking(rt, cur_io.fd, bytes, cur_io.offset);
-                io_h.ptr().offset += @intCast(w);
-                break :blk w;
-            };
+            else
+                try writeBlocking(rt, cur_io.fd, bytes);
             return Value.fromInt(@intCast(wrote));
-        }
-        if (cur_io.regular and !cur_io.append) {
-            _ = std.c.lseek(cur_io.fd, cur_io.offset, std.c.SEEK.SET);
         }
         const n: isize = blk: {
             if (comptime builtin.os.tag == .linux) {
@@ -1158,9 +1133,6 @@ pub fn builtinIoWriteNonblock(rt: *Runtime, recv: Value, str: Value, exception_a
             break :blk std.c.write(cur_io.fd, bytes.ptr, bytes.len);
         };
         if (n >= 0) {
-            if (io_h.ptr().regular and !io_h.ptr().append) {
-                io_h.ptr().offset += @intCast(n);
-            }
             return Value.fromInt(@intCast(n));
         }
         const e = errno.last();
@@ -1631,13 +1603,8 @@ pub fn builtinIoFlush(rt: *Runtime, recv: Value) Error!Value {
         if (rio.regular or isBlockingFd(rio.fd)) {
             const n = if (!rio.regular)
                 (try writeFdBlocking(rt, io_h, bytes[off..])) orelse continue
-            else if (rio.append)
-                try writeBlocking(rt, rio.fd, bytes[off..])
-            else blk: {
-                const w = try pwriteBlocking(rt, rio.fd, bytes[off..], rio.offset);
-                io_h.ptr().offset += @intCast(w);
-                break :blk w;
-            };
+            else
+                try writeBlocking(rt, rio.fd, bytes[off..]);
             off += n;
             continue;
         }
@@ -1809,13 +1776,16 @@ pub fn builtinIoSetLineno(rt: *Runtime, recv: Value, val: Value) Error!Value {
     return val;
 }
 
-/// Reads and writes on a regular file go through `pread`/`pwrite`, so its position is
-/// `offset`, not the kernel's. Append writes do move the kernel's.
+/// The kernel's position in the open file, which dups of `fd` and other processes share.
+/// A copy kept here would miss what they read and write.
+fn filePosition(fd: i32) i64 {
+    return std.c.lseek(fd, 0, std.c.SEEK.CUR);
+}
+
 pub fn builtinIoPos(rt: *Runtime, recv: Value) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     const pb: i64 = @intCast(pushbackLen(rio));
-    if (rio.regular and !rio.append) return Value.fromInt(rio.offset - pb);
     const rc = std.c.lseek(rio.fd, 0, std.c.SEEK.CUR);
     if (rc < 0) return errno.raise(rt, std.c.errno(rc), "rb_io_tell", null);
     return Value.fromInt(rc - pb);
@@ -1827,11 +1797,6 @@ pub fn builtinIoRewind(rt: *Runtime, recv: Value) Error!Value {
     rio.pushback = Value.qnil;
     rio.buf_flags &= ~(RIO.BUF_READ | RIO.BUF_WRITE);
     rio.lineno = 0;
-    if (rio.regular) {
-        rio.offset = 0;
-        _ = std.c.lseek(rio.fd, 0, std.c.SEEK.SET);
-        return Value.fromInt(0);
-    }
     const rc = std.c.lseek(rio.fd, 0, std.c.SEEK.SET);
     if (rc < 0) return errno.raise(rt, std.c.errno(rc), "lseek", null);
     return Value.fromInt(0);
@@ -1865,12 +1830,8 @@ fn seekCommon(rt: *Runtime, recv: Value, amount_arg: Value, whence_arg: Value, i
     };
 
     if (!is_sysseek) rio.pushback = Value.qnil;
-    const rc: i64 = if (rio.regular and whence == std.c.SEEK.CUR)
-        std.c.lseek(rio.fd, rio.offset + amount, std.c.SEEK.SET)
-    else
-        std.c.lseek(rio.fd, amount, whence);
+    const rc: i64 = std.c.lseek(rio.fd, amount, whence);
     if (rc < 0) return errno.raise(rt, std.c.errno(rc), "lseek", null);
-    if (rio.regular) rio.offset = rc;
     return Value.fromInt(if (is_sysseek) rc else 0);
 }
 
@@ -2037,9 +1998,7 @@ fn readOneByte(rt: *Runtime, io_h: anytype) Error!?u8 {
             byte[0] = b;
             break :blk 1;
         } else if (rio.regular) blk: {
-            const n = try preadBlocking(rt, rio.fd, &byte, rio.offset);
-            io_h.ptr().offset += @intCast(n);
-            break :blk n;
+            break :blk try readBlocking(rt, rio.fd, &byte);
         } else if (isBlockingFd(rio.fd)) blk: {
             break :blk try readFdBlocking(rt, io_h, &byte);
         } else readOnceIo(rio, &byte) catch
@@ -2110,9 +2069,9 @@ pub fn builtinIoGetc(rt: *Runtime, recv: Value) Error!Value {
     if (!rio.binmode and (rio.ecflags & transcode.NEWLINE_DECORATOR_MASK) != 0 and first == '\r') {
         if (rio.regular) {
             var next_b: [1]u8 = undefined;
-            const got = try preadBlocking(rt, rio.fd, &next_b, rio.offset);
+            const got = try preadBlocking(rt, rio.fd, &next_b, filePosition(rio.fd));
             if (got == 1 and next_b[0] == '\n') {
-                io_h.ptr().offset += 1;
+                _ = std.c.lseek(io_h.ptr().fd, 1, std.c.SEEK.CUR);
                 buf[1] = '\n';
                 len = 2;
             }
@@ -2142,7 +2101,6 @@ fn copyIoState(dst: *RIO, src: *const RIO) void {
     dst.fifo = src.fifo;
     dst.regular = src.regular;
     dst.append = src.append;
-    dst.offset = src.offset;
     dst.readable = src.readable;
     dst.writable = src.writable;
     dst.duplex = src.duplex;
@@ -2573,14 +2531,18 @@ const PreadJob = struct {
     job: Job = .{ .run = run },
     fd: i32,
     buf: []u8,
-    offset: i64,
+    /// Null reads from the file's position and moves it.
+    offset: ?i64,
     n: usize = 0,
     err: std.c.E = .INTR,
 
     fn run(j: *Job) void {
         const self: *PreadJob = @fieldParentPtr("job", j);
         while (true) {
-            const rc = std.c.pread(self.fd, self.buf.ptr, self.buf.len, self.offset);
+            const rc = if (self.offset) |off|
+                std.c.pread(self.fd, self.buf.ptr, self.buf.len, off)
+            else
+                std.c.read(self.fd, self.buf.ptr, self.buf.len);
             if (rc >= 0) {
                 self.n = @intCast(rc);
                 self.err = .SUCCESS;
@@ -2595,7 +2557,11 @@ const PreadJob = struct {
     }
 };
 
-fn preadBlocking(rt: *Runtime, fd: i32, buf: []u8, offset: i64) Error!usize {
+fn readBlocking(rt: *Runtime, fd: i32, buf: []u8) Error!usize {
+    return preadBlocking(rt, fd, buf, null);
+}
+
+fn preadBlocking(rt: *Runtime, fd: i32, buf: []u8, offset: ?i64) Error!usize {
     while (true) {
         var job: PreadJob = .{ .fd = fd, .buf = buf, .offset = offset };
         try rt.checkThreadInterrupt(true);
@@ -2613,18 +2579,18 @@ const PwriteJob = struct {
     job: Job = .{ .run = run },
     fd: i32,
     buf: []const u8,
-    offset: i64,
-    append: bool,
+    /// Null writes at the file's position and moves it.
+    offset: ?i64,
     n: usize = 0,
     err: std.c.E = .INTR,
 
     fn run(j: *Job) void {
         const self: *PwriteJob = @fieldParentPtr("job", j);
         while (true) {
-            const rc = if (self.append)
-                std.c.write(self.fd, self.buf.ptr, self.buf.len)
+            const rc = if (self.offset) |off|
+                std.c.pwrite(self.fd, self.buf.ptr, self.buf.len, off)
             else
-                std.c.pwrite(self.fd, self.buf.ptr, self.buf.len, self.offset);
+                std.c.write(self.fd, self.buf.ptr, self.buf.len);
             if (rc >= 0) {
                 self.n = @intCast(rc);
                 self.err = .SUCCESS;
@@ -2639,12 +2605,8 @@ const PwriteJob = struct {
     }
 };
 
-fn pwriteBlocking(rt: *Runtime, fd: i32, buf: []const u8, offset: i64) Error!usize {
-    return writeBlockingImpl(rt, fd, buf, offset, false);
-}
-
 fn writeBlocking(rt: *Runtime, fd: i32, buf: []const u8) Error!usize {
-    return writeBlockingImpl(rt, fd, buf, 0, true);
+    return pwriteBlocking(rt, fd, buf, null);
 }
 
 const ReadFdJob = struct {
@@ -2698,7 +2660,7 @@ fn writeFdBlocking(rt: *Runtime, io_h: anytype, buf: []const u8) Error!?usize {
     while (true) {
         const rio = io_h.ptr();
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
-        var job: PwriteJob = .{ .fd = rio.fd, .buf = staged, .offset = 0, .append = true };
+        var job: PwriteJob = .{ .fd = rio.fd, .buf = staged, .offset = null };
         try rt.checkThreadInterrupt(true);
         rt.scheduler.runBlocking(&job.job);
         if (job.err == .INTR) {
@@ -2716,11 +2678,11 @@ fn writeFdBlocking(rt: *Runtime, io_h: anytype, buf: []const u8) Error!?usize {
     }
 }
 
-fn writeBlockingImpl(rt: *Runtime, fd: i32, buf: []const u8, offset: i64, append: bool) Error!usize {
+fn pwriteBlocking(rt: *Runtime, fd: i32, buf: []const u8, offset: ?i64) Error!usize {
     const staged = try rt.mem.dupe(u8, buf);
     defer rt.mem.free(staged);
     while (true) {
-        var job: PwriteJob = .{ .fd = fd, .buf = staged, .offset = offset, .append = append };
+        var job: PwriteJob = .{ .fd = fd, .buf = staged, .offset = offset };
         try rt.checkThreadInterrupt(true);
         rt.scheduler.runBlocking(&job.job);
         if (job.err == .INTR) {
@@ -4010,8 +3972,9 @@ fn setEncodingByBomInternal(rt: *Runtime, recv: Value, from_open_opts: bool) Err
     var buf: [4]u8 = undefined;
     var n: usize = 0;
     if (io_h.ptr().regular) {
+        const start = filePosition(io_h.ptr().fd);
         while (n < buf.len) {
-            const got = try preadBlocking(rt, io_h.ptr().fd, buf[n..], io_h.ptr().offset + @as(i64, @intCast(n)));
+            const got = try preadBlocking(rt, io_h.ptr().fd, buf[n..], start + @as(i64, @intCast(n)));
             if (got == 0) break;
             n += got;
         }
@@ -4042,7 +4005,7 @@ fn setEncodingByBomInternal(rt: *Runtime, recv: Value, from_open_opts: bool) Err
         if (!io_h.ptr().binmode and !encoding.get(enc_idx).asciiCompatible()) {
             return rt.raiseWith(rt.eArgumentError, "ASCII incompatible encoding needs binmode");
         }
-        io_h.ptr().offset += @intCast(bom_len);
+        _ = std.c.lseek(io_h.ptr().fd, @intCast(bom_len), std.c.SEEK.CUR);
         io_h.ptr().ext_enc = enc_idx;
         return encoding.REncoding.of(rt, enc_idx);
     }
