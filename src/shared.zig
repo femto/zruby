@@ -197,6 +197,9 @@ pub const Shared = struct {
 
     pub fn afterCollect(self: *Shared, _: bool) void {
         self.c_handles.afterCollect();
+        for (self.ractors.items) |rt| {
+            if (rt.hasDeadFinalizers()) rt.requestFinalizers();
+        }
     }
 
     /// With `parent`, `rt` copies it first, here where no collection can be moving it.
