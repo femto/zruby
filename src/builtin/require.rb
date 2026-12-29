@@ -150,6 +150,8 @@ module RubyVM
         abandon(path)
         return false
       end
+      # This may be another try, after waiting for a thread whose load failed.
+      AUTOLOADING[path] = [] if path == Primitive.rb_getiv(Thread.current, :__autoload_path__)
       true
     end
 
@@ -160,13 +162,13 @@ module RubyVM
     def self.run_autoload feature
       path = find_feature_or_file(feature)
       return false if path && held_by?(path, Thread.current)
-      # Not while another thread loads it, whose constants everyone can see already.
-      AUTOLOADING[path] ||= [] if path && !LOADING.key?(path)
+      # Tells `acquire` to keep the file's constants to this thread.
+      outer = Primitive.rb_getiv(Thread.current, :__autoload_path__)
+      Primitive.rb_setiv(Thread.current, :__autoload_path__, path)
       begin
         Primitive.send(TOPLEVEL_BINDING.receiver, :require, feature)
       ensure
-        # It belongs to whichever thread is loading the file, which may be another one.
-        AUTOLOADING.delete(path) unless LOADING.key?(path)
+        Primitive.rb_setiv(Thread.current, :__autoload_path__, outer)
       end
       path ||= LAZY_BUILTINS[feature]
       path.nil? || !held_by?(path, Thread.current)
@@ -268,9 +270,10 @@ end
 $LOAD_PATH.extend(RubyVM::FeatureLoader::LoadPath)
 
 module Kernel
-  #: (String) -> bool
+  #: (untyped) -> bool
   def require feature
-    return Primitive.send(Ractor, :__on_main, :require, File.path(feature).dup) unless Ractor.main?
+    feature = File.path(feature)
+    return Primitive.send(Ractor, :__on_main, :require, feature.dup) unless Ractor.main?
     # Core defines everything in the stdlib's monitor.rb, which Ruby preloads.
     return false if feature == "monitor" || feature == "monitor.rb"
     return false if RubyVM::FeatureLoader.provided?(feature)

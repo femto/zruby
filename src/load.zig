@@ -441,14 +441,13 @@ fn search(rt: *Runtime, feature: []const u8, suffix: Suffix) Error!Value {
 
     const scope = rt.newScope();
     defer scope.release();
-    const load_path = scope.holdRef(rt.globalGet(.@"$LOAD_PATH"));
+    const load_path = scope.holdRef(try loadPath(rt));
     if (!load_path.get().isArray()) return .qnil;
 
     var i: usize = 0;
     while (i < load_path.get().cast(RArray).len()) : (i += 1) {
-        var entry = try load_path.get().cast(RArray).get(@intCast(i));
-        // Such as a Pathname.
-        if (!entry.isString()) entry = try rt.callRuby(rt.constGet(try rt.intern("File")).?, "path", &.{entry});
+        const entry = try load_path.get().cast(RArray).get(@intCast(i));
+        if (!entry.isString()) continue;
 
         // Joined into a buffer, not a Ruby String: allocating here would move the array.
         var joined: [std.fs.max_path_bytes]u8 = undefined;
@@ -469,18 +468,47 @@ fn search(rt: *Runtime, feature: []const u8, suffix: Suffix) Error!Value {
     return .qnil;
 }
 
+/// `$LOAD_PATH` with Strings for the entries that are something else, such as a Pathname.
+/// Kept for `isFeature`, which can't convert them itself.
+fn loadPath(rt: *Runtime) Error!Value {
+    const original = rt.globalGet(.@"$LOAD_PATH");
+    rt.load_path = original;
+    if (!original.isArray()) return original;
+    for (original.cast(RArray).slice()) |entry| {
+        if (!entry.isString()) break;
+    } else return original;
+
+    const scope = rt.newScope();
+    defer scope.release();
+    const from = scope.hold(RArray, original);
+    const file = scope.holdRef(rt.cObject.cast(RClass).constGet(try rt.intern("File")).?);
+    const converted = scope.hold(RArray, try rt.newArray(from.ptr().len()));
+    var i: usize = 0;
+    // A `to_path` can change `$LOAD_PATH`.
+    while (i < from.ptr().len()) : (i += 1) {
+        const entry = from.ptr().slice()[i];
+        const path = if (entry.isString()) entry else try rt.callRuby(file.get(), "path", &.{entry});
+        try converted.ptr().push(rt, path);
+    }
+    rt.load_path = converted.get();
+    return converted.get();
+}
+
 /// `Primitive.rb_feature_loaded(feature)`: whether `$LOADED_FEATURES` has the Ruby file
 /// that `feature` names, under that name or in any directory on `$LOAD_PATH`. The file
 /// needn't be the one that a search would find now.
 pub fn builtinFeatureLoaded(rt: *Runtime, feature_arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const feature_h = scope.hold(RString, feature_arg);
+    const load_path = try loadPath(rt);
     const features = rt.globalGet(.@"$LOADED_FEATURES");
-    const load_path = rt.globalGet(.@"$LOAD_PATH");
     if (!features.isArray()) return .qfalse;
-    const feature = feature_arg.cast(RString).slice();
+    const feature = feature_h.ptr().slice();
     if (namesDylibFile(feature)) return .qfalse;
     const stem = if (namesRubyFile(feature)) feature[0 .. feature.len - 3] else feature;
 
-    // Nothing here allocates, so nothing moves.
+    // Nothing from here on allocates, so nothing moves.
     for (features.cast(RArray).slice()) |loaded| {
         if (!loaded.isString()) continue;
         const path = loaded.cast(RString).slice();
@@ -688,9 +716,20 @@ pub fn builtinRealPath(rt: *Runtime, path_arg: Value) Error!Value {
     return rt.newString(std.mem.span(std.c.realpath(@ptrCast(&pathbuf), &out) orelse return path_arg));
 }
 
-/// Whether requiring `feature` would load `path`. Allocates nothing, so it can be asked
-/// in the middle of a constant lookup. It may say no when the answer is yes, for a
-/// name that isn't in its shortest form.
+/// A feature that names a path, in the form that `require` gives the path in. Others are
+/// returned as they are.
+pub fn shortestForm(feature: []const u8, out: *[std.fs.max_path_bytes * 2]u8) []const u8 {
+    if (std.mem.startsWith(u8, feature, "~/")) {
+        var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const home = std.c.getenv("HOME") orelse return feature;
+        const path = std.fmt.bufPrint(&home_buf, "{s}{s}", .{ std.mem.span(home), feature[1..] }) catch return feature;
+        return expand(path, out) orelse feature;
+    }
+    return if (isPathish(feature)) expand(feature, out) orelse feature else feature;
+}
+
+/// Whether requiring `feature`, a `shortestForm`, would load `path`. Allocates nothing,
+/// so it can be asked in the middle of a constant lookup.
 pub fn isFeature(rt: *const Runtime, feature: []const u8, path: []const u8) bool {
     const stem = for ([_][]const u8{ "", ".rb", ".bundle", ".so" }) |ext| {
         if (!std.mem.endsWith(u8, path, ext)) continue;
@@ -704,7 +743,7 @@ pub fn isFeature(rt: *const Runtime, feature: []const u8, path: []const u8) bool
     if (!load_path.isArray()) return false;
     const suffix = path[stem.len - feature.len ..];
     for (load_path.cast(RArray).slice()) |dir| {
-        if (!dir.isString()) return false;
+        if (!dir.isString()) continue;
         var joined: [std.fs.max_path_bytes]u8 = undefined;
         const candidate = std.fmt.bufPrintSentinel(&joined, "{s}/{s}", .{ dir.cast(RString).slice(), suffix }, 0) catch return false;
         if (std.mem.eql(u8, candidate, path)) return true;

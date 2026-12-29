@@ -74,6 +74,45 @@ class TestAutoload < ZRuby::TestCase
     assert_equal [File.join(@dir, "al_partial.rb"), 1], Object.const_source_location(:AlPartial)
   end
 
+  def test_a_feature_relative_to_the_working_directory
+    write "sub/empty.rb", ""
+    Dir.chdir(@dir) do
+      autoload_top "./sub/../al_relative", :AlRelative
+      thread, go = start("al_relative", "module AlRelative; end\npause\nmodule AlRelative; FULL = 1; end\n", :AlRelative)
+      waiting = Thread.new { AlRelative::FULL }
+      Thread.pass until waiting.stop?
+      go << 1
+      assert_equal 1, waiting.value
+      thread.join
+    end
+  end
+
+  def test_a_load_path_entry_that_is_not_a_string
+    $LOAD_PATH[0] = Pathname(@dir)
+    autoload_top "al_pathname", :AlPathname
+    thread, go = start("al_pathname", "module AlPathname; end\npause\nmodule AlPathname; FULL = 1; end\n", :AlPathname)
+    waiting = Thread.new { AlPathname::FULL }
+    Thread.pass until waiting.stop?
+    go << 1
+    assert_equal 1, waiting.value
+    thread.join
+  end
+
+  # The thread that waited for the first load does the second one.
+  def test_a_second_attempt_that_raises_leaves_nothing_either
+    autoload_top "al_retry", :AlRetry
+    first, go = start("al_retry", "AlRetry = 1\npause\nraise 'again'\n", :AlRetry)
+    second = Thread.new { AlRetry }
+    [first, second].each { |thread| thread.report_on_exception = false }
+    Thread.pass until second.stop?
+    go << 1
+    LOG[0].pop
+    assert_equal "al_retry", Object.autoload?(:AlRetry)
+    go << 1
+    [first, second].each { |thread| assert_equal "again", assert_raise(RuntimeError) { thread.value }.message }
+    assert_equal "al_retry", Object.autoload?(:AlRetry)
+  end
+
   def test_the_loading_thread_sees_what_it_has_assigned
     write "al_own.rb", <<~RUBY
       log = TestAutoload::LOG

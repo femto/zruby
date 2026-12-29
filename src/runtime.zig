@@ -2209,6 +2209,8 @@ pub const Runtime = struct {
         if (!self.loading.isHeapObject()) return .pending;
         const feature = RClass.autoloadFeature(self, owner, id) orelse return .pending;
         const load = @import("load.zig");
+        var name_buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+        const name = if (feature.isString()) load.shortestForm(feature.cast(RString).slice(), &name_buf) else "";
         var it = self.loading.cast(RHash).iterator();
         while (it.next() catch null) |file| {
             if (file.value != self.current_thread) continue;
@@ -2216,11 +2218,11 @@ pub const Runtime = struct {
                 if (feature == file.key) return .over;
                 continue;
             }
-            if (!load.isFeature(self, feature.cast(RString).slice(), file.key.cast(RString).slice())) continue;
+            if (!load.isFeature(self, name, file.key.cast(RString).slice())) continue;
             const list = self.autoloadList(file.key) orelse return .over;
             return .{ .loading = list };
         }
-        if (feature.isString() and load.isLoaded(self, feature.cast(RString).slice())) return .over;
+        if (feature.isString() and load.isLoaded(self, name)) return .over;
         return .pending;
     }
 
