@@ -306,14 +306,22 @@ test "captureStacks interrupts a running interpreter and copies every thread's s
         deep: SymbolId,
         read: SymbolId,
         stop: std.atomic.Value(bool) = .init(false),
+        saw_both: std.atomic.Value(bool) = .init(false),
         ok: usize = 0,
         gc: usize = 0,
+        unanswered: usize = 0,
         saw_running: bool = false,
         saw_parked: bool = false,
 
         fn run(self: *@This()) void {
             while (!self.stop.load(.acquire)) {
-                const snap = self.proc.captureStacks(&self.buf) catch return;
+                const snap = self.proc.captureStacks(&self.buf) catch |err| switch (err) {
+                    error.NoAnswer => {
+                        self.unanswered += 1;
+                        continue;
+                    },
+                    error.SignalFailed => return,
+                };
                 switch (snap.state) {
                     .gc => self.gc += 1,
                     .ok => {
@@ -326,6 +334,7 @@ test "captureStacks interrupts a running interpreter and copies every thread's s
                                 frames[0].name == self.read and hasFrame(frames, self.deep))
                                 self.saw_parked = true;
                         }
+                        if (self.saw_running and self.saw_parked) self.saw_both.store(true, .release);
                     },
                 }
                 _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 100_000 }, null);
@@ -342,7 +351,6 @@ test "captureStacks interrupts a running interpreter and copies every thread's s
     };
     defer watch.buf.deinit(mem);
 
-    const thread = try std.Thread.spawn(.{}, Watch.run, .{&watch});
     // Allocates in the loop, so samples also race collections. Under gc-stress every
     // allocation collects, so far fewer iterations take as long.
     const iterations = if (@import("build_options").gc_stress) "20_000" else "300_000";
@@ -359,18 +367,31 @@ test "captureStacks interrupts a running interpreter and copies every thread's s
         \\  end
         \\end
         \\def outer = spin
-        \\r, w = IO.pipe
-        \\t = Thread.new { deep(2, r) }
+        \\r, $w = IO.pipe
+        \\$t = Thread.new { deep(2, r) }
         \\Thread.pass
-        \\outer
-        \\w.write "x"
-        \\w.close
-        \\t.join
     );
-    watch.stop.store(true, .release);
-    thread.join();
 
-    try testing.expect(watch.ok > 0);
+    const thread = try std.Thread.spawn(.{}, Watch.run, .{&watch});
+    {
+        defer {
+            watch.stop.store(true, .release);
+            thread.join();
+        }
+        // Under gc-stress nearly every sample lands in a collection, so one round may
+        // not leave enough of them to see both threads.
+        for (0..50) |_| {
+            _ = try proc.evalString(mem, "outer");
+            if (watch.saw_both.load(.acquire)) break;
+        }
+        _ = try proc.evalString(mem,
+            \\$w.write "x"
+            \\$w.close
+            \\$t.join
+        );
+    }
+
+    errdefer std.debug.print("{d} samples, {d} more during collections, {d} unanswered\n", .{ watch.ok, watch.gc, watch.unanswered });
     try testing.expect(watch.saw_running);
     try testing.expect(watch.saw_parked);
 }
