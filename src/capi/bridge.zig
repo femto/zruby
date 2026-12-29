@@ -1329,8 +1329,9 @@ fn sendWithKeywords(rt: *Runtime, recv_arg: Value, id: SymbolId, c_args: []const
     const positional = scope.holdRef(try RArray.init(rt, c_args.len - 1, rt.cArray));
     for (c_args[0 .. c_args.len - 1]) |a| positional.get().cast(RArray).pushPresized(rt.heap, toVal(rt, a));
     const kw = scope.holdRef(toVal(rt, c_args[c_args.len - 1]));
+    const send_kw_id = try rt.intern("__send_kw");
     const zruby = rt.lookupConstant("ZRuby") orelse return rt.raiseWith(rt.eRuntimeError, "ZRuby module missing");
-    return rt.dispatchWithBlock(try rt.intern("__send_kw"), zruby, &.{ recv.get(), rt.id2sym(id), positional.get(), kw.get() }, blk.get());
+    return rt.dispatchWithBlock(send_kw_id, zruby, &.{ recv.get(), rt.id2sym(id), positional.get(), kw.get() }, blk.get());
 }
 
 pub export fn rb_check_funcall(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
@@ -4091,10 +4092,12 @@ fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: us
 /// `rb_iter_break_value`: leave the innermost `rb_block_call` with `val`.
 pub export fn rb_iter_break_value(c_val: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
-    const tag = rt.id2sym(unwrapIntern(rt, iter_break_tag));
+    const tag_id = unwrapIntern(rt, iter_break_tag);
+    const throw_id = unwrapIntern(rt, "throw");
+    const tag = rt.id2sym(tag_id);
     for (rt.vm.ec.catch_tags.items) |entry| {
         if (entry.tag == tag) {
-            _ = unwrap(rt, rt.funcall(rt.mKernel, unwrapIntern(rt, "throw"), &.{ tag, toVal(rt, c_val) }));
+            _ = unwrap(rt, rt.funcall(rt.mKernel, throw_id, &.{ tag, toVal(rt, c_val) }));
             unreachable;
         }
     }

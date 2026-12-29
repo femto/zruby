@@ -702,7 +702,9 @@ pub const DynamicSymbolTable = struct {
 
     pub fn liveCount(self: *DynamicSymbolTable) u32 {
         var n: u32 = 0;
-        for (self.slots()) |k| n += @intFromBool(k.isHeapObject());
+        for (self.slots()) |*slot| {
+            n += @intFromBool(@atomicLoad(Value, slot, .acquire).isHeapObject());
+        }
         return n;
     }
 

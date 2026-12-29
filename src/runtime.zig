@@ -3825,8 +3825,17 @@ pub const Runtime = struct {
     /// Prefer `dispatch` with a cached `SymbolId` on a hot path: the intern here
     /// is a table lookup *and* the one allocation callers have to hold across.
     pub fn callRuby(self: *Runtime, recv: Value, name: []const u8, args: []const Value) Error!Value {
+        if (self.shared.symbols.lookup(name)) |id| return self.dispatch(id, recv, args);
+        const scope = self.newScope();
+        defer scope.release();
+        const held_recv = scope.holdRef(recv);
+        var held_args: [16]handle.Ref = undefined;
+        std.debug.assert(args.len <= held_args.len);
+        for (args, 0..) |a, i| held_args[i] = scope.holdRef(a);
         const id = try self.intern(name);
-        return self.dispatch(id, recv, args);
+        var moved: [16]Value = undefined;
+        for (0..args.len) |i| moved[i] = held_args[i].get();
+        return self.dispatch(id, held_recv.get(), moved[0..args.len]);
     }
 
     const Interrupt = struct {
