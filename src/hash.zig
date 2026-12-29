@@ -1737,7 +1737,7 @@ test "a frozen hash raises FrozenError from every mutator" {
         \\ h.freeze
         \\ h[3] = 4
     );
-    try testing.expectEqualStrings("can't modify frozen Hash", aset.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Hash: {1 => 2}", aset.getMessage().?.slice());
 
     // `compare_by_identity` counts as a mutation: it rehashes the table, so a frozen
     // hash refuses it the same way CRuby does.
@@ -1746,7 +1746,7 @@ test "a frozen hash raises FrozenError from every mutator" {
         \\ h.freeze
         \\ h.compare_by_identity
     );
-    try testing.expectEqualStrings("can't modify frozen Hash", rehash.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Hash: {1 => 2}", rehash.getMessage().?.slice());
 
     // Reading is not mutating.
     const ret = try vm.evalString(mem,
@@ -3157,7 +3157,7 @@ test "Hash#delete raises on a frozen hash even when the key is absent" {
     defer vm.deinit(mem);
 
     const ex = try vm.expectRaises(mem, vm.eFrozenError(), "x = {}.freeze; x.delete(1)");
-    try testing.expectEqualStrings("can't modify frozen Hash", ex.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Hash: {}", ex.getMessage().?.slice());
 }
 
 test "Hash#compare_by_identity: content-equal strings become distinct keys, and it rehashes" {
@@ -3395,7 +3395,7 @@ test "Hash#merge!: a frozen receiver raises before the arguments are looked at" 
 
     // Nothing is copied in here, so only the up-front check can raise.
     const ex = try vm.expectRaises(mem, vm.eFrozenError(), "{}.freeze.merge!");
-    try testing.expectEqualStrings("can't modify frozen Hash", ex.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Hash: {}", ex.getMessage().?.slice());
 }
 
 test "Hash#merge!: an argument that is not a hash goes through to_hash" {

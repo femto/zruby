@@ -7,7 +7,7 @@ class Range
   # @frozen
   #: (untyped, untyped, ?boolish) -> void
   private def initialize b, e, exclude_end = false
-    raise FrozenError, "can't modify frozen Range: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     unless b.nil? || e.nil?
       c = b <=> e
       raise ArgumentError, "bad value for range" if c.nil?
@@ -18,7 +18,7 @@ class Range
   # @frozen
   #: (Range) -> self
   private def initialize_copy orig
-    raise FrozenError, "can't modify frozen Range: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_range_init(self, orig.begin, orig.end, orig.exclude_end?, false)
     self
   end

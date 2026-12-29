@@ -74,12 +74,13 @@ pub const Builtin = struct {
 
 pub const base_table = [_]Builtin{
     Builtin.of("address_of", addressOf, .top),
+    Builtin.of("rb_check_frozen", checkFrozen, .initOne(.nil)),
     Builtin.of("rb_builtin_ary_push", RArray.arrayPush, .top),
     Builtin.of("rb_builtin_ary_concat", RArray.arrayConcat, .top),
     Builtin.of("rb_ary_new_capa", RArray.builtinAryNewCapa, .initOne(.array)),
     Builtin.of("rb_ary_set_len", RArray.builtinArySetLen, .initOne(.array)),
-    Builtin.of("rb_ary_append_slice", RArray.builtinAryAppendSlice, .initOne(.array)).leaf(),
-    Builtin.of("rb_ary_rotate_bang", RArray.builtinAryRotateBang, .initOne(.array)).leaf(),
+    Builtin.of("rb_ary_append_slice", RArray.builtinAryAppendSlice, .initOne(.array)),
+    Builtin.of("rb_ary_rotate_bang", RArray.builtinAryRotateBang, .initOne(.array)),
     Builtin.of("rb_builtin_io_write", io.builtinIoWrite, .top),
     Builtin.of("rb_builtin_io_copy_stream", io.builtinIoCopyStream, .top),
     Builtin.of("rb_builtin_io_read", io.builtinIoRead, .top),
@@ -1000,6 +1001,12 @@ pub fn indexOf(tbl: []const Builtin, name: []const u8) ?u16 {
         if (std.mem.eql(u8, b.name, name)) return @intCast(i);
     }
     return null;
+}
+
+/// `Primitive.rb_check_frozen(obj)`: raises a `FrozenError` if `obj` is frozen.
+fn checkFrozen(rt: *Runtime, obj: Value) Error!Value {
+    if (obj.isFrozen()) return rt.raiseFrozen(obj);
+    return Value.qnil;
 }
 
 /// `Primitive.address_of(obj)` — `obj`'s current heap address as an Integer, for

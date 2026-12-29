@@ -379,7 +379,7 @@ pub fn primConvert(rt: *Runtime, self: Value, input: Value, output: Value, offse
     const held_in = scope.holdRef(input);
     const c = try get(rt, held_self.get());
     if (held_out.get().isFrozen())
-        return rt.raisef(rt.eFrozenError, "can't modify frozen String: {s}", .{held_out.get().cast(RString).slice()});
+        return rt.raiseFrozen(held_out.get());
 
     const out_len = held_out.get().cast(RString).slice().len;
     const offset: i64 = if (offset_v.isNil()) @intCast(out_len) else offset_v.toInt();
@@ -419,7 +419,7 @@ pub fn primConvert(rt: *Runtime, self: Value, input: Value, output: Value, offse
     try RString.appendRaw(rt, held_out.get(), produced.items);
     if (src) |s| {
         if (held_in.get().isFrozen())
-            return rt.raisef(rt.eFrozenError, "can't modify frozen String: {s}", .{held_in.get().cast(RString).slice()});
+            return rt.raiseFrozen(held_in.get());
         const rest = s[in_pos..];
         _ = try RString.builtinStrSetLen(rt, held_in.get(), Value.fromInt(0));
         try RString.appendRaw(rt, held_in.get(), rest);

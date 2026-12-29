@@ -111,6 +111,7 @@ pub const RException = struct {
         if (args.len > 1) {
             return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 0..1)", .{args.len});
         }
+        if (recv.isFrozen()) return rt.raiseFrozen(recv);
         rt.heap.writeRef(recv, &recv.cast(RException).message, if (args.len == 1) args[0] else Value.qnil);
         return Value.qnil;
     }

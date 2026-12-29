@@ -291,7 +291,7 @@ class Random
   #: (*untyped) -> self
   def initialize *args
     raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)" if args.length > 1
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_random_seed_set(self, args.empty? ? nil : Random.__send__(:to_seed, args[0]))
     self
   end
@@ -326,7 +326,7 @@ class Random
   #: (Random) -> self
   def initialize_copy orig
     return self if equal?(orig)
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise TypeError, "initialize_copy should take same class object" unless self.class.equal?(orig.class)
     Primitive.rb_random_copy(self, orig)
   end

@@ -213,6 +213,7 @@ class Exception
   # @frozen
   #: (untyped) -> (Array[String] | Array[Thread::Backtrace::Location] | nil)
   def set_backtrace bt
+    Primitive.rb_check_frozen(self)
     bad = "backtrace must be an Array of String or an Array of Thread::Backtrace::Location"
     if bt.nil?
       Primitive.rb_exc_set_backtrace(self, nil, false)

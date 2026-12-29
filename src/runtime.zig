@@ -4630,8 +4630,9 @@ pub const Runtime = struct {
         return self.raiseNameError("eNoMethodError", msg, id, recv);
     }
 
-    /// `FrozenError`. CRuby appends `: <recv.inspect>`; supplied only where it costs
-    /// no dispatch, since calling `inspect` from a raise path re-enters Ruby.
+    /// `FrozenError`, naming `recv`'s class and what it inspects as. That runs Ruby, and what
+    /// it raises replaces the error. The error is always raised, so no caller has to care
+    /// about its registers: a handler reads none.
     pub fn raiseFrozen(self: *Runtime, recv_in: Value) Error {
         const scope = self.newScope();
         defer scope.release();
@@ -4640,40 +4641,28 @@ pub const Runtime = struct {
         else
             recv_in);
 
-        const r = recv.get();
-        var msg_buf: [256]u8 = undefined;
-        var sym_out: std.ArrayList(u8) = .empty;
-        defer sym_out.deinit(self.mem);
-        const msg_slice: []const u8 = blk: {
-            if (r.isClass() or r.isModule()) {
-                var name_buf: [128]u8 = undefined;
-                break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}: {s}", .{
-                    self.nameOfClassOf(r),
-                    r.cast(RClass).class2name(&name_buf),
-                }) catch "can't modify frozen object";
-            }
-            if (r == Value.qnil) break :blk "can't modify frozen NilClass: nil";
-            if (r == Value.qtrue) break :blk "can't modify frozen TrueClass: true";
-            if (r == Value.qfalse) break :blk "can't modify frozen FalseClass: false";
-            if (r.isFixnum()) break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen Integer: {d}", .{r.toInt()}) catch "can't modify frozen Integer";
-            if (r.isSymbol()) {
-                try sym_out.appendSlice(self.mem, "can't modify frozen Symbol: ");
-                _ = try primitive.formatSymbolInspect(self, r.toSymbolId(), &sym_out);
-                break :blk sym_out.items;
-            }
-            if (r == self.top_self) break :blk "can't modify frozen Object: main";
-            if (r.isLayout(.object)) {
-                const cname = self.nameOfClassOf(r);
-                break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}: #<{s}:0x{x:0>16}>", .{
-                    cname,
-                    cname,
-                    r.raw(),
-                }) catch "can't modify frozen object";
-            }
-            break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen {s}", .{self.nameOfClassOf(r)}) catch "can't modify frozen object";
-        };
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(self.mem);
+        const to_s = try self.intern("to_s");
+        const inspect = try self.intern("inspect");
+        const class_name = try self.dispatch(to_s, self.realClassOf(recv.get()), &.{});
+        try text.appendSlice(self.mem, "can't modify frozen ");
+        if (class_name.isString()) try text.appendSlice(self.mem, class_name.cast(RString).slice());
+        try text.appendSlice(self.mem, ": ");
 
-        const msg = scope.holdRef(try self.newString(msg_slice));
+        // An `inspect` that modifies the object would come back here forever.
+        const mid = Value.fromSymbolId(try self.intern("frozen_object"));
+        const context = self.ec();
+        if (try context.recursionPush(self.mem, mid, recv.get(), .qnil)) {
+            defer context.recursionPop(mid, recv.get(), .qnil);
+            const inspected = scope.holdRef(try self.dispatch(inspect, recv.get(), &.{}));
+            if (!inspected.get().isString()) inspected.set(try self.dispatch(to_s, inspected.get(), &.{}));
+            if (inspected.get().isString()) try text.appendSlice(self.mem, inspected.get().cast(RString).slice());
+        } else {
+            try text.appendSlice(self.mem, " ...");
+        }
+
+        const msg = scope.holdRef(try self.newString(text.items));
         const exc = scope.holdRef(try @import("exception.zig").RException.init(self, self.eFrozenError, msg.get()));
         const id_recv = try self.intern("@receiver");
         try exc.get().writeIvar(self, id_recv, recv.get());
@@ -5182,7 +5171,7 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
         \\ m = []
         \\ begin; o.instance_variable_set(:@b, 2); rescue => e; c << e.class; m << e.message; end
         \\ begin; o.instance_variable_set(:@a, 3); rescue => e; c << e.class; m << e.message; end
-        \\ re = /\Acan't modify frozen Object: #<Object:0x[0-9a-f]{16}>\z/
+        \\ re = /\Acan't modify frozen Object: #<Object:0x[0-9a-f]{16} @a=1>\z/
         \\ [c.length, c[0], re.match?(m[0]), c[1], re.match?(m[1]),
         \\  o.instance_variable_get(:@a), o.instance_variable_get(:@b), o.frozen?]
     )).cast(RArray);
@@ -5199,7 +5188,7 @@ test "a frozen receiver raises FrozenError on an ivar store, and keeps the ivars
     try testing.expectEqual(Value.qtrue, try out.get(7));
 }
 
-test "FrozenError names the receiver where that costs no dispatch" {
+test "FrozenError names the receiver" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
@@ -5207,8 +5196,7 @@ test "FrozenError names the receiver where that costs no dispatch" {
     // `realClassOf` skips the metaclass, so a class reports `Class` and a module
     // `Module` — the same pair CRuby prints. Immediates are frozen by construction,
     // so they reach the same raise; nil is top-level `self`, which makes `@a = 1` at
-    // the top level this error. No inspect suffix on the Integer: naming it would
-    // need a dispatch.
+    // the top level this error.
     const out = (try vm.evalString(mem,
         \\ class Sealed; end
         \\ Sealed.freeze

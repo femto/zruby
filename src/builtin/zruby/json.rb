@@ -128,7 +128,7 @@ module ZRuby
             raise TypeError, "can't convert #{opts.class} into Hash"
           end
         end
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         unknown = []
         opts.each do |key, value|
           case key
@@ -160,43 +160,43 @@ module ZRuby
 
       #: (untyped) -> String
       def indent= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @indent = State.__string(value)
       end
 
       #: (untyped) -> String
       def space= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @space = State.__string(value)
       end
 
       #: (untyped) -> String
       def space_before= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @space_before = State.__string(value)
       end
 
       #: (untyped) -> String
       def object_nl= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @object_nl = State.__string(value)
       end
 
       #: (untyped) -> String
       def array_nl= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @array_nl = State.__string(value)
       end
 
       #: (untyped) -> Integer
       def max_nesting= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @max_nesting = value ? Primitive.coerce_to(value, :long) : 0
       end
 
       #: (untyped) -> Integer
       def depth= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         d = value ? Primitive.coerce_to(value, :int) : 0
         raise ArgumentError, "depth must be >= 0 (got #{d})" if d < 0
         raise ArgumentError, "depth is too large (got #{d})" if d > 2147483647
@@ -205,7 +205,7 @@ module ZRuby
 
       #: (untyped) -> Integer
       def buffer_initial_length= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         n = Primitive.coerce_to(value, :int)
         @buffer_initial_length = n if n > 0
         @buffer_initial_length
@@ -213,13 +213,13 @@ module ZRuby
 
       #: (untyped) -> untyped
       def as_json= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @as_json = State.__as_json(value)
       end
 
       #: (untyped) -> untyped
       def sort_keys= value
-        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+        Primitive.rb_check_frozen(self)
         @sort_keys = State.__sort_keys(value)
       end
 

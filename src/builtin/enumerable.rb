@@ -584,7 +584,7 @@ module Enumerable
       out = {}
     else
       out = Primitive.coerce_to(hash, :hash)
-      raise FrozenError.new("can't modify frozen #{out.class}: #{out.inspect}", receiver: out) if Primitive.rb_obj_frozen_p(out)
+      Primitive.rb_check_frozen(out)
     end
     each do |item, argc|
       Primitive.pack_args

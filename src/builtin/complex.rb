@@ -555,7 +555,7 @@ class Complex
   # @frozen
   #: (Array[Numeric]) -> Complex
   def marshal_load a
-    raise FrozenError, "can't modify frozen Complex: #{self}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise ArgumentError, "wrong number of arguments" unless a.is_a?(Array) && a.size == 2
     @real = canonical(a[0])
     @imaginary = canonical(a[1])

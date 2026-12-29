@@ -162,7 +162,7 @@ test "Struct errors are CRuby's" {
         \\ raised { pt.x = 1 }, raised { K.new(1) }, raised { K.new(b: 1) },
         \\ raised { Struct.new(:a, :a) }, raised { Struct.new(:a=) }, raised { Struct.new("foo") }].inspect
     ,
-        \\["ArgumentError: struct size differs", "IndexError: offset 2 too large for struct(size:2)", "IndexError: offset -3 too small for struct(size:2)", "NameError: no member 'z' in struct", "FrozenError: can't modify frozen Point", "ArgumentError: wrong number of arguments (given 1, expected 0)", "ArgumentError: unknown keywords: b", "ArgumentError: duplicate member: a", "ArgumentError: invalid struct member: a=", "NameError: identifier foo needs to be constant"]
+        \\["ArgumentError: struct size differs", "IndexError: offset 2 too large for struct(size:2)", "IndexError: offset -3 too small for struct(size:2)", "NameError: no member 'z' in struct", "FrozenError: can't modify frozen Point: #<struct Point x=1, y=2>", "ArgumentError: wrong number of arguments (given 1, expected 0)", "ArgumentError: unknown keywords: b", "ArgumentError: duplicate member: a", "ArgumentError: invalid struct member: a=", "NameError: identifier foo needs to be constant"]
     );
 }
 

@@ -1314,10 +1314,10 @@ test "Array#shift raises on a frozen array, empty or not" {
     // The modify check comes first, so an empty frozen array raises instead of
     // answering nil. Unlike `delete`, which only raises when it would remove one.
     const empty = try vm.expectRaises(mem, vm.eFrozenError(), "[].freeze.shift");
-    try testing.expectEqualStrings("can't modify frozen Array", empty.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Array: []", empty.getMessage().?.slice());
 
     const full = try vm.expectRaises(mem, vm.eFrozenError(), "[1].freeze.shift");
-    try testing.expectEqualStrings("can't modify frozen Array", full.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Array: [1]", full.getMessage().?.slice());
 }
 
 test "Array#shift keeps its order across both of its strategies" {
@@ -1538,7 +1538,7 @@ test "Array#delete raises on a frozen array only when it would remove something"
     defer vm.deinit(mem);
 
     const ex = try vm.expectRaises(mem, vm.eFrozenError(), "x = [1].freeze; x.delete(1)");
-    try testing.expectEqualStrings("can't modify frozen Array", ex.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Array: [1]", ex.getMessage().?.slice());
 }
 
 test "Array#[] with a range answers the slice it covers" {
@@ -1608,14 +1608,14 @@ test "a frozen array raises FrozenError from every mutator" {
     defer vm.deinit(mem);
 
     const push = try vm.expectRaises(mem, vm.eFrozenError(), "x = [1].freeze; x << 2");
-    try testing.expectEqualStrings("can't modify frozen Array", push.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Array: [1]", push.getMessage().?.slice());
 
     const assign = try vm.expectRaises(mem, vm.eFrozenError(), "x = [1].freeze; x[0] = 2");
-    try testing.expectEqualStrings("can't modify frozen Array", assign.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Array: [1]", assign.getMessage().?.slice());
 
     // Frozen is checked ahead of the no-argument shortcut, so this raises too.
     const unshift = try vm.expectRaises(mem, vm.eFrozenError(), "x = [1].freeze; x.unshift");
-    try testing.expectEqualStrings("can't modify frozen Array", unshift.getMessage().?.slice());
+    try testing.expectEqualStrings("can't modify frozen Array: [1]", unshift.getMessage().?.slice());
 }
 
 test "an array grows past its initial capacity, preserving its elements" {

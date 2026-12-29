@@ -395,7 +395,7 @@ class Set
 
   #: (String) -> void
   def modify_check iterating_message
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise RuntimeError, iterating_message if Primitive.rb_set_iter_lev(self, 0) > 0
   end
 

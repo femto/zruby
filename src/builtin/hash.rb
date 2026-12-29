@@ -99,7 +99,7 @@ class Hash
   # @frozen
   #: (*untyped, ?capacity: Integer?) ?{ (Hash, untyped) -> untyped } -> self
   def initialize *args, capacity: nil, &block
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     if args.length > 1
       raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)"
     end
@@ -131,7 +131,7 @@ class Hash
   # @frozen
   #: (untyped) -> untyped
   def default= value
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_hash_set_default(self, value, false)
   end
 
@@ -144,7 +144,7 @@ class Hash
   # @frozen
   #: (untyped) -> untyped
   def default_proc= proc_or_nil
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     if proc_or_nil.nil?
       Primitive.rb_hash_set_default(self, nil, false)
       return nil
@@ -512,7 +512,7 @@ class Hash
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator)
   def delete_if
     return to_enum(:delete_if) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
     i = 0
@@ -529,7 +529,7 @@ class Hash
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator | nil)
   def reject!
     return to_enum(:reject!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     n = size
     delete_if { |k, v| yield(k, v) }
     size == n ? nil : self
@@ -539,7 +539,7 @@ class Hash
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator)
   def keep_if
     return to_enum(:keep_if) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
     i = 0
@@ -556,7 +556,7 @@ class Hash
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator | nil)
   def select!
     return to_enum(:select!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     n = size
     keep_if { |k, v| yield(k, v) }
     size == n ? nil : self
@@ -574,7 +574,7 @@ class Hash
   # @frozen
   #: () -> Hash?
   def compact!
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     n = size
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
@@ -656,7 +656,7 @@ class Hash
     else
       trans = coerce_to_hash(args[0])
     end
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     return self if empty?
     pairs = []
     each { |k, v| pairs << k << v }
@@ -698,7 +698,7 @@ class Hash
   #: () ?{ (untyped) -> untyped } -> (self | Enumerator)
   def transform_values!
     return to_enum(:transform_values!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
     i = 0
@@ -775,7 +775,7 @@ class Hash
   def merge! *others
     # CRuby checks the receiver before it looks at the arguments, so a frozen
     # hash raises even when there is nothing to copy in.
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
 
     resolve = block_given?
     others.each do |other|
@@ -803,7 +803,7 @@ class Hash
   # @frozen
   #: (untyped) -> self
   def replace orig
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     orig = coerce_to_hash(orig)
     return self if equal? orig
     Primitive.rb_hash_initialize_copy self, orig
@@ -816,7 +816,7 @@ class Hash
   #: (untyped) -> self
   def initialize_copy orig
     return self if equal? orig
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise TypeError, "initialize_copy should take same class object" unless self.class.equal? orig.class
     Primitive.rb_hash_initialize_copy self, orig
     self
