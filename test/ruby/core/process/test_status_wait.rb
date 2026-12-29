@@ -35,8 +35,29 @@ class TestProcessStatusWait < ZRuby::TestCase
     assert_equal nil, Process::Status.wait(pid, Process::WNOHANG)
     writer.close
     assert_equal pid, Process::Status.wait(pid).pid
+    pid = nil
   ensure
     reader.close
+    writer.close
+    Process.wait(pid) if pid
+  end
+
+  # Unlike Process.wait, which raises Errno::EINVAL.
+  def test_invalid_flags
+    pid = fork { exit! 0 }
+    assert_equal(-1, Process::Status.wait(pid, 0x4000).pid)
+  ensure
+    Process.wait(pid)
+  end
+
+  def test_a_subclass
+    assert_same Process::Status, Class.new(Process::Status).wait.class
+  end
+
+  def test_a_status_is_frozen
+    assert_predicate Process::Status.wait, :frozen?
+    Process.wait(fork { exit! 0 })
+    assert_predicate $?, :frozen?
   end
 
   def test_a_wrong_argument
