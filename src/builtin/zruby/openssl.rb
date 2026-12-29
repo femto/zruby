@@ -407,6 +407,13 @@ module ZRuby
         @data = "".b
       end
 
+      #: (HMAC) -> self
+      def initialize_copy orig
+        super
+        @data = @data.dup
+        self
+      end
+
       #: (untyped) -> self
       def update data
         @data << OpenSSL.__coerce_str(data).b

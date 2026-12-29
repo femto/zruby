@@ -291,6 +291,15 @@ class Proc
   end
 
   # @frozen
+  #: () -> Binding
+  def binding
+    if Primitive.rb_is_symbol_proc(self) || !Primitive.rb_getiv(self, :__method__).nil?
+      raise ArgumentError, "Can't create Binding from C level Proc"
+    end
+    Primitive.rb_proc_binding(self)
+  end
+
+  # @frozen
   #: (?untyped) -> Proc
   def curry arity = nil
     variadic = self.arity < 0

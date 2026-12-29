@@ -202,6 +202,8 @@ pub const ObjectKeyOps = struct {
         const k = scope.holdRef(key);
 
         const answer = try ctx.rt.dispatch(.hash, k.get(), &.{});
+        // A `hash` built with shifts and ors (`IPAddr#hash`) can overflow to a bignum.
+        if (answer.isBignum()) return bignum.hash(answer);
         if (!answer.isFixnum()) {
             return ctx.rt.raisef(ctx.rt.eTypeError, "hash must return an Integer, got {s}", .{
                 ctx.rt.nameOfClassOf(answer),

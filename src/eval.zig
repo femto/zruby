@@ -9,6 +9,7 @@ const RArray = @import("array.zig").RArray;
 const object = @import("object.zig");
 const RObject = object.RObject;
 const RISeq = @import("iseq.zig").RISeq;
+const line_program = @import("line_program.zig");
 const method_mod = @import("method.zig");
 const RBlock = method_mod.RBlock;
 const RCRef = method_mod.RCRef;
@@ -75,6 +76,33 @@ pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize, line: i64) Error!Val
     else
         Value.fromSymbolId(iseq.origin_path);
     return newBinding(rt, recv.get(), method_mod.codeCref(code.get()), block.get(), code.get(), env.get(), file, Value.fromInt(line));
+}
+
+/// `Primitive.rb_proc_binding(proc)`: a binding over the scope `proc` was made in,
+/// so it sees that scope's locals and not the proc's own parameters.
+pub fn primitiveProcBinding(rt: *Runtime, blk_in: Value) Error!Value {
+    if (blk_in.cast(RBlock).iseq.cast(RISeq).trusted)
+        return rt.raiseWith(rt.eArgumentError, "Can't create Binding from C level Proc");
+    const scope = rt.newScope();
+    defer scope.release();
+    const blk = scope.holdRef(blk_in);
+    try rt.vm.escapeChain(blk.get());
+    const level = rt.vm.outerLevel(blk.get()) orelse
+        return rt.raiseWith(rt.eArgumentError, "Can't create Binding from C level Proc");
+    const code = scope.holdRef(level.code);
+    const env = scope.holdRef(level.env);
+    const outer_block = scope.holdRef(blk.get().cast(RBlock).block);
+    if (outer_block.get().isLayout(.block)) outer_block.set(try rt.vm.reifyBlock(outer_block.get()));
+    const b = blk.get().cast(RBlock);
+    const iseq = b.iseq.cast(RISeq);
+    var line: i64 = 0;
+    var file: Value = .qnil;
+    if (iseq.origin_len != 0) {
+        file = Value.fromSymbolId(iseq.origin_path);
+        var it: line_program.Iterator = .{ .program = iseq.originProgram() };
+        if (it.next()) |row| line = row.line;
+    }
+    return newBinding(rt, b.self, b.cref, outer_block.get(), code.get(), env.get(), file, Value.fromInt(line));
 }
 
 /// `Primitive.rb_binding_extend(binding)`, which an `eval` through a binding calls

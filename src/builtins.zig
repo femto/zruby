@@ -4017,6 +4017,23 @@ test "Hash: String's hash shortcut goes on the layout and eql? on the exact clas
     ));
 }
 
+test "Hash: a hash method may return a bignum" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
+        \\class Wide
+        \\  attr_reader :n
+        \\  def initialize(n) = @n = n
+        \\  def hash = (2**64 + n)
+        \\  def eql?(other) = n == other.n
+        \\end
+        \\h = { Wide.new(1) => :a }
+        \\h[Wide.new(1)] == :a && h[Wide.new(2)].nil? && [Wide.new(3), Wide.new(3)].uniq.size == 1
+    ));
+}
+
 test "Hash: a raising or non-Integer hash surfaces as an exception at the call site" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
@@ -4205,6 +4222,24 @@ test "RBS annotations aren't checked when ZRUBY_RELAXED is set" {
         \\u.f(:sym).inspect
     );
     try testing.expectEqualStrings(":sym", v.cast(RString).slice());
+}
+
+test "RBS annotations don't warn or clash when ZRUBY_RELAXED is set" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    vm.setRelaxed();
+
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
+        \\$w = []
+        \\def Warning.warn msg, category: nil
+        \\  $w << msg
+        \\end
+        \\eval "class RelaxedAttrs\n#: Array[{ () -> void }]\nattr_reader :callbacks\nend"
+        \\eval "h = Hash.new { |hash, k| hash[k] = [] } #: Hash[Integer, Array[untyped]]"
+        \\eval "class RelaxedClash\n#: Integer\nattr_reader :n\n#: String\nattr_writer :n\nend"
+        \\$w.empty?
+    ));
 }
 
 test "a bare builtin type means the builtin, and a shadowing constant is fatal" {

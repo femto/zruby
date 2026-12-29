@@ -5042,7 +5042,9 @@ pub const VM = struct {
             },
             .ldrlayout => {
                 const x: ParamLayout = @bitCast(word);
-                regs[x.dst] = self.incomingCallInfo(fp);
+                // A frame a `...` site pushed sees that site, which names no keywords:
+                // read them off the call it forwards.
+                regs[x.dst] = self.forwardedCall(fp);
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);

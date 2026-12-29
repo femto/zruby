@@ -273,6 +273,8 @@ Foo.new.hi
 
 Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizations on local variables that CRuby cannot.
 
+Similarly, `Proc#binding` sees the snapshot of uncaptured locals captured when the proc was created; writes through `Proc#binding` (such as `local_variable_set`) or writes in the defining scope after the proc was created do not sync with uncaptured SSA local variables.
+
 ### `$~` is a local variable
 
 ZRuby treats `$~` as a hidden local variable of the method that uses it, and

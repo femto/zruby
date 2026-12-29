@@ -1,2 +1,0 @@
-fails:Process.exec flushes STDOUT upon exit when it's not set to sync
-fails:Process.exec flushes STDERR upon exit when it's not set to sync
