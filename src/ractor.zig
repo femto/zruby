@@ -680,6 +680,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     const ractor = rt.ractor_obj.cast(RRactor);
     ractor.body = Value.qnil;
     ractor.args = Value.qnil;
+    rt.runDeadFinalizers();
     rt.shared.retireRactor(rt, rt);
 
     // No longer in the barrier, so nothing below may touch the heap.
