@@ -310,14 +310,24 @@ pub const RException = struct {
 
     /// `Exception#message`: whatever `to_s` returns.
     fn excMessage(rt: *Runtime, recv: Value) Error!Value {
-        return rt.callRuby(recv, "to_s", &.{});
+        const scope = rt.newScope();
+        defer scope.release();
+        const exc = scope.holdRef(recv);
+        const to_s = try rt.intern("to_s");
+        return rt.dispatch(to_s, exc.get(), &.{});
     }
 
     /// `Exception#to_s`: the message as a String, or with none, the class's name.
     fn excToS(rt: *Runtime, recv: Value) Error!Value {
         const message = recv.cast(RException).message;
         if (message.isString()) return message;
-        if (!message.isNil() and message != Value.absent) return rt.callRuby(rt.mKernel, "String", &.{message});
+        if (!message.isNil() and message != Value.absent) {
+            const scope = rt.newScope();
+            defer scope.release();
+            const held = scope.holdRef(message);
+            const string = try rt.intern("String");
+            return rt.dispatch(string, rt.mKernel, &.{held.get()});
+        }
         const class = rt.realClassOf(recv).cast(RClass);
         if (class.classpath.isHeapObject()) return RString.initFrom(rt, class.classpath, rt.cString);
         var buf: [128]u8 = undefined;
