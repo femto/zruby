@@ -2115,7 +2115,7 @@ pub fn primReachableObjectsFrom(rt: *Runtime, from: Value) Error!Value {
         arr: *RArray,
 
         fn f(c: *@This(), slot: *Value) void {
-            for (c.arr.buf.cast(ArrayBuffer).slice()) |v| {
+            for (c.arr.slice()) |v| {
                 if (v == slot.*) return;
             }
             c.arr.pushPresized(c.heap, slot.*);

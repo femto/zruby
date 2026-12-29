@@ -2570,7 +2570,7 @@ pub const VM = struct {
                     }
                 }
             } else if (info.flags.has_splat and info.argc == 2 and regs[1].isArray()) {
-                const elems = regs[1].cast(RArray).buf.cast(ArrayBuffer).slice();
+                const elems = regs[1].cast(RArray).slice();
                 if (elems.len >= 1 and elems.len <= lir.max_args and elems[0].trySymbolId() != null and sp + 1 + frame_header_len <= self.ec.stack.len) {
                     const target_id = elems[0].trySymbolId().?;
                     if (self.rt.findMethodWithCref(regs[0], target_id, frame_cref)) |entry| {
@@ -4058,9 +4058,7 @@ pub const VM = struct {
                     }
                 } else if (comptime op == .binopi_shl) {
                     if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
-                        const buf = lhs.cast(RArray).buf.cast(ArrayBuffer);
-                        if (buf.start + buf.len < buf.cap) {
-                            buf.push(self.rt.heap, Value.fromInt(x.rhs));
+                        if (lhs.cast(RArray).pushInRoom(self.rt.heap, Value.fromInt(x.rhs))) {
                             regs[x.dst] = lhs;
                             pc += 1;
                             word = v.fetch(publish, pc);
@@ -6088,10 +6086,7 @@ pub const BinOp = bitpack struct(u64) { op: Op, ci: u16, dst: u8, lhs: u8, rhs: 
 /// root shape has no declared element type.
 inline fn pushInPlace(rt: *Runtime, ary: Value, val: Value) bool {
     if (ary.isFrozen() or ary.header().shape().id != .root) return false;
-    const buf = ary.cast(RArray).buf.cast(ArrayBuffer);
-    if (buf.start + buf.len >= buf.cap) return false;
-    buf.push(rt.heap, val);
-    return true;
+    return ary.cast(RArray).pushInRoom(rt.heap, val);
 }
 
 inline fn isBinOp(op: Op) bool {
