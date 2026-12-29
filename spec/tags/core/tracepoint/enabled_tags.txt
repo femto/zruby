@@ -1,2 +1,0 @@
-fails:TracePoint#enabled? returns true when current status of the trace is enable
-fails:TracePoint#enabled? returns false when current status of the trace is disabled

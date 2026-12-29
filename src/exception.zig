@@ -264,6 +264,7 @@ pub const RException = struct {
         try setupCause(rt, held_exc.get(), explicit_cause, is_bare_reraise.isTruthy());
         rt.ec().errinfo = held_exc.get();
         rt.ec().skip_backtrace_frame = skip_frame.isTruthy();
+        if (rt.trace_events != 0) rt.ec().trace.raised = true;
         return error.RubyException;
     }
 

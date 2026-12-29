@@ -136,6 +136,7 @@ const symbol = @import("../../symbol.zig");
 const SymbolId = symbol.SymbolId;
 const SymbolTable = symbol.SymbolTable;
 const Compiler = @import("../../frontend/compiler.zig").Compiler;
+const trace = @import("../../trace.zig");
 const handle = @import("../../handle.zig");
 const bridge = @import("../../capi/bridge.zig");
 const HandlePool = @import("../../capi/handle_pool.zig").HandlePool;
@@ -169,6 +170,7 @@ pub const ExecutionContext = struct {
     /// The exception in flight, or nil.
     errinfo: Value = .qnil,
     skip_backtrace_frame: bool = false,
+    trace: trace.State = .{},
 
     pub const CatchTag = struct { tag: Value, fp: usize };
 
@@ -209,6 +211,7 @@ pub const ExecutionContext = struct {
         self.recursion_guard.deinit(mem);
         self.catch_tags.deinit(mem);
         self.c_dirty_strings.deinit(mem);
+        self.trace.progress.deinit(mem);
     }
 
     /// Visit every slot holding a `Value`: registers, the live value stack, pending
@@ -225,6 +228,7 @@ pub const ExecutionContext = struct {
         if (self.passed_block.isHeapObject()) visit(ctx, &self.passed_block);
         if (self.private_const_ref.isHeapObject()) visit(ctx, &self.private_const_ref);
         if (self.errinfo.isHeapObject()) visit(ctx, &self.errinfo);
+        if (self.trace.event.isHeapObject()) visit(ctx, &self.trace.event);
         const hs = &self.handle_stack;
         for (hs.handles[0..hs.len]) |*slot| {
             if (slot.isHeapObject()) visit(ctx, slot);
@@ -813,17 +817,22 @@ pub const VM = struct {
     /// this `eval` claims, is passed on to the caller.
     inline fn intoHandler(self: *VM, err: Error, at: anytype, entry_sp: usize) Error!void {
         @branchHint(.cold);
-        const st = try self.intoHandlerState(err, at.fp.*, at.pc.*, entry_sp);
+        const st = try self.intoHandlerState(err, at.fp.*, at.sp.*, at.pc.*, entry_sp);
         at.fp.* = st.fp;
         at.sp.* = st.sp;
         at.pc.* = st.pc;
         at.v.reload(at.stack[st.fp + frame_method]);
     }
 
-    noinline fn intoHandlerState(self: *VM, err: Error, cur_fp: usize, cur_pc: usize, entry_sp: usize) Error!FrameState {
+    noinline fn intoHandlerState(self: *VM, err: Error, cur_fp: usize, cur_sp: usize, cur_pc: usize, entry_sp: usize) Error!FrameState {
         if (err != error.RubyException) return err;
         if (self.throwTarget() == null) self.captureBacktrace(cur_fp, cur_pc, .qnil) catch {};
-        const landing = switch (self.unwind(cur_fp, cur_pc, entry_sp) orelse return error.RubyException) {
+        const unwound = self.unwind(cur_fp, cur_pc, entry_sp);
+        if (self.rt.trace_events != 0) {
+            self.ec.sp = cur_sp;
+            self.traceUnwind(cur_fp, cur_pc, unwound, entry_sp);
+        }
+        const landing = switch (unwound orelse return error.RubyException) {
             .pad => |pad| pad,
             .leave => |done| {
                 if (done == entry_sp) return error.RubyException;
@@ -997,6 +1006,295 @@ pub const VM = struct {
         const exc = self.rt.unwrapFatal(self.ec.errinfo);
         self.rt.heap.writeRef(exc, &exc.cast(RException).backtrace, buf);
         self.rt.heap.writeRef(exc, &exc.cast(RException).backtrace_locations, buf);
+    }
+
+    /// Whether an event that a leaf's frame would report is wanted.
+    inline fn traces(self: *const VM, comptime enter: trace.Event) bool {
+        const leave: trace.Event = if (enter == .call) .@"return" else .b_return;
+        return self.rt.trace_events & (enter.bit() | leave.bit() | trace.Event.line.bit()) != 0 or
+            (enter == .call and self.rt.trace_events & (trace.Event.c_call.bit() | trace.Event.c_return.bit()) != 0);
+    }
+
+    pub fn frameCode(self: *VM, fp: usize) Value {
+        return self.ec.stack[fp + frame_method];
+    }
+
+    pub fn frameSelf(self: *VM, fp: usize) Value {
+        return self.ec.stack[fp + frame_self];
+    }
+
+    const Site = struct { fp: usize, pc: usize };
+
+    /// What called the frame at `fp`, or null at the bottom of the stack and where the
+    /// call came from native code.
+    fn callSite(self: *VM, fp: usize) ?Site {
+        const prev = self.ec.stack[fp + frame_prev_fp];
+        const ret_pc = self.frameCall(fp).pc;
+        if (!prev.isFixnum() or ret_pc == 0) return null;
+        return .{ .fp = @intCast(prev.toInt()), .pc = ret_pc - 1 };
+    }
+
+    fn isBuiltinFrame(self: *VM, fp: usize) bool {
+        return self.nativeFrame(fp) or self.frameIseq(fp).trusted;
+    }
+
+    /// Report what the instruction at `pc` starts or ends. Builtins written in Ruby look
+    /// like CRuby's written in C: only a call to one from other code is an event.
+    noinline fn traceStep(self: *VM, fp: usize, pc: usize) RtError!void {
+        if (self.ec.trace.busy) return;
+        const iseq = self.frameIseq(fp);
+        const leaving = opOf(iseq.insns()[pc]) == .leave;
+        if (iseq.trusted) {
+            if (pc != 0 and !leaving) return;
+            if (!self.reportsBuiltin(fp)) return;
+            const from = self.callSite(fp) orelse return;
+            if (self.isBuiltinFrame(from.fp)) return;
+            if (pc == 0) try self.traceEvent(.c_call, from, fp, .qnil);
+            if (leaving) try self.traceLeave(fp, pc, true);
+            return;
+        }
+        if (pc == 0) {
+            const kinds = self.frameEvents(fp);
+            if (kinds.class) try self.traceEvent(.class, .{ .fp = fp, .pc = pc }, fp, .qnil);
+            if (kinds.method) try self.traceEvent(.call, .{ .fp = fp, .pc = pc }, fp, .qnil);
+            if (kinds.block) try self.traceEvent(.b_call, .{ .fp = fp, .pc = pc }, fp, .qnil);
+        }
+        if (self.rt.trace_events & trace.Event.line.bit() != 0) try self.traceLine(fp, pc);
+        if (leaving) try self.traceLeave(fp, pc, true);
+    }
+
+    /// A native method's frame at `nfp`, called at `pc` in the one at `fp`, begins or ends.
+    /// Its value is in `lir.ret` when it ends.
+    fn traceNative(self: *VM, event: trace.Event, fp: usize, pc: usize, nfp: usize) RtError!void {
+        if (self.rt.trace_events & event.bit() == 0 or self.ec.trace.busy or self.isBuiltinFrame(fp)) return;
+        return self.traceEvent(event, .{ .fp = fp, .pc = pc }, nfp, if (event == .c_return) self.ec.regs[lir.ret] else .qnil);
+    }
+
+    /// The native method at `nfp` raised, which is reported before its return.
+    noinline fn traceNativeRaise(self: *VM, fp: usize, pc: usize, nfp: usize) void {
+        if (self.rt.trace_events == 0 or self.ec.trace.busy or self.isBuiltinFrame(fp)) return;
+        if (self.ec.trace.raised and self.throwTarget() == null) {
+            self.ec.trace.raised = false;
+            self.traceEvent(.raise, .{ .fp = fp, .pc = pc }, fp, self.ec.errinfo) catch {};
+        }
+        self.traceEvent(.c_return, .{ .fp = fp, .pc = pc }, nfp, .qnil) catch {};
+    }
+
+    /// `TracePoint` doesn't report what turns it on and off.
+    fn reportsBuiltin(self: *VM, fp: usize) bool {
+        const code = self.frameCode(fp);
+        return code.isLayout(.method) and code.cast(RMethod).owner != self.rt.cTracePoint;
+    }
+
+    const FrameEvents = struct {
+        class: bool = false,
+        method: bool = false,
+        block: bool = false,
+
+        fn any(self: FrameEvents) bool {
+            return self.class or self.method or self.block;
+        }
+    };
+
+    /// What running the frame at `fp` counts as. A `define_method` body is a call and a
+    /// block both, and a file or an `eval` is neither.
+    fn frameEvents(self: *VM, fp: usize) FrameEvents {
+        const code = self.frameCode(fp);
+        const iseq = self.frameIseq(fp);
+        if (code.isLayout(.block)) return .{ .block = iseq.block_level > 0 };
+        if (iseq.is_method) return .{ .method = true };
+        if (code.cast(RMethod).body().kind == .bmethod) return .{ .method = true, .block = true };
+        const from = self.callSite(fp) orelse return .{};
+        if (self.nativeFrame(from.fp)) return .{};
+        return .{ .class = switch (opOf(self.frameIseq(from.fp).insns()[from.pc])) {
+            .defclass, .defmodule, .defsclass => true,
+            else => false,
+        } };
+    }
+
+    /// The frame at `fp` is ending, with the value its `leave` at `pc` names or, `normally`
+    /// false, because something unwinds it.
+    fn traceLeave(self: *VM, fp: usize, pc: usize, normally: bool) RtError!void {
+        const scope = self.rt.newScope();
+        defer scope.release();
+        if (!normally and self.isBuiltinFrame(fp) and !self.reportsBuiltin(fp)) return;
+        const value = scope.holdRef(if (normally) self.ec.regs[@as(Leave, @bitCast(self.frameIseq(fp).insns()[pc])).src] else .qnil);
+        // The `popframe` before a `leave` dropped the frame's slots, which `binding` reads.
+        const sp = self.ec.sp;
+        defer self.ec.sp = sp;
+        if (normally) self.ec.sp = @max(sp, fp + frame_header_len + frameSlots(self.frameCode(fp)));
+
+        if (self.nativeFrame(fp) or self.frameIseq(fp).trusted) {
+            const from = self.callSite(fp) orelse return;
+            if (!self.isBuiltinFrame(from.fp)) try self.traceEvent(.c_return, from, fp, value.get());
+            return;
+        }
+        const kinds = self.frameEvents(fp);
+        if (kinds.block) try self.traceEvent(.b_return, .{ .fp = fp, .pc = pc }, fp, value.get());
+        if (kinds.method) try self.traceEvent(.@"return", .{ .fp = fp, .pc = pc }, fp, value.get());
+        if (kinds.class) try self.traceEvent(.end, .{ .fp = fp, .pc = pc }, fp, .qnil);
+    }
+
+    /// Report the line at `pc` if a statement starts there that wasn't running already.
+    fn traceLine(self: *VM, fp: usize, pc: usize) RtError!void {
+        const progress = &self.ec.trace.progress;
+        if (self.ec.trace.epoch != self.rt.trace_epoch) {
+            self.ec.trace.epoch = self.rt.trace_epoch;
+            progress.clearRetainingCapacity();
+        }
+        while (progress.items.len > 0 and progress.items[progress.items.len - 1].fp > fp) _ = progress.pop();
+        if (pc == 0 and progress.items.len > 0 and progress.items[progress.items.len - 1].fp == fp) _ = progress.pop();
+        if (progress.items.len == 0 or progress.items[progress.items.len - 1].fp != fp) {
+            // Tracing that began in the middle of a line doesn't report that line.
+            const line = if (pc == 0) 0 else if (self.frameIseq(fp).positionAt(pc)) |p| p.line else 0;
+            try progress.append(self.rt.mem, .{ .fp = fp, .pc = std.math.maxInt(usize), .line = line });
+        }
+        const last = &progress.items[progress.items.len - 1];
+
+        const iseq = self.frameIseq(fp);
+        const at = iseq.positionAt(pc) orelse return;
+        // What sets up or ends a method or block is on the line of its `def` or `do`. In
+        // a whole file that is the first statement's too.
+        if (atSpanStart(iseq, at) and (opOf(iseq.insns()[pc]) == .leave or self.frameEvents(fp).any())) return;
+        // The same line again only counts from where it started, as in a loop.
+        if (at.line == last.line and pc != last.pc) return;
+        if (!try self.rt.trace_lines.startsStatement(self.rt, iseq.origin_path, at.line)) return;
+        last.line = at.line;
+        last.pc = pc;
+        try self.traceEvent(.line, .{ .fp = fp, .pc = pc }, fp, .qnil);
+    }
+
+    fn atSpanStart(iseq: *RISeq, at: anytype) bool {
+        return at.line == iseq.span.start_line and at.column == iseq.span.start_column;
+    }
+
+    /// Something raised, or a `throw`, `break` or `return` is leaving frames early. An
+    /// exception from a trace block replaces the one in flight.
+    noinline fn traceUnwind(self: *VM, from_fp: usize, from_pc: usize, unwound: ?Unwound, entry_sp: usize) void {
+        if (self.ec.trace.busy) return;
+        var fp = from_fp;
+        var pc = from_pc;
+        if (self.throwTarget() != null) self.ec.trace.raised = false;
+        const until: ?usize = if (unwound) |u| switch (u) {
+            .pad => |pad| pad.fp,
+            .leave => null,
+        } else null;
+        const last = if (unwound) |u| switch (u) {
+            .pad => entry_sp,
+            .leave => |done| done,
+        } else entry_sp;
+        while (fp != until) {
+            // `raise` itself is over by the time it has raised.
+            if (!self.isRaise(fp)) self.traceRaise(fp, pc);
+            self.traceLeave(fp, pc, false) catch {};
+            if (fp == last) break;
+            pc = self.frameCall(fp).pc - 1;
+            fp = @intCast(self.ec.stack[fp + frame_prev_fp].toInt());
+        }
+        self.traceRaise(fp, pc);
+    }
+
+    fn isRaise(self: *VM, fp: usize) bool {
+        const code = self.frameCode(fp);
+        return self.isBuiltinFrame(fp) and code.isLayout(.method) and
+            std.mem.eql(u8, self.rt.id2name(code.cast(RMethod).body().original_id), "raise");
+    }
+
+    /// Report the exception in flight, at the nearest line that isn't a builtin's, unless
+    /// that was done already.
+    fn traceRaise(self: *VM, fp: usize, pc: usize) void {
+        if (!self.ec.trace.raised) return;
+        self.ec.trace.raised = false;
+        var at: Site = .{ .fp = fp, .pc = pc };
+        while (self.isBuiltinFrame(at.fp)) at = self.callSite(at.fp) orelse return;
+        self.traceEvent(.raise, at, at.fp, self.ec.errinfo) catch {};
+    }
+
+    /// Run the trace blocks that want `event`. It happened at `at`, and is about what
+    /// the frame at `fp` runs.
+    fn traceEvent(self: *VM, event: trace.Event, at: Site, fp: usize, value_in: Value) RtError!void {
+        if (self.rt.trace_events & event.bit() == 0) return;
+        const native = self.nativeFrame(at.fp);
+        var line: i32 = 0;
+        if (!native) {
+            const iseq = self.frameIseq(at.fp);
+            const pos = iseq.positionAt(at.pc);
+            line = if (pos) |p| p.line else iseq.span.start_line;
+            switch (event) {
+                .call, .b_call, .class => line = iseq.span.start_line,
+                // Falling off the end is on the line of the `end`.
+                .@"return", .b_return, .end => if (pos == null or atSpanStart(iseq, pos.?)) {
+                    line = iseq.span.end_line;
+                },
+                else => {},
+            }
+        }
+        const path: Value = if (native) .qnil else self.rt.id2sym(self.frameIseq(at.fp).origin_path);
+        var running = self.frameCode(fp);
+        if (running.isLayout(.block)) running = running.cast(RBlock).home;
+        return self.traceRun(event, at.fp, path, line, self.frameSelf(fp), running, value_in);
+    }
+
+    /// An event of the call that a native method or primitive is making.
+    pub fn traceCaller(self: *VM, event: trace.Event, value: Value) RtError!void {
+        if (self.rt.trace_events & event.bit() == 0 or self.ec.trace.busy) return;
+        var at: Site = .{ .fp = self.ec.fp orelse return, .pc = 0 };
+        while (self.isBuiltinFrame(at.fp)) at = self.callSite(at.fp) orelse return;
+        return self.traceEvent(event, at, at.fp, value);
+    }
+
+    /// `thread_begin` and `thread_end`, which happen outside any frame.
+    pub fn traceThread(self: *VM, event: trace.Event) RtError!void {
+        if (self.rt.trace_events & event.bit() == 0) return;
+        return self.traceRun(event, null, .qnil, 0, .qnil, .qnil, .qnil);
+    }
+
+    /// Everything the running code hasn't put anywhere else yet is kept across the call,
+    /// which saves the registers itself.
+    fn traceRun(self: *VM, event: trace.Event, fp: ?usize, path: Value, line: i32, self_v: Value, method: Value, value: Value) RtError!void {
+        const ec = self.ec;
+        const scope = self.rt.newScope();
+        defer scope.release();
+        const errinfo = scope.holdRef(ec.errinfo);
+        const rest = scope.holdRef(ec.pending_rest);
+        const passed = scope.holdRef(ec.passed_block);
+        const info = scope.holdRef(ec.pending_call_info);
+        const const_ref = scope.holdRef(ec.private_const_ref);
+        const outer = scope.holdRef(ec.trace.event);
+        const outer_fp = ec.trace.fp;
+        const outer_line = ec.trace.line;
+        const skip = ec.skip_backtrace_frame;
+        ec.errinfo = .qnil;
+        ec.skip_backtrace_frame = false;
+        ec.trace.fp = fp;
+        ec.trace.line = line;
+        ec.trace.busy = true;
+        defer {
+            ec.pending_rest = rest.get();
+            ec.passed_block = passed.get();
+            ec.pending_call_info = info.get();
+            ec.private_const_ref = const_ref.get();
+            ec.trace.event = outer.get();
+            ec.trace.fp = outer_fp;
+            ec.trace.line = outer_line;
+            ec.trace.busy = false;
+            ec.skip_backtrace_frame = skip;
+        }
+
+        const none: Value = .qnil;
+        const m: ?*RMethod = if (method.isLayout(.method)) method.cast(RMethod) else null;
+        const id: SymbolId = if (m) |x| x.body().original_id else RMethod.no_name;
+        _ = try self.rt.callRuby(self.rt.cTracePoint, "fire", &.{
+            Value.fromInt(event.bit()),
+            path,
+            Value.fromInt(line),
+            self_v,
+            if (id == RMethod.no_name) none else self.rt.id2sym(id),
+            if (m) |x| self.rt.id2sym(x.name) else none,
+            if (m) |x| x.owner else none,
+            value,
+        });
+        ec.errinfo = errinfo.get();
     }
 
     noinline fn backEdge(self: *VM, sp: usize, fp: usize) RtError!void {
@@ -2350,6 +2648,14 @@ pub const VM = struct {
         return self.envSlots(env)[frame_header_len + offset];
     }
 
+    /// `envGet` for a frame that may not have a slot for it.
+    pub fn envFind(self: *VM, env_in: Value, offset: usize) ?Value {
+        const env = self.liveEnv(env_in);
+        if (!env.isHeapObject()) return null;
+        const slots = env.cast(ArrayBuffer).slice();
+        return if (frame_header_len + offset < slots.len) slots[frame_header_len + offset] else null;
+    }
+
     pub fn envSet(self: *VM, env_in: Value, offset: usize, value: Value) void {
         const env = self.liveEnv(env_in);
         if (env.isHeapObject()) {
@@ -2424,22 +2730,29 @@ pub const VM = struct {
     /// entry frame and publish `self.ec.sp`/`self.ec.fp`; this runs until a `leave`
     /// unwinds back to `entry_sp`.
     ///
-    /// Two of them: only a profiled run publishes its pc, which a store on every
-    /// dispatch makes too dear to leave in. A loop whose kind no longer matches the
-    /// profiler hands its place back here at its next back edge, to carry on in the
-    /// other.
+    /// Two of them: only a profiled or traced run publishes its pc and looks for events,
+    /// which checks on every dispatch make too dear to leave in. A loop whose kind no
+    /// longer matches hands its place back here at its next back edge, to carry on in
+    /// the other.
     fn run(self: *VM, entry_sp: usize) Error!Value {
         var pc: usize = 0;
+        const caller_pc = self.ec.pc;
+        defer self.ec.pc = caller_pc;
         while (true) {
-            const result = if (self.rt.profiler != null) self.runLoop(true, entry_sp, pc) else self.runLoop(false, entry_sp, pc);
+            const result = if (self.watched()) self.runLoop(true, entry_sp, pc) else self.runLoop(false, entry_sp, pc);
             return result catch |err| switch (err) {
                 error.Respecialize => {
                     pc = self.ec.pc;
+                    self.ec.pc = ExecutionContext.no_pc;
                     continue;
                 },
                 else => |e| e,
             };
         }
+    }
+
+    inline fn watched(self: *const VM) bool {
+        return self.rt.profiler != null or self.rt.trace_events != 0;
     }
 
     const ResolvedCall = struct {
@@ -2573,6 +2886,7 @@ pub const VM = struct {
         fp: usize,
         sp_in: usize,
         pc: usize,
+        publish: bool,
     ) RtError!FrameState {
         const regs = &self.ec.regs;
         var info = info_in;
@@ -2790,14 +3104,25 @@ pub const VM = struct {
                 };
 
                 const func: NativeFn = @ptrFromInt(def.func());
+                if (publish) self.traceNative(.c_call, fp, pc, nfp) catch |err| {
+                    self.ec.fp = fp;
+                    self.ec.sp = sp;
+                    return err;
+                };
                 const result = func(self.rt, regs[0], native_args) catch |err| {
+                    if (publish) self.traceNativeRaise(fp, pc, nfp);
+                    self.ec.fp = fp;
+                    self.ec.sp = sp;
+                    return err;
+                };
+                regs[lir.ret] = result;
+                if (publish) self.traceNative(.c_return, fp, pc, nfp) catch |err| {
                     self.ec.fp = fp;
                     self.ec.sp = sp;
                     return err;
                 };
                 self.ec.fp = fp;
                 self.ec.sp = sp;
-                regs[lir.ret] = result;
                 returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                 return .{ .fp = fp, .sp = sp, .pc = pc + 1 };
             },
@@ -2832,14 +3157,27 @@ pub const VM = struct {
                     break :na self.ec.stack[nbase .. nbase + g];
                 };
 
+                if (publish) self.traceNative(.c_call, fp, pc, nfp) catch |err| {
+                    self.ec.fp = fp;
+                    self.ec.sp = sp;
+                    return err;
+                };
+                // A trace block may have moved it.
+                if (publish) def = self.frameCode(nfp).cast(RMethod).body();
                 const result = bridge.callCExt(self, def, regs[0], cext_args) catch |err| {
+                    if (publish) self.traceNativeRaise(fp, pc, nfp);
+                    self.ec.fp = fp;
+                    self.ec.sp = sp;
+                    return err;
+                };
+                regs[lir.ret] = result;
+                if (publish) self.traceNative(.c_return, fp, pc, nfp) catch |err| {
                     self.ec.fp = fp;
                     self.ec.sp = sp;
                     return err;
                 };
                 self.ec.fp = fp;
                 self.ec.sp = sp;
-                regs[lir.ret] = result;
                 returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                 return .{ .fp = fp, .sp = sp, .pc = pc + 1 };
             },
@@ -3154,7 +3492,7 @@ pub const VM = struct {
             return self.rt.raiseWith(self.rt.eLocalJumpError, "unexpected return");
         }
 
-        if (self.crossesHandler(fp, pc, target, entry_sp)) {
+        if (self.crossesHandler(fp, pc, target, entry_sp) or self.rt.trace_events != 0) {
             return self.throwLeave(target, result);
         }
         if (target == entry_sp) return .{ .leave_entry = result };
@@ -3672,7 +4010,7 @@ pub const VM = struct {
         const regs = &ec.regs;
         var fp = ec.fp.?;
         var sp = ec.sp;
-        var v = Views(publish).init(self.rt.heap, stack[fp + frame_method], &ec.pc);
+        var v = Views(publish).init(self.rt, stack[fp + frame_method], &ec.pc);
         var pc: usize = start_pc;
         const cursor: Cursor(publish) = .{ .fp = &fp, .pc = &pc, .sp = &sp, .v = &v, .ec = ec, .stack = stack };
 
@@ -4437,7 +4775,7 @@ pub const VM = struct {
 
                 if (x.simple) if (static_target) |target| {
                     const simple_def = target.cast(RMethod).body();
-                    if (simple_def.leaf.kind != .none) {
+                    if (simple_def.leaf.kind != .none and !(publish and self.traces(.call))) {
                         regs[lir.ret] = switch (simple_def.leaf.kind) {
                             .constant => simple_def.leaf_val,
                             .self_ => regs[0],
@@ -4481,7 +4819,7 @@ pub const VM = struct {
                     };
                     if (resolved.reloaded) v.reload(stack[fp + frame_method]);
                     if (resolved.missing != null) {
-                        const st = self.callSlow(word, x, info, resolved.target, resolved.missing, fp, sp, pc) catch |err| {
+                        const st = self.callSlow(word, x, info, resolved.target, resolved.missing, fp, sp, pc, publish) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
@@ -4489,6 +4827,13 @@ pub const VM = struct {
                         fp = st.fp;
                         sp = st.sp;
                         pc = st.pc;
+                        // Tracing began inside the call.
+                        if (!publish and self.rt.trace_events != 0) {
+                            ec.fp = fp;
+                            ec.sp = sp;
+                            ec.pc = pc;
+                            return error.Respecialize;
+                        }
                         v.reload(stack[fp + frame_method]);
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
@@ -4513,7 +4858,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         }
-                        if (def.leaf.kind != .none and given >= def.leaf_min and given <= def.leaf_max) {
+                        if (def.leaf.kind != .none and !(publish and self.traces(.call)) and given >= def.leaf_min and given <= def.leaf_max) {
                             regs[lir.ret] = switch (def.leaf.kind) {
                                 .constant => def.leaf_val,
                                 .self_ => regs[0],
@@ -4525,7 +4870,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         }
-                    } else if (def.kind == .native) {
+                    } else if (def.kind == .native and !(publish and self.rt.trace_events != 0)) {
                         const given: usize = info.argc - 1;
                         const arity_ok = if (def._arity >= 0)
                             given == @as(usize, @intCast(def._arity))
@@ -4563,6 +4908,13 @@ pub const VM = struct {
                             v.reload(stack[fp + frame_method]);
                             returnSavedWord(stack, &sp, regs, word, x.saved);
                             pc += 1;
+                            // Tracing began inside the call.
+                            if (!publish and self.rt.trace_events != 0) {
+                                ec.fp = fp;
+                                ec.sp = sp;
+                                ec.pc = pc;
+                                return error.Respecialize;
+                            }
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         }
@@ -4575,7 +4927,7 @@ pub const VM = struct {
                                 const iseq = b.iseq.cast(RISeq);
                                 const given: usize = info.argc - 1;
                                 if (isSimpleBlockCall(iseq.arity, b.isLambda(), given)) {
-                                    if (iseq.leaf.kind != .none) {
+                                    if (iseq.leaf.kind != .none and !(publish and self.traces(.b_call))) {
                                         regs[lir.ret] = leafBlockValue(self.rt, iseq, b, regs);
                                         returnSavedWord(stack, &sp, regs, word, x.saved);
                                         pc += 1;
@@ -4629,7 +4981,7 @@ pub const VM = struct {
                 }
 
                 ec.sp = sp;
-                const st = self.callSlow(word, x, info, target, null, fp, sp, pc) catch |err| {
+                const st = self.callSlow(word, x, info, target, null, fp, sp, pc, publish) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
@@ -4637,6 +4989,13 @@ pub const VM = struct {
                 fp = st.fp;
                 sp = st.sp;
                 pc = st.pc;
+                // Tracing began inside the call.
+                if (!publish and self.rt.trace_events != 0) {
+                    ec.fp = fp;
+                    ec.sp = sp;
+                    ec.pc = pc;
+                    return error.Respecialize;
+                }
                 v.reload(stack[fp + frame_method]);
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -4692,7 +5051,7 @@ pub const VM = struct {
                     (x.pair == 0 or (!lambda and bar.takesPairApart())) and
                     isSimpleBlockCall(bar, lambda, given))
                 {
-                    if (iseq0.leaf.kind != .none) {
+                    if (iseq0.leaf.kind != .none and !(publish and self.traces(.b_call))) {
                         regs[lir.ret] = leafBlockValue(self.rt, iseq0, b0, regs);
                         returnSaved(stack, &sp, regs, x.saved);
                         pc += 1;
@@ -4754,8 +5113,8 @@ pub const VM = struct {
                         };
                         v.reload(stack[fp + frame_method]);
                     }
-                    // A profiler came or went: carry on in the loop that matches.
-                    if ((self.rt.profiler != null) != publish) {
+                    // Profiling or tracing began or ended: carry on in the loop that matches.
+                    if (self.watched() != publish) {
                         ec.sp = sp;
                         ec.fp = fp;
                         ec.pc = x.target;
@@ -4779,6 +5138,20 @@ pub const VM = struct {
                 continue :vm opOf(word);
             },
             .brcmp, .brcmpi => unreachable,
+            .trace => {
+                if (!publish) unreachable;
+                ec.sp = sp;
+                ec.fp = fp;
+                self.traceStep(fp, pc) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                };
+                v.reload(stack[fp + frame_method]);
+                v.traced = true;
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
+            },
             inline .brlt, .brlte, .brgt, .brgte, .brlti, .brltei, .brgti, .brgtei => |op| {
                 const imm_form = comptime std.mem.endsWith(u8, @tagName(op), "i");
                 const lhs, const rhs, const truthy, const falsy = if (imm_form) blk: {
@@ -5516,11 +5889,18 @@ fn Views(comptime publish: bool) type {
         heap: if (check) *const Heap else void,
         allocation_count: if (check) u64 else void,
         published_pc: if (publish) *usize else void,
+        trace_events: if (publish) *const u32 else void,
+        /// The events of the instruction about to run have been reported.
+        traced: if (publish) bool else void,
 
-        fn init(heap: *const Heap, method: Value, published_pc: *usize) Self {
+        fn init(rt: *const Runtime, method: Value, published_pc: *usize) Self {
             var v: Self = undefined;
-            if (check) v.heap = heap;
-            if (publish) v.published_pc = published_pc;
+            if (check) v.heap = rt.heap;
+            if (publish) {
+                v.published_pc = published_pc;
+                v.trace_events = &rt.trace_events;
+                v.traced = false;
+            }
             v.reload(method);
             return v;
         }
@@ -5538,8 +5918,16 @@ fn Views(comptime publish: bool) type {
             return v.iseq.insnsPtr();
         }
 
-        inline fn fetch(v: *const Self, comptime _: bool, pc: usize) u64 {
-            if (publish) @atomicStore(usize, v.published_pc, pc, .monotonic);
+        /// The word at `pc`, or while tracing a `trace` first, whose handler comes back
+        /// here for the word itself.
+        inline fn fetch(v: *Self, comptime _: bool, pc: usize) u64 {
+            if (publish) {
+                @atomicStore(usize, v.published_pc, pc, .monotonic);
+                if (v.trace_events.* != 0) {
+                    if (!v.traced) return @backingInt(Op.trace);
+                    v.traced = false;
+                }
+            }
             if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
             return v.iseq.insnsPtr()[pc];
         }
@@ -5862,8 +6250,9 @@ pub const Op = opEnum: {
     // Generate all of the op codes from LIR instructions.  Same name / order
     // `callstatic` and `callfinal` are a LIR `call` with a `static` or `final` class,
     // `ldri` an `ldrimm` small enough to carry, and the `br<cmp>` ops a `brcmp` or
-    // `brcmpi` by comparison, so none has a LIR insn of its own.
-    const names = @typeInfo(lir.LirInsn).@"union".field_names ++ .{
+    // `brcmpi` by comparison, so none has a LIR insn of its own. No code has a `trace`:
+    // the loop runs one before each instruction of traced code.
+    const names = @typeInfo(lir.LirInsn).@"union".field_names ++ .{"trace"} ++ .{
         "callfast",   "callstatic",    "callfinal",    "ldri",
         "brlt",       "brlte",         "brgt",         "brgte",
         "brlti",      "brltei",        "brgti",        "brgtei",
@@ -6288,6 +6677,7 @@ pub const Encoded = union(Op) {
     ldrlayout: ParamLayout,
     paramgiven: ParamGiven,
     gather_rest: GatherRest,
+    trace: void,
     callfast: Call,
     callstatic: Call,
     callfinal: Call,
@@ -6420,6 +6810,8 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .brltei => .{ .brltei = @bitCast(word) },
         .brgti => .{ .brgti = @bitCast(word) },
         .brgtei => .{ .brgtei = @bitCast(word) },
+        // Only the loop makes one. See `Views.fetch`.
+        .trace => error.InvalidOpcode,
         .addi => .{ .addi = @bitCast(word) },
         .subi => .{ .subi = @bitCast(word) },
         .leave => .{ .leave = @bitCast(word) },
@@ -8018,7 +8410,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .jump => |x| .{ .jump = .{ .target = x.target } },
         .brif => |x| .{ .brif = .{ .cond = x.cond, .truthy = x.truthy, .falsy = x.falsy } },
         // Never encoded: the encoder picks one of the `br<cmp>` ops.
-        .brcmp, .brcmpi => return error.InvalidOpcode,
+        .brcmp, .brcmpi, .trace => return error.InvalidOpcode,
         inline .brlt, .brlte, .brgt, .brgte => |x, tag| .{ .brcmp = .{
             .kind = @field(lir.CmpKind, @tagName(tag)[2..]),
             .lhs = x.lhs,

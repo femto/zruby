@@ -94,12 +94,15 @@ pub const FiberState = struct {
         recursion_guard.clearRetainingCapacity();
         catch_tags.clearRetainingCapacity();
         c_dirty_strings.clearRetainingCapacity();
+        var traced = self.ec.trace.progress;
+        traced.clearRetainingCapacity();
         self.ec = .{
             .stack = self.value_stack,
             .cstack_limit = cstackLimit(self.cstack),
             .recursion_guard = recursion_guard,
             .catch_tags = catch_tags,
             .c_dirty_strings = c_dirty_strings,
+            .trace = .{ .progress = traced },
         };
         @memset(std.mem.sliceAsBytes(&self.ec.regs), Value.undef_fill_byte);
         self.on_cpu = false;

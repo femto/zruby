@@ -18,8 +18,9 @@ const EvalScope = Compiler.EvalScope;
 
 /// A `Binding` is a plain object whose fields are ivars without an `@`, so Ruby
 /// can't reach them. `code` and `env` are the innermost scope it sees: the frame
-/// it was made in, or the last `eval` through it that defined locals.
-const Field = enum { self, cref, block, code, env, file, line };
+/// it was made in, or the last `eval` through it that defined locals. `partial` is
+/// whether some of the locals may only be in registers. See `traceBinding`.
+const Field = enum { self, cref, block, code, env, file, line, partial };
 
 fn field(rt: *Runtime, b: Value, f: Field) Error!Value {
     return b.readIvarInternal(rt, try rt.intern(@tagName(f)));
@@ -45,6 +46,7 @@ fn newBinding(rt: *Runtime, self_v: Value, cref: Value, block: Value, code: Valu
         scope.holdRef(env),
         scope.holdRef(file),
         scope.holdRef(line),
+        scope.holdRef(.qfalse),
     };
     const b = scope.holdRef(try RObject.init(rt, rt.cBinding));
     inline for (comptime std.enums.values(Field), 0..) |f, i| try setField(rt, b.get(), f, vals[i].get());
@@ -56,6 +58,7 @@ const handle_t = @import("handle.zig").Ref;
 pub fn initialize(rt: *Runtime) !void {
     rt.cBinding = try rt.defineClass("Binding", rt.cObject);
     try rt.undefAllocFunc(rt.cBinding);
+    rt.cTracePoint = try rt.defineClass("TracePoint", rt.cObject);
     const main_file = rt.id2sym(try rt.intern("<main>"));
     _ = try rt.defineConst("TOPLEVEL_BINDING", try newBinding(rt, rt.top_self, rt.top_cref, .qnil, .qnil, .qnil, main_file, Value.fromInt(0)));
 }
@@ -103,6 +106,33 @@ pub fn primitiveProcBinding(rt: *Runtime, blk_in: Value) Error!Value {
         if (it.next()) |row| line = row.line;
     }
     return newBinding(rt, b.self, b.cref, outer_block.get(), code.get(), env.get(), file, Value.fromInt(line));
+}
+
+/// The binding of a frame that didn't ask for one, for `TracePoint#binding`. Such a
+/// frame keeps its locals in registers, except those that a block captured.
+pub fn traceBinding(rt: *Runtime, fp: usize, line: i64) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const b = scope.holdRef(try frameBinding(rt, rt.vm.frameSelf(fp), fp, line));
+    var code = try field(rt, b.get(), .code);
+    while (true) {
+        const iseq = method_mod.codeIseq(code).cast(RISeq);
+        if (iseq.local_len > 0 and !iseq.locals_escape) {
+            try setField(rt, b.get(), .partial, .qtrue);
+            break;
+        }
+        if (!code.isLayout(.block)) break;
+        code = (rt.vm.outerLevel(code) orelse break).code;
+    }
+    return b.get();
+}
+
+fn isPartial(rt: *Runtime, b: Value) Error!bool {
+    return (try field(rt, b, .partial)).isTruthy();
+}
+
+fn raisePartial(rt: *Runtime) Error {
+    return rt.raisef(rt.eNotImplementedError, "a TracePoint's binding can only use the local variables of a method that calls `binding` or `eval`", .{});
 }
 
 /// `Primitive.rb_binding_extend(binding)`, which an `eval` through a binding calls
@@ -199,7 +229,10 @@ const Under = enum {
 
 fn evalBlock(rt: *Runtime, self_v: Value, src: Value, binding: Value, file: Value, line: Value, under: Under) Error!Value {
     if (!src.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(src)});
-    if (!binding.isNil()) try checkBinding(rt, binding);
+    if (!binding.isNil()) {
+        try checkBinding(rt, binding);
+        if (try isPartial(rt, binding)) return raisePartial(rt);
+    }
     if (!file.isNil() and !file.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(file)});
     if (!line.isNil() and !line.isFixnum()) {
         if (line.isBignum()) return rt.raiseWith(rt.eRangeError, "bignum too big to convert into 'int'");
@@ -213,6 +246,7 @@ fn evalBlock(rt: *Runtime, self_v: Value, src: Value, binding: Value, file: Valu
     defer arena.deinit();
     const alloc = arena.allocator();
 
+    const script = scope.holdRef(src);
     // Copied out: compiling moves the heap.
     const code = try alloc.dupe(u8, src.cast(RString).slice());
 
@@ -264,6 +298,7 @@ fn evalBlock(rt: *Runtime, self_v: Value, src: Value, binding: Value, file: Valu
         const none = try rt.intern("");
         iseq.get().cast(RISeq).setAbsolutePathTree(none);
     }
+    if (rt.trace_events != 0) try rt.vm.traceCaller(.script_compiled, script.get());
 
     const b = scope.holdRef(try RBlock.init(rt, rt.cProc, iseq.get(), cref.get(), recv.get(), blk.get(), env.get()));
     const home = if (outer_code.get().isLayout(.method))
@@ -319,8 +354,10 @@ pub fn primitiveLocalGet(rt: *Runtime, b: Value, name: Value) Error!Value {
     const id = try localName(rt, name);
     const slot = try findLocal(rt, held_b.get(), id) orelse
         return rt.raisef(rt.eNameError, "local variable '{s}' is not defined for {s}", .{ rt.id2name(id), "binding" });
-    const v = rt.vm.envGet(slot.env, slot.offset);
-    return if (v == Value.qundef or v == Value.absent) .qnil else v;
+    const partial = try isPartial(rt, held_b.get());
+    const v = if (partial) rt.vm.envFind(slot.env, slot.offset) orelse Value.absent else rt.vm.envGet(slot.env, slot.offset);
+    if (v != Value.qundef and v != Value.absent) return v;
+    return if (partial) raisePartial(rt) else .qnil;
 }
 
 /// `Primitive.rb_binding_local_set(binding, name, value)`: false when the binding
@@ -331,6 +368,7 @@ pub fn primitiveLocalSet(rt: *Runtime, b: Value, name: Value, value: Value) Erro
     const held_b = scope.holdRef(b);
     const held_v = scope.holdRef(value);
     const id = try localName(rt, name);
+    if (try isPartial(rt, held_b.get())) return raisePartial(rt);
     const slot = try findLocal(rt, held_b.get(), id) orelse return .qfalse;
     rt.vm.envSet(slot.env, slot.offset, held_v.get());
     return .qtrue;

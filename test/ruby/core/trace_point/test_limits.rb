@@ -1,0 +1,39 @@
+require_relative "../../helper"
+
+# What a TracePoint can't do because the program was optimized. See the README.
+class TestTracePointLimits < ZRuby::TestCase
+  def in_registers(x)
+    y = x + 1
+    y * 2
+  end
+
+  def in_a_block(x) = [1].map { |n| n + x }
+
+  def bindings(&block)
+    seen = []
+    TracePoint.new(:return) { |t| seen << t.binding }.enable(&block)
+    seen
+  end
+
+  def test_local_variables_that_are_only_in_registers
+    b, = bindings { in_registers(1) }
+    assert_equal %i[x y], b.local_variables
+    assert_same self, b.receiver
+    assert_raise(NotImplementedError) { b.local_variable_get(:y) }
+    assert_raise(NotImplementedError) { b.local_variable_set(:y, 1) }
+    assert_raise(NotImplementedError) { b.eval("y") }
+    assert_raise(NameError) { b.local_variable_get(:z) }
+  end
+
+  def test_a_local_variable_that_a_block_uses
+    b, = bindings { in_a_block(5) }
+    assert_equal 5, b.local_variable_get(:x)
+  end
+
+  def test_events_that_are_not_supported
+    %i[rescue fiber_switch].each do |event|
+      error = assert_raise(ArgumentError) { TracePoint.new(event) { } }
+      assert_equal "ZRuby doesn't support the #{event} event", error.message
+    end
+  end
+end

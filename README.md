@@ -39,7 +39,7 @@ Get real-world Ruby applications, gems, and test suites running reliably:
 * Burn down remaining `ruby/spec` failures and exclusions ([#2](https://github.com/tenderlove/zruby/issues/2)) and stand up CRuby's `test-all` harness ([#12](https://github.com/tenderlove/zruby/issues/12)).
 * Implement pattern matching ([#3](https://github.com/tenderlove/zruby/issues/3)) and clear the remaining compiler `NotImplemented` tail ([#6](https://github.com/tenderlove/zruby/issues/6)).
 * Finish remaining CRuby default gems — `json` over `ZRuby::JSON`, `psych`, pure-Ruby `strscan` via `Regexp#match_at` ([#4](https://github.com/tenderlove/zruby/issues/4)), `etc`, `io-console`, `io-wait` ([#5](https://github.com/tenderlove/zruby/issues/5)).
-* Close core runtime gaps: wide re-entrant native calls ([#7](https://github.com/tenderlove/zruby/issues/7)), `$~` across escaped nested blocks ([#8](https://github.com/tenderlove/zruby/issues/8)), `ObjectSpace` ([#10](https://github.com/tenderlove/zruby/issues/10)), and `TracePoint` ([#11](https://github.com/tenderlove/zruby/issues/11)).
+* Close core runtime gaps: wide re-entrant native calls ([#7](https://github.com/tenderlove/zruby/issues/7)), `$~` across escaped nested blocks ([#8](https://github.com/tenderlove/zruby/issues/8)), and `ObjectSpace` ([#10](https://github.com/tenderlove/zruby/issues/10)).
 
 ### Phase 2: Optimizing compiler
 
@@ -441,6 +441,17 @@ ZRuby accepts the `strict_unused_block` warning category, but never gives that w
 def foo = 42
 foo { } # CRuby with -w: warning: the block passed to 'Object#foo' defined at -e:1 may be ignored
 ```
+
+### `TracePoint` sees the program after it was optimized
+
+`TracePoint` costs nothing until one is enabled, but it can only report what is still there to run.
+A line that does no work of its own, such as one that only names a local variable, has no `:line` event.
+
+Most local variables are kept in registers, where nothing outside of their method can read them.
+`TracePoint#binding` works, but using the local variables in it raises `NotImplementedError` unless the method calls `binding` or `eval` itself, or a block uses the variable too.
+
+ZRuby's builtins are reported with `:c_call` and `:c_return`, whether they're written in Zig or in Ruby.
+The `:rescue` and `:fiber_switch` events aren't supported.
 
 ### No `$_` outside of `-n` and `-p`
 
