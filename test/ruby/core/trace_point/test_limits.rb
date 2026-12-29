@@ -36,4 +36,24 @@ class TestTracePointLimits < ZRuby::TestCase
       assert_equal "ZRuby doesn't support the #{event} event", error.message
     end
   end
+
+  def test_a_line_that_repeats_is_reported_each_time
+    i = 0
+    seen = []
+    TracePoint.new(:line) { |t| seen << t.lineno - __LINE__ }.enable do
+      i += 1 while i < 3
+      i = 0
+    end
+    assert_equal [1, 1, 1, 1, 2], seen.first(5)
+  end
+
+  def test_another_ractor_traces_nothing
+    seen = []
+    TracePoint.new(:line) { |t| seen << t.lineno }.enable(target_thread: nil) do
+      Array.new(2) { Ractor.new { [1].each { |x| x.to_s } } }.each(&:join)
+      GC.start
+    end
+    assert seen.size > 0
+    assert_equal 3, Ractor.new { n = 0; TracePoint.new(:c_call) { n += 1 }.enable { 1.to_s; 2.to_s; 3.to_s }; n }.value
+  end
 end

@@ -1,6 +1,6 @@
 //! What `TracePoint` listens to. Only the interpreter's slower loop, which `VM.run` picks
-//! while anything is being traced, looks for events, so a program that traces nothing
-//! pays nothing. See `VM.traceStep`.
+//! while anything is being traced, looks for events. A program that traces nothing only
+//! pays for a check after each native call, which may have turned tracing on. See `VM.traceStep`.
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
@@ -52,6 +52,8 @@ pub const State = struct {
     line: i32 = 0,
     /// What `TracePoint`'s methods read. See `TracePoint.fire`.
     event: Value = .qnil,
+    /// The method being called, for `c_call` and `c_return`.
+    callee: Value = .qnil,
     /// One for each frame that has reported a line, while `epoch` is the runtime's.
     progress: std.ArrayList(Progress) = .empty,
     epoch: u32 = 0,
@@ -73,7 +75,13 @@ pub const Lines = struct {
         const slot = try self.by_path.getOrPut(rt.mem, path);
         if (!slot.found_existing) {
             slot.value_ptr.* = null;
-            slot.value_ptr.* = read(rt.mem, rt.id2name(path)) catch null;
+            slot.value_ptr.* = read(rt.mem, rt.id2name(path)) catch |err| switch (err) {
+                error.OutOfMemory => {
+                    _ = self.by_path.remove(path);
+                    return error.OutOfMemory;
+                },
+                else => null,
+            };
         }
         const set = slot.value_ptr.* orelse return true;
         return line >= 0 and line < set.bit_length and set.isSet(@intCast(line));
@@ -158,6 +166,8 @@ pub fn builtinParameters(rt: *Runtime) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
+    const callee = rt.ec().trace.callee;
+    if (callee.isLayout(.method)) return RMethod.parameters(rt, callee);
     const code = eventCode(rt) orelse return out.get();
     const strict = code.isLayout(.method) or code.cast(RBlock).isLambda();
     try RMethod.pushIseqParams(rt, out.get(), method_mod.codeIseq(code), strict);
@@ -165,7 +175,7 @@ pub fn builtinParameters(rt: *Runtime) Error!Value {
 }
 
 /// `Primitive.rb_trace_target(target)`: the instruction sequences `enable(target:)` is
-/// about, which are the method's or block's own and those of the blocks in it. Nil if
+/// about, which are the method's or block's own and those of all the code in it. Nil if
 /// `target` has none.
 pub fn builtinTarget(rt: *Runtime, target: Value) Error!Value {
     var code = target;
@@ -186,22 +196,28 @@ pub fn builtinTarget(rt: *Runtime, target: Value) Error!Value {
         while (true) : (child += 1) {
             const children = out.ptr().slice()[i].cast(RISeq).childSlice();
             if (child >= children.len) break;
-            // A `def` or `class` in it is code of its own.
             const iseq = children[child];
-            if (iseq.isLayout(.iseq) and iseq.cast(RISeq).block_level > 0) try out.ptr().push(rt, iseq);
+            if (iseq.isLayout(.iseq)) try out.ptr().push(rt, iseq);
         }
     }
     return out.get();
 }
 
-/// `Primitive.rb_trace_events(iseqs)`: the events that can happen in them.
-pub fn builtinEvents(_: *Runtime, iseqs: Value) Error!Value {
-    var events = Event.line.bit() | Event.class.bit() | Event.end.bit() | Event.c_call.bit() | Event.c_return.bit();
-    for (iseqs.cast(RArray).slice()) |iseq| {
-        events |= if (iseq.cast(RISeq).block_level > 0)
+/// `Primitive.rb_trace_events(target, iseqs)`: the events that can happen in `iseqs`, which
+/// are `target`'s.
+pub fn builtinEvents(rt: *Runtime, target: Value, iseqs: Value) Error!Value {
+    const method_events = Event.call.bit() | Event.@"return".bit();
+    var events = Event.line.bit() | Event.c_call.bit() | Event.c_return.bit();
+    // The body of a `define_method` is a block and a method both.
+    if (!rt.isKindOf(target, rt.cProc)) events |= method_events;
+    for (iseqs.cast(RArray).slice()) |v| {
+        const iseq = v.cast(RISeq);
+        events |= if (iseq.is_method)
+            method_events
+        else if (iseq.block_level > 0)
             Event.b_call.bit() | Event.b_return.bit()
         else
-            Event.call.bit() | Event.@"return".bit();
+            Event.class.bit() | Event.end.bit();
     }
     return Value.fromInt(events);
 }

@@ -368,9 +368,14 @@ pub fn primitiveLocalSet(rt: *Runtime, b: Value, name: Value, value: Value) Erro
     const held_b = scope.holdRef(b);
     const held_v = scope.holdRef(value);
     const id = try localName(rt, name);
-    if (try isPartial(rt, held_b.get())) return raisePartial(rt);
-    const slot = try findLocal(rt, held_b.get(), id) orelse return .qfalse;
-    rt.vm.envSet(slot.env, slot.offset, held_v.get());
+    const slot = try findLocal(rt, held_b.get(), id);
+    if (try isPartial(rt, held_b.get())) {
+        const s = slot orelse return raisePartial(rt);
+        const old = rt.vm.envFind(s.env, s.offset) orelse Value.absent;
+        if (old == Value.qundef or old == Value.absent) return raisePartial(rt);
+    }
+    const s = slot orelse return .qfalse;
+    rt.vm.envSet(s.env, s.offset, held_v.get());
     return .qtrue;
 }
 

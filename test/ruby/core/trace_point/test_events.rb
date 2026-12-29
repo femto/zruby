@@ -199,4 +199,72 @@ class TestTracePointEvents < ZRuby::TestCase
   def test_an_ensure_does_not_call_the_raise_of_the_class
     assert_raise(ArgumentError) { Raiser.new.go }
   end
+
+  define_method(:defined_with_a_block) { |x| x }
+
+  def defines_more
+    class << self
+      def defined_inside
+        nil.to_a
+      end
+    end
+  end
+
+  def targeted(target, *events, &block)
+    seen = []
+    TracePoint.new(*events) { |t| seen << [t.event, t.method_id] }.enable(target: target, &block)
+    seen
+  end
+
+  def test_the_events_a_target_can_have
+    target = method(:defined_with_a_block)
+    assert_equal [[:call, :defined_with_a_block]], targeted(target, :call) { defined_with_a_block(1) }
+    assert_equal %i[call b_call b_return return],
+      targeted(target, :call, :return, :b_call, :b_return) { defined_with_a_block(1) }.map(&:first)
+    assert_raise(ArgumentError) { targeted(target, :class) { } }
+    assert_raise(ArgumentError) { targeted(method(:empty), :class, :end) { } }
+    assert_raise(ArgumentError) { targeted(proc { }, :call) { } }
+  end
+
+  def test_a_target_includes_the_code_in_it
+    seen = targeted(method(:defines_more), :class, :end, :call) do
+      defines_more
+      defined_inside
+    end
+    assert_equal [[:call, :defines_more], [:class, nil], [:end, nil], [:call, :defined_inside]], seen
+  end
+
+  def test_the_parameters_of_a_builtin
+    seen = []
+    TracePoint.new(:c_call, :c_return) { |t| seen << t.parameters if t.method_id == :sub }.enable { "a".sub("a", "b") }
+    assert_equal ["".method(:sub).parameters] * 2, seen
+  end
+
+  def captured
+    x = 1
+    block = -> { x }
+    x.to_s
+    [x, block.call]
+  end
+
+  def test_setting_a_local_variable_that_a_block_uses
+    line = method(:captured).source_location[1] + 3
+    result = TracePoint.new(:line) { |t| t.binding.local_variable_set(:x, 5) if t.lineno == line }
+      .enable(target: method(:captured)) { captured }
+    assert_equal [5, 5], result
+  end
+
+  def test_an_exception_in_the_block_for_raise_replaces_the_other
+    point = TracePoint.new(:raise) { |t| raise TypeError, "replaced" if t.raised_exception.message == "first" }
+    [-> { raise ArgumentError, "first" }, -> { [1].each { raise ArgumentError, "first" } }].each do |code|
+      result = point.enable do
+        code.call
+      rescue ArgumentError
+        :first
+      rescue TypeError => e
+        e.message
+      end
+      assert_equal "replaced", result
+    end
+  end
 end

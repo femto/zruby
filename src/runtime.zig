@@ -596,6 +596,10 @@ pub const Runtime = struct {
         // Files are loaded on the main Ractor.
         self.loading = .qnil;
         self.autoloading = .qnil;
+
+        self.trace_events = 0;
+        self.trace_points = .qnil;
+        self.trace_lines = .{};
     }
 
     /// Its own standard IO on the same fds, and the parent's settings. `parent` is

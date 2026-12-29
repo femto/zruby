@@ -218,7 +218,7 @@ class TracePoint
       line = line.respond_to?(:to_int) ? line.to_int : Primitive.coerce_to(line, :int)
       raise ArgumentError, "can not enable any hooks" unless Primitive.rb_trace_line_p(codes, line)
     end
-    raise ArgumentError, "can not enable any hooks" if @events & Primitive.rb_trace_events(codes) == 0
+    raise ArgumentError, "can not enable any hooks" if @events & Primitive.rb_trace_events(target, codes) == 0
     [codes, line]
   end
 

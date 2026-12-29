@@ -857,17 +857,22 @@ pub const RMethod = struct {
     }
 
     fn getParameters(rt: *Runtime, recv: Value) runtime.Error!Value {
+        return parameters(rt, recv.cast(RMethodObj).entry);
+    }
+
+    /// Those of the method `entry`.
+    pub fn parameters(rt: *Runtime, entry: Value) runtime.Error!Value {
         const scope = rt.newScope();
         defer scope.release();
 
-        const held = scope.holdRef(recv);
+        const held = scope.holdRef(entry);
         const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
 
         const id_req = try rt.intern("req");
         const id_rest = try rt.intern("rest");
 
         // Read after the allocations above: they move the entry.
-        const def = held.get().cast(RMethodObj).entry.cast(RMethod).body();
+        const def = held.get().cast(RMethod).body();
 
         if (def.kind == .iseq or def.kind == .bmethod) {
             try pushIseqParams(rt, out.get(), def.code.iseq, true);

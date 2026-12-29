@@ -229,6 +229,7 @@ pub const ExecutionContext = struct {
         if (self.private_const_ref.isHeapObject()) visit(ctx, &self.private_const_ref);
         if (self.errinfo.isHeapObject()) visit(ctx, &self.errinfo);
         if (self.trace.event.isHeapObject()) visit(ctx, &self.trace.event);
+        if (self.trace.callee.isHeapObject()) visit(ctx, &self.trace.callee);
         const hs = &self.handle_stack;
         for (hs.handles[0..hs.len]) |*slot| {
             if (slot.isHeapObject()) visit(ctx, slot);
@@ -1261,11 +1262,13 @@ pub const VM = struct {
         const info = scope.holdRef(ec.pending_call_info);
         const const_ref = scope.holdRef(ec.private_const_ref);
         const outer = scope.holdRef(ec.trace.event);
+        const outer_callee = scope.holdRef(ec.trace.callee);
         const outer_fp = ec.trace.fp;
         const outer_line = ec.trace.line;
         const skip = ec.skip_backtrace_frame;
         ec.errinfo = .qnil;
         ec.skip_backtrace_frame = false;
+        ec.trace.callee = if (event == .c_call or event == .c_return) method else .qnil;
         ec.trace.fp = fp;
         ec.trace.line = line;
         ec.trace.busy = true;
@@ -1275,6 +1278,7 @@ pub const VM = struct {
             ec.pending_call_info = info.get();
             ec.private_const_ref = const_ref.get();
             ec.trace.event = outer.get();
+            ec.trace.callee = outer_callee.get();
             ec.trace.fp = outer_fp;
             ec.trace.line = outer_line;
             ec.trace.busy = false;
