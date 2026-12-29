@@ -445,11 +445,12 @@ test "deleting reuses the entry and leaves other keys findable" {
 }
 
 test "a WeakKeyMap keeps a value alive while its key lives, and drops the entry when the key dies" {
+    // The second store reuses the registers of the first, which would keep its key alive.
     try expectEval(
         \\m = ObjectSpace::WeakKeyMap.new
         \\k = Object.new
-        \\m[k] = "only the map holds this value"
         \\1.times { m[Object.new] = "dies with its key" }
+        \\m[k] = "only the map holds this value"
         \\3.times { GC.start }
         \\[m.inspect[/size=\d+/], m[k], m.key?(k)].inspect
     , "[\"size=1\", \"only the map holds this value\", true]");
