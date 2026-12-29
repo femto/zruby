@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../../helper"
+require "rbconfig"
 
 # A child started by `fork { }` ends the way a program does.
 class TestProcessForkExit < ZRuby::TestCase
@@ -44,6 +45,11 @@ class TestProcessForkExit < ZRuby::TestCase
       w.puts "parent"
     end
     assert_equal "body\ninherited\nparent\ninherited\n", out
+  end
+
+  def test_the_parents_buffered_output_is_written_once
+    code = '$stdout.sync = false; print "a"; Process.wait fork { print "b" }; print "c"'
+    assert_equal "abc", IO.popen([RbConfig.ruby, "-e", code], &:read)
   end
 
   def test_exit_bang_skips_handlers
