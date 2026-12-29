@@ -545,7 +545,7 @@ class Enumerator
     # @frozen
     #: (*untyped) -> self
     def initialize *enums
-      ::Kernel.raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+      Primitive.rb_check_frozen(self)
       @enums = enums.freeze
       @pos_box = [-1]
       self
@@ -618,7 +618,7 @@ class Enumerator
     #: (untyped) -> self
     def initialize_copy orig
       return self if equal?(orig)
-      ::Kernel.raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+      Primitive.rb_check_frozen(self)
       ::Kernel.raise TypeError, "initialize_copy should take same class object" unless orig.instance_of?(self.class)
       enums = orig.instance_variable_get(:@enums)
       ::Kernel.raise ArgumentError, "uninitialized chain" if enums.nil?
@@ -638,7 +638,7 @@ class Enumerator
         keys = kwargs.keys.map(&:inspect).join(", ")
         ::Kernel.raise ArgumentError, "unknown keyword#{kwargs.size > 1 ? 's' : ''}: #{keys}"
       end
-      ::Kernel.raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+      Primitive.rb_check_frozen(self)
       @enums = enums.freeze
       self
     end
@@ -707,7 +707,7 @@ class Enumerator
     #: (untyped) -> self
     def initialize_copy orig
       return self if equal?(orig)
-      ::Kernel.raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+      Primitive.rb_check_frozen(self)
       ::Kernel.raise TypeError, "initialize_copy should take same class object" unless orig.instance_of?(self.class)
       enums = orig.instance_variable_get(:@enums)
       ::Kernel.raise ArgumentError, "uninitialized product" if enums.nil?
@@ -767,7 +767,7 @@ class Enumerator
     #: (untyped, ?untyped) { (*untyped) -> untyped } -> self
     def initialize obj, size = nil, &block
       ::Kernel.raise ArgumentError, "tried to call lazy new without a block" if block.nil?
-      ::Kernel.raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+      Primitive.rb_check_frozen(self)
       setup obj, :each, [], {}, size
       @lazy_block = block
       @lazy_runner = nil
@@ -1263,7 +1263,7 @@ class Enumerator
   #: (untyped) -> self
   def initialize_copy orig
     return self if equal?(orig)
-    ::Kernel.raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     ::Kernel.raise TypeError, "initialize_copy should take same class object" unless orig.instance_of?(self.class)
     meth = orig.instance_variable_get(:@meth)
     ::Kernel.raise ArgumentError, "uninitialized enumerator" if meth.nil?

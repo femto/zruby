@@ -2679,7 +2679,7 @@ test "a frozen receiver raises from the call site, with no setter frame" {
         \\ msg = begin
         \\   o.x = 2
         \\ rescue FrozenError => e
-        \\   /\Acan't modify frozen C: #<C:0x[0-9a-f]{16}>\z/.match?(e.message) && e.receiver.equal?(o)
+        \\   /\Acan't modify frozen C: #<C:0x[0-9a-f]{16} @x=1>\z/.match?(e.message) && e.receiver.equal?(o)
         \\ end
         \\ [msg, o.x]
     )).cast(RArray);

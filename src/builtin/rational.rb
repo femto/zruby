@@ -494,7 +494,7 @@ class Rational
   # @frozen
   #: (Array[Integer]) -> Rational
   def marshal_load a
-    raise FrozenError, "can't modify frozen Rational: #{self}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise ArgumentError, "wrong number of arguments" unless a.is_a?(Array) && a.size == 2
     num = a[0]
     den = a[1]

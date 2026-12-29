@@ -227,7 +227,7 @@ module ObjectSpace
     # @frozen
     #: (untyped, untyped) -> untyped
     def []= key, value
-      raise FrozenError.new("can't modify frozen #{::Kernel.instance_method(:class).bind_call(self)}", receiver: self) if frozen?
+      Primitive.rb_check_frozen(self)
       raise ArgumentError, "WeakKeyMap keys must be garbage collectable" unless Primitive.rb_wkmap_collectable(key)
       hash = __hash(key)
       found = __find_hashed(key, hash)

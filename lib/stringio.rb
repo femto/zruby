@@ -895,7 +895,7 @@ class StringIO
 
   #: () -> void
   def check_frozen
-    raise FrozenError, "can't modify frozen StringIO" if frozen?
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
   end
 
   #: (?check_frozen: bool) -> void
@@ -927,7 +927,7 @@ class StringIO
   #: (untyped) -> String
   def coerce_outbuf(val)
     buf = coerce_str(val)
-    raise FrozenError, "can't modify frozen String" if buf.frozen?
+    raise FrozenError.new("can't modify frozen #{buf.class}: #{buf.inspect}", receiver: buf) if buf.frozen?
     raise ArgumentError, "cannot read into the underlying string" if buf.equal?(@state.string)
     buf
   end

@@ -208,7 +208,7 @@ module Kernel
   #: (untyped) -> self
   def initialize_copy orig
     return self if equal? orig
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise TypeError, "initialize_copy should take same class object" unless self.class.equal? orig.class
     self
   end

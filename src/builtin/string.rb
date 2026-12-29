@@ -95,7 +95,7 @@ class String
   # @frozen
   #: (*(string | Integer)) -> String
   def concat *args
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     return self << args[0] if args.size == 1
     tmp = String.new(encoding: encoding)
     args.each { |arg| tmp << arg }
@@ -120,7 +120,7 @@ class String
   #: (Regexp | string, ?(string | Hash[untyped, untyped])) ?{ (String) -> _ToS } -> String?
   def sub! pattern, replacement = no_repl = true, &blk
     raise ArgumentError, "wrong number of arguments (given 1, expected 2)" if no_repl && blk.nil?
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     out = subst(pattern, replacement, no_repl, blk, false, true)
     out && replace(out)
   end
@@ -129,7 +129,7 @@ class String
   #: (Regexp | string, ?(string | Hash[untyped, untyped])) ?{ (String) -> _ToS } -> (String | Enumerator)?
   def gsub! pattern, replacement = no_repl = true, &blk
     return to_enum(:gsub!, pattern) if no_repl && blk.nil?
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     out = subst(pattern, replacement, no_repl, blk, true, true)
     out && replace(out)
   end
@@ -137,7 +137,7 @@ class String
   # @frozen
   #: (String) -> String
   def replace other
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     other = Primitive.coerce_to(other, :str)
     return self if equal?(other)
     Primitive.rb_str_set_len(self, 0)
@@ -361,7 +361,7 @@ class String
   #: (*untyped) -> String
   def []= *args
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2..3)" unless args.size == 2 || args.size == 3
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     if args[0].is_a?(Regexp)
       m = args[0].match(self)
       raise IndexError, "regexp not matched" if m.nil?
@@ -425,7 +425,7 @@ class String
   # @frozen
   #: (Integer, String) -> self
   def insert index, other
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     idx = Primitive.coerce_to(index, :long)
     str = Primitive.coerce_to(other, :str)
     len = length
@@ -559,7 +559,7 @@ class String
   # @frozen
   #: (String) -> String?
   def delete_prefix! prefix
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     prefix = Primitive.coerce_to(prefix, :str)
     return nil if prefix.empty?
     if Primitive.rb_str_affix_p(self, prefix, false)
@@ -583,7 +583,7 @@ class String
   # @frozen
   #: (String) -> String?
   def delete_suffix! suffix
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     suffix = Primitive.coerce_to(suffix, :str)
     return nil if suffix.empty?
     if Primitive.rb_str_affix_p(self, suffix, true)
@@ -610,7 +610,7 @@ class String
   # @frozen
   #: (Integer | Range[Integer?] | Regexp | String, ?(Integer | String)) -> String?
   def slice! *args
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     res = slice(*args)
     return nil if res.nil?
     self[*args] = byteslice(0, 0)
@@ -647,7 +647,7 @@ class String
   # @frozen
   #: () -> self
   def reverse!
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     replace(reverse)
   end
 
@@ -662,7 +662,7 @@ class String
   # @frozen
   #: () -> String?
   def chop!
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     return nil if empty?
     n = bytesize
     if n >= 2 && getbyte(n - 2) == 13 && getbyte(n - 1) == 10
@@ -705,7 +705,7 @@ class String
   # @frozen
   #: (*String) -> self
   def prepend *strs
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     return self if strs.empty?
     prefix = byteslice(0, 0)
     strs.each { |s| prefix << Primitive.coerce_to(s, :str) }
@@ -745,7 +745,7 @@ class String
   def setbyte index, byte
     i = Primitive.coerce_to(index, :long)
     b = Primitive.coerce_to(byte, :long)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     n = bytesize
     j = i < 0 ? i + n : i
     raise IndexError, "index #{i} out of string" if j < 0 || j >= n
@@ -829,7 +829,7 @@ class String
   # @frozen
   #: () -> String
   def bitwise_not!
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_str_bitwise(self, nil, 0)
   end
 
@@ -843,7 +843,7 @@ class String
   #: (string) -> String
   def bitwise_and! other
     other = bitwise_operand(other)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_str_bitwise(self, other, 1)
   end
 
@@ -857,7 +857,7 @@ class String
   #: (string) -> String
   def bitwise_or! other
     other = bitwise_operand(other)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_str_bitwise(self, other, 2)
   end
 
@@ -871,7 +871,7 @@ class String
   #: (string) -> String
   def bitwise_xor! other
     other = bitwise_operand(other)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     Primitive.rb_str_bitwise(self, other, 3)
   end
 
@@ -1110,7 +1110,7 @@ class String
   def tr! from, to
     from = Primitive.coerce_to(from, :str)
     to = Primitive.coerce_to(to, :str)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     s = Primitive.rb_str_tr(self, from, to, false)
     s && replace(s)
   end
@@ -1126,7 +1126,7 @@ class String
   def tr_s! from, to
     from = Primitive.coerce_to(from, :str)
     to = Primitive.coerce_to(to, :str)
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     s = Primitive.rb_str_tr(self, from, to, true)
     s && replace(s)
   end
@@ -1143,7 +1143,7 @@ class String
   def delete! *sets
     raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if sets.empty?
     sets = sets.map { |s| Primitive.coerce_to(s, :str) }
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     s = Primitive.rb_str_tr_sets(self, sets, false)
     s && replace(s)
   end
@@ -1158,7 +1158,7 @@ class String
   #: (*String) -> String?
   def squeeze! *sets
     sets = sets.map { |s| Primitive.coerce_to(s, :str) }
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     s = Primitive.rb_str_tr_sets(self, sets, true)
     s && replace(s)
   end
@@ -1193,7 +1193,7 @@ class String
   #: (?String?) -> String?
   def chomp!(rs = $/)
     # Even when there is nothing to strip, as CRuby does.
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     len = bytesize
     return nil if len == 0 || rs.nil?
     rs = Primitive.coerce_to(rs, :str)
@@ -1246,7 +1246,7 @@ class String
   # @frozen
   #: () -> String?
   def strip!
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     len = bytesize
     head = lstrip_offset(len)
     tail = rstrip_offset(head)
@@ -1258,7 +1258,7 @@ class String
   # @frozen
   #: () -> String?
   def lstrip!
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     len = bytesize
     head = lstrip_offset(len)
     return nil if head == 0
@@ -1268,7 +1268,7 @@ class String
   # @frozen
   #: () -> String?
   def rstrip!
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     len = bytesize
     tail = rstrip_offset(0)
     return nil if tail == len
@@ -1278,7 +1278,7 @@ class String
   # @frozen
   #: (*(String | Integer)) -> self
   def append_as_bytes *args
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     buf = "".b
     args.each do |arg|
       if arg.is_a?(String)
@@ -1296,7 +1296,7 @@ class String
   # @frozen
   #: (*untyped) -> self
   def bytesplice *args
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     n = args.length
     raise ArgumentError, "wrong number of arguments (given #{n}, expected 2, 3, or 5)" unless n == 2 || n == 3 || n == 5
 
@@ -1588,11 +1588,11 @@ class String
       len = bit_length(length)
     else
       i = bit_offset(target)
-      raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+      Primitive.rb_check_frozen(self)
       raise IndexError, "bit index out of range" if i >= bytesize * 8
       return Primitive.rb_str_bit_region(self, i, 1, lsb, op)
     end
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     total = bytesize * 8
     raise IndexError, "bit range out of range" if beg > total || len > total - beg
     Primitive.rb_str_bit_region(self, beg, len, lsb, op)

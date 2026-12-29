@@ -97,7 +97,7 @@ class Struct
   # @frozen
   #: (*untyped, **untyped) -> nil
   def initialize *args, **kw
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     members = struct_members
     len = Primitive.rb_struct_size(self)
 

@@ -207,7 +207,7 @@ class Array
   # @frozen
   #: (?Integer?) -> Array?
   def flatten! depth = -1
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     d = depth.nil? ? -1 : Primitive.coerce_to(depth, :long)
     return nil if d == 0
     out = []
@@ -326,7 +326,7 @@ class Array
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def map!
     return to_enum(:map!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     i = 0
     until i >= length
       self[i] = yield self[i]
@@ -524,7 +524,7 @@ class Array
   # @frozen
   #: (*Array) -> Array
   def concat *others
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     return self if others.length == 0
     if others.length == 1
       part = Primitive.coerce_to(others[0], :array)
@@ -685,7 +685,7 @@ class Array
   # @frozen
   #: () -> Array?
   def compact!
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     i = 0
     w = 0
     while i < length
@@ -718,7 +718,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> untyped } -> Array?
   def uniq!
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     seen = Set.new
     i = 0
     w = 0
@@ -739,7 +739,7 @@ class Array
   #: () ?{ (untyped) -> boolish } -> (Array? | Enumerator)
   def reject!
     return to_enum(:reject!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     i = 0
     w = 0
     changed = false
@@ -778,7 +778,7 @@ class Array
   # @frozen
   #: (Array) -> Array
   def replace other
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     other = Primitive.coerce_to(other, :array)
     return self if equal? other
     Primitive.rb_ary_set_len self, 0
@@ -794,14 +794,14 @@ class Array
   # @frozen
   #: () ?{ (untyped, untyped) -> Integer } -> self
   def sort! &block
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     replace(Primitive.rb_ary_sort(self, block))
   end
 
   # @frozen
   #: (*untyped) -> Array
   def push *items
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     i = 0
     until i >= items.length
       self << items[i]
@@ -1040,7 +1040,7 @@ class Array
     len = length
     pos += len if pos < 0
     return nil if pos < 0 || pos >= len
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     item = self[pos]
     self[pos, 1] = []
     item
@@ -1049,7 +1049,7 @@ class Array
   # @frozen
   #: (Integer | Range[Integer], ?Integer) -> untyped
   def slice! *args
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     unless args.size == 1 || args.size == 2
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)"
     end
@@ -1081,7 +1081,7 @@ class Array
   # @frozen
   #: (Integer, *untyped) -> self
   def insert index, *items
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     pos = Primitive.coerce_to(index, :long)
     return self if items.empty?
     len = length
@@ -1126,7 +1126,7 @@ class Array
       count = args[1].nil? ? len - beg : Primitive.coerce_to(args[1], :long)
     end
 
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     return self if count < 0
     raise ArgumentError, "argument too big" if beg >= ARY_MAX_SIZE || count > ARY_MAX_SIZE - beg
     fin = beg + count
@@ -1260,7 +1260,7 @@ class Array
   #: () ?{ (untyped) -> boolish } -> (self? | Enumerator)
   def select!
     return to_enum(:select!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     i = 0
     w = 0
     begin
@@ -1301,7 +1301,7 @@ class Array
   #: () ?{ (untyped) -> untyped } -> (self | Enumerator)
   def sort_by!
     return to_enum(:sort_by!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     unless Primitive.rb_builtin_method_p(self, ::Array, :each)
       return replace(sort_by { |item| yield item })
     end
@@ -1747,7 +1747,7 @@ class Array
   # @frozen
   #: (?random: untyped) -> self
   def shuffle! random: Random
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     len = length
     i = len
     while i > 1
@@ -1974,7 +1974,7 @@ class Array
   #: (Array) -> self
   def initialize_copy orig
     return self if equal? orig
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    Primitive.rb_check_frozen(self)
     raise TypeError, "initialize_copy should take same class object" unless self.class.equal? orig.class
     replace orig
   end

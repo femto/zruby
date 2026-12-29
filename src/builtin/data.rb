@@ -107,7 +107,7 @@ class Data
   # @frozen
   #: (*untyped, **untyped) -> nil
   def initialize *args, **kw
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    Primitive.rb_check_frozen(self)
     members = data_members
     num_members = Primitive.rb_struct_size(self)
 

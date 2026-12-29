@@ -412,7 +412,7 @@ pub const REncoding = struct {
     /// `String#force_encoding`
     fn strForceEncoding(rt: *Runtime, recv: Value, arg: Value) Error!Value {
         if (recv.isFrozen()) {
-            return rt.raisef(rt.eFrozenError, "can't modify frozen String: {s}", .{recv.cast(RString).slice()});
+            return rt.raiseFrozen(recv);
         }
         const scope = rt.newScope();
         defer scope.release();
@@ -863,7 +863,7 @@ pub const REncoding = struct {
         const held = scope.holdRef(recv);
 
         if (in_place and held.get().isFrozen()) {
-            return rt.raisef(rt.eFrozenError, "can't modify frozen String: {s}", .{held.get().cast(RString).slice()});
+            return rt.raiseFrozen(held.get());
         }
         var pos_args = args;
         var opts: EcOpts = .{};
