@@ -391,6 +391,26 @@ pub const Scheduler = struct {
         return null;
     }
 
+    /// For tests: run the other threads until every one is parked, with a worker on each
+    /// blocking job the pools have room for. Never returns if one spins, or settles too.
+    pub fn settle(self: *Scheduler) !void {
+        while (true) {
+            // Before collecting finished jobs, so one that finishes in between isn't missed.
+            const settled = self.blocking.settled() and self.dns_blocking.settled();
+            _ = try self.reactor.poll(self.main.rt.mem, 0);
+            self.blocking.wakeFinished();
+            self.dns_blocking.wakeFinished();
+            self.wakeRemote();
+            if (self.run_head != null) {
+                self.pass();
+            } else if (settled) {
+                return;
+            } else {
+                std.Thread.yield() catch {};
+            }
+        }
+    }
+
     /// Yield the current thread, letting another runnable thread run before we resume.
     pub fn pass(self: *Scheduler) void {
         self.current.setStatus(.runnable);
@@ -612,33 +632,10 @@ pub const Scheduler = struct {
         // A non-main thread that called `Process.fork` became the child's main thread.
         // Its block returning ends the child process rather than reaping `sched.main`.
         if (ts == sched.main) {
-            const RException = @import("exception.zig").RException;
-            var status: u8 = 0;
-            const escaped = ts.rthread.cast(RThread).escaped;
-            if (escaped) |e| {
-                if (e == error.RubyException) {
-                    const exc = ts.rthread.cast(RThread).exception;
-                    rt.ec().errinfo = exc;
-                    const err = rt.unwrapFatal(exc);
-                    if (RException.systemExitStatus(rt, err)) |st| {
-                        status = st;
-                    } else {
-                        status = 1;
-                    }
-                } else {
-                    status = 1;
-                }
-            }
-            const ChildExit = struct {
-                fn report(r: *Runtime, raised: Value, data: Value) Error!Value {
-                    const st_ptr: *u8 = @ptrFromInt(data.raw());
-                    const err = r.unwrapFatal(raised);
-                    st_ptr.* = RException.systemExitStatus(r, err) orelse 1;
-                    return Value.qnil;
-                }
-            };
-            _ = rt.runEndProcs(ChildExit.report, Value.fromRaw(@intFromPtr(&status)));
-            std.process.exit(status);
+            const thread = ts.rthread.cast(RThread);
+            const raised = thread.escaped != null;
+            if (raised) rt.ec().errinfo = thread.exception;
+            @import("exit.zig").endChild(rt, if (raised) .raised else .returned);
         }
         ts.rthread.cast(RThread).done = true;
         ts.setStatus(.finished);

@@ -2531,7 +2531,7 @@ pub export fn rb_ary_join(c_ary: usize, c_sep: usize) callconv(.c) usize {
 
 pub export fn rb_ary_clear(c_ary: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    toVal(rt, c_ary).cast(RArray).clear();
+    _ = unwrap(rt, RArray.builtinArySetLen(rt, toVal(rt, c_ary), Value.fromInt(0)));
     return c_ary;
 }
 
@@ -3701,8 +3701,9 @@ pub export fn zruby_io_get_open_file(c_io: usize) callconv(.c) *RIO.CRbIoT {
     const rio = requireOpenIO(rt, c_io);
     const fptr = rio.c_fptr orelse blk: {
         const p = std.heap.c_allocator.create(RIO.CRbIoT) catch raiseErr(rt, error.OutOfMemory);
-        if (!rio.autoclose) rt.heap.registerFinalizer(toVal(rt, c_io));
-        const r2 = toVal(rt, c_io).cast(RIO);
+        const v = toVal(rt, c_io);
+        const r2 = v.cast(RIO);
+        r2.ensureFinalizer(rt, v);
         r2.c_fptr = p;
         break :blk p;
     };

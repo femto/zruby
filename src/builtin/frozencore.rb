@@ -55,12 +55,12 @@ class RubyVM::FrozenCore
   def coerce_to_str obj
     res = Primitive.rb_check_funcall(obj, :to_str, COERCE_SENTINEL)
     if COERCE_SENTINEL.equal?(res)
-      desc = nil.equal?(obj) || true.equal?(obj) || false.equal?(obj) ? obj.inspect : ::Kernel.instance_method(:class).bind_call(obj)
+      desc = nil.equal?(obj) || true.equal?(obj) || false.equal?(obj) ? obj.inspect : Primitive.rb_obj_class(obj)
       raise TypeError, "no implicit conversion of #{desc} into String"
     end
     unless Primitive.rb_builtin_is_string(res)
-      cls = ::Kernel.instance_method(:class).bind_call(obj)
-      res_cls = ::Kernel.instance_method(:class).bind_call(res)
+      cls = Primitive.rb_obj_class(obj)
+      res_cls = Primitive.rb_obj_class(res)
       raise TypeError, "can't convert #{cls} into String (#{cls}#to_str gives #{res_cls})"
     end
     res

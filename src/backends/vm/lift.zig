@@ -160,6 +160,7 @@ const Lifter = struct {
         scope.trusted = iseq.trusted;
         scope.sealed = iseq.sealed;
         scope.lock = iseq.lock;
+        scope.overload = iseq.overload;
         scope.is_method = iseq.is_method;
         scope.method_site = iseq.method_site;
         scope.qualify_owner = iseq.qualify_owner;

@@ -405,6 +405,13 @@ fn isPrismGenerated(name: []const u8) bool {
     return false;
 }
 
+/// `src/test_runner.zig` next to a copy of the runner it wraps.
+fn shardedTestRunner(b: *std.Build) std.Build.LazyPath {
+    const wf = b.addWriteFiles();
+    _ = wf.addCopyFile(b.graph.path(.zig_lib, "compiler/test_runner.zig"), "std_test_runner.zig");
+    return wf.addCopyFile(b.path("src/test_runner.zig"), "test_runner.zig");
+}
+
 /// One cached run step per test/ruby/**/test_*.rb, all hung off `step`.
 fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name: ?[]const u8, gc_stress: bool) void {
     const io = b.graph.io;
@@ -1267,17 +1274,24 @@ pub fn build(b: *std.Build) void {
     const exe_unit_tests = b.addTest(.{
         .root_module = exe_test_mod,
         .filters = test_filters,
+        .test_runner = .{ .path = shardedTestRunner(b), .mode = .server },
         // See the exe above: coroutine.zig's global assembly needs the LLVM backend.
         .use_llvm = true,
     });
 
-    const run_exe_unit_tests = b.addRunArtifact(exe_unit_tests);
-
-    // Similar to creating the run step earlier, this exposes a `test` step to
-    // the `zig build --help` menu, providing a way for the user to request
-    // running the unit tests.
+    // This exposes a `test` step to the `zig build --help` menu, providing a way
+    // for the user to request running the unit tests.
     const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_exe_unit_tests.step);
+    const shards: usize = if (test_filter == null) 8 else 1;
+    for (0..shards) |i| {
+        const run_exe_unit_tests = b.addRunArtifact(exe_unit_tests);
+        if (shards > 1) {
+            const shard = b.fmt("{d}/{d}", .{ i, shards });
+            run_exe_unit_tests.setName(b.fmt("run test {s}", .{shard}));
+            run_exe_unit_tests.setEnvironmentVariable("ZRUBY_TEST_SHARD", shard);
+        }
+        test_step.dependOn(&run_exe_unit_tests.step);
+    }
 
     const clap_mod = b.dependency("clap", .{}).module("clap");
     exe.root_module.addImport("clap", clap_mod);

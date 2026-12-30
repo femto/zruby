@@ -212,18 +212,21 @@ module Process
   #: () ?{ () -> void } -> Integer?
   def self.fork &block
     raise Ractor::IsolationError, "can not fork from non-main Ractors" unless Ractor.main?
+    # The child has a copy of what is buffered, and must not write it again.
+    $stdout.flush
+    $stderr.flush
     pid = Primitive.rb_process_fork
     if pid == 0
       if block
         begin
           block.call
-        rescue SystemExit => e
-          exit! e.status
+          returned = true
         rescue Exception => e
-          $stderr.puts "#{e.class}: #{e.message}"
-          exit! 1
+          nil
+        ensure
+          # Doesn't return.
+          Primitive.rb_process_end_child(returned, e)
         end
-        exit! 0
       end
       nil
     else

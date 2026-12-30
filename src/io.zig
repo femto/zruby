@@ -16,6 +16,7 @@ const child_mod = @import("child.zig");
 const errno = @import("errno.zig");
 const Job = @import("blocking.zig").Job;
 const Scheduler = @import("scheduler.zig").Scheduler;
+const WriteBuffer = @import("write_buffer.zig").WriteBuffer;
 const Reactor = @import("reactor.zig").Reactor;
 const Wants = @import("reactor.zig").Wants;
 
@@ -24,6 +25,7 @@ pub const RIO = struct {
     fields: Value = Value.qundef,
     fd: i32,
     autoclose: bool,
+    has_finalizer: bool = false,
     /// Opened by path on a FIFO, which the reactor can't wait on everywhere (see
     /// `Scheduler.parkOnFd`). An `IO.pipe` end is a FIFO to `fstat` too, but not this.
     fifo: bool = false,
@@ -46,7 +48,8 @@ pub const RIO = struct {
     ecflags: u32 = 0,
     ecopts: Value = Value.qnil,
     pushback: Value = Value.qnil,
-    wbuf: Value = Value.qnil,
+    /// Made by the first write with `sync = false`.
+    wbuf: ?*WriteBuffer = null,
     c_fptr: ?*CRbIoT = null,
 
     pub const BUF_READ: u8 = 1 << 0;
@@ -78,15 +81,34 @@ pub const RIO = struct {
             .autoclose = autoclose,
         };
         const v = Value.fromHeapPtr(obj);
-        if (autoclose) rt.heap.registerFinalizer(v);
+        if (autoclose) obj.ensureFinalizer(rt, v);
         return v;
+    }
+
+    pub fn ensureFinalizer(self: *RIO, rt: *Runtime, v: Value) void {
+        if (self.has_finalizer) return;
+        self.has_finalizer = true;
+        rt.heap.registerFinalizer(v);
     }
 
     pub fn ioAlloc(rt: *Runtime, class: Value) Error!Value {
         return RIO.init(rt, class, -1, false);
     }
 
+    fn hasPending(self: *const RIO) bool {
+        return if (self.wbuf) |b| b.pending().len > 0 else false;
+    }
+
+    /// Its bytes belong to the descriptor that's about to go.
+    fn dropBuffer(self: *RIO) void {
+        const b = self.wbuf orelse return;
+        self.wbuf = null;
+        b.writeOut(false);
+        b.destroy();
+    }
+
     pub fn closeFd(self: *RIO) void {
+        self.dropBuffer();
         if (self.fd >= 0) {
             _ = std.c.close(self.fd);
             self.fd = -1;
@@ -100,6 +122,7 @@ pub const RIO = struct {
 
 pub fn finalizeIO(v: Value) void {
     const rio = v.cast(RIO);
+    rio.dropBuffer();
     if (rio.autoclose) rio.closeFd();
     if (rio.c_fptr) |p| {
         std.heap.c_allocator.destroy(p);
@@ -232,7 +255,7 @@ pub fn builtinIoSetAutoclose(rt: *Runtime, recv: Value, val: Value) Error!Value 
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     const want = val.isTruthy();
     if (want and !rio.autoclose) {
-        rt.heap.registerFinalizer(recv);
+        rio.ensureFinalizer(rt, recv);
     }
     rio.autoclose = want;
     return val;
@@ -274,6 +297,10 @@ pub fn builtinIoEofP(rt: *Runtime, recv: Value) Error!Value {
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
         if (!rio.readable) return rt.raiseWith(rt.eIOError, "not opened for reading");
         if (pushbackLen(rio) > 0) return Value.qfalse;
+        if (rio.hasPending()) {
+            try flushPending(rt, io_h);
+            continue;
+        }
         if (rio.regular) {
             var st: Stat = undefined;
             if (statOf(.{ .fd = rio.fd }, &st) != .SUCCESS) return Value.qtrue;
@@ -390,16 +417,18 @@ pub fn builtinIoWrite(rt: *Runtime, recv: Value, str: Value) Error!Value {
 
     io_h.ptr().buf_flags = (io_h.ptr().buf_flags & ~RIO.BUF_READ) | RIO.BUF_WRITE;
     if ((io_h.ptr().buf_flags & RIO.EXPLICIT_NOSYNC) != 0 and !io_h.ptr().regular) {
-        const len = str_h.ptr().slice().len;
-        if (!io_h.ptr().wbuf.isString()) {
-            const s = try rt.dupString(str_h.get());
-            s.setEncodingIndex(.ascii_8bit);
-            rt.heap.writeRef(io_h.get(), &io_h.ptr().wbuf, s);
-        } else {
-            const wb = scope.holdRef(io_h.ptr().wbuf);
-            _ = try RString.builtinStrAppendRaw(rt, wb.get(), str_h.get());
+        const b = io_h.ptr().wbuf orelse blk: {
+            const b = try WriteBuffer.create(rt, io_h.ptr().fd);
+            io_h.ptr().wbuf = b;
+            io_h.ptr().ensureFinalizer(rt, io_h.get());
+            break :blk b;
+        };
+        if (!b.tty) {
+            const len = str_h.ptr().slice().len;
+            try b.append(str_h.ptr().slice());
+            if (b.pending().len >= WriteBuffer.capacity) _ = try builtinIoFlush(rt, io_h.get());
+            return Value.fromInt(@intCast(len));
         }
-        return Value.fromInt(@intCast(len));
     }
 
     var off: usize = 0;
@@ -524,6 +553,8 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
     defer scope.release();
     const src_h = scope.hold(RIO, src_val);
     const dst_h = scope.hold(RIO, dst_val);
+    try flushPending(rt, src_h);
+    try flushPending(rt, dst_h);
 
     const src0 = src_h.ptr();
     const dst0 = dst_h.ptr();
@@ -731,6 +762,10 @@ pub fn builtinIoRead(rt: *Runtime, recv: Value, len_arg: Value, outbuf_arg: Valu
         const rio = io_h.ptr();
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, if (waited) "stream closed in another thread" else "closed stream");
         if (!rio.readable) return rt.raiseWith(rt.eIOError, "not opened for reading");
+        if (rio.hasPending()) {
+            try flushPending(rt, io_h);
+            continue;
+        }
 
         if (popPushbackByte(rio)) |b| {
             buf[len] = b;
@@ -840,6 +875,10 @@ pub fn builtinIoGets(rt: *Runtime, recv: Value, sep_val: Value, limit_val: Value
         const rio = io_h.ptr();
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
         if (!rio.readable) return rt.raiseWith(rt.eIOError, "not opened for reading");
+        if (rio.hasPending()) {
+            try flushPending(rt, io_h);
+            continue;
+        }
 
         var byte: [1]u8 = undefined;
         const got: ?usize = if (popPushbackByte(rio)) |b| blk: {
@@ -952,6 +991,10 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
         if (!cur_io.readable) {
             if (out_h) |oh| try RString.setLen(rt, oh.get(), 0);
             return rt.raiseWith(rt.eIOError, "not opened for reading");
+        }
+        if (cur_io.hasPending()) {
+            try flushPending(rt, io_h);
+            continue;
         }
         cur_io.buf_flags &= ~RIO.BUF_WRITE;
         if (!allow_pushback and (pushbackLen(cur_io) > 0 or (cur_io.buf_flags & RIO.BUF_READ) != 0)) {
@@ -1076,6 +1119,7 @@ pub fn builtinIoWriteNonblock(rt: *Runtime, recv: Value, str: Value, exception_a
             try rt.warn(null, null, "syswrite for buffered IO");
         }
     }
+    if (!blocking) try flushPending(rt, io_h);
     const rio1 = io_h.ptr();
     if (!rio1.binmode and (rio1.ecflags & (transcode.CRLF_NEWLINE_DECORATOR | transcode.CR_NEWLINE_DECORATOR)) != 0) {
         const raw = str_h.ptr().slice();
@@ -1576,8 +1620,8 @@ pub fn builtinIoSetSync(rt: *Runtime, recv: Value, val: Value) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     if (val.isTruthy()) {
-        rio.buf_flags &= ~RIO.EXPLICIT_NOSYNC;
-        _ = try builtinIoFlush(rt, recv);
+        const io = try builtinIoFlush(rt, recv);
+        io.cast(RIO).buf_flags &= ~RIO.EXPLICIT_NOSYNC;
     } else {
         rio.buf_flags |= RIO.EXPLICIT_NOSYNC;
     }
@@ -1588,29 +1632,49 @@ pub fn builtinIoFlush(rt: *Runtime, recv: Value) Error!Value {
     const rio0 = try castIO(rt, recv);
     if (rio0.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     rio0.buf_flags &= ~(RIO.BUF_READ | RIO.BUF_WRITE);
-    if (!rio0.wbuf.isString() or rio0.wbuf.cast(RString).len == 0) return recv;
 
     const scope = rt.newScope();
     defer scope.release();
     const io_h = scope.hold(RIO, recv);
-    const str_h = scope.hold(RString, rio0.wbuf);
+    try flushPending(rt, io_h);
+    return io_h.get();
+}
 
-    var off: usize = 0;
+/// Write out what `sync = false` held back. Waiting lets other threads write to the IO or
+/// close it, so its buffer is looked up again every time.
+fn flushPending(rt: *Runtime, io_h: anytype) Error!void {
+    const me = rt.scheduler.current;
+    while (true) {
+        const b = io_h.ptr().wbuf orelse return;
+        if (b.pending().len == 0) return;
+        const writer = b.writer orelse break;
+        // A trap handler interrupted this thread's own write, which goes on after it.
+        if (writer == me) return;
+        try rt.checkThreadInterrupt(true);
+        rt.scheduler.parkOnKey(b.key, null);
+        try rt.checkInterruptsBlocking();
+    }
+    const key = io_h.ptr().wbuf.?.key;
+    io_h.ptr().wbuf.?.writer = me;
+    defer {
+        if (io_h.ptr().wbuf) |b| if (b.writer == me) {
+            b.writer = null;
+        };
+        _ = rt.scheduler.wakeKey(key, std.math.maxInt(usize));
+    }
     while (true) {
         const rio = io_h.ptr();
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
-        const bytes = str_h.ptr().slice();
-        if (off >= bytes.len) break;
-        if (rio.regular or isBlockingFd(rio.fd)) {
-            const n = if (!rio.regular)
-                (try writeFdBlocking(rt, io_h, bytes[off..])) orelse continue
-            else
-                try writeBlocking(rt, rio.fd, bytes[off..]);
-            off += n;
+        const b = rio.wbuf orelse return;
+        const bytes = b.pending();
+        if (bytes.len == 0) return;
+        if (isBlockingFd(rio.fd)) {
+            const n = (try writeFdBlocking(rt, io_h, bytes[0..@min(bytes.len, 65536)])) orelse continue;
+            if (io_h.ptr().wbuf) |now| now.consume(n);
             continue;
         }
-        switch (writeOnceErrno(rio.fd, bytes[off..])) {
-            .ok => |n| off += n,
+        switch (writeOnceErrno(rio.fd, bytes)) {
+            .ok => |n| b.consume(n),
             .again => {
                 try rt.checkThreadInterrupt(true);
                 try parkIo(rt, rio, .write, "IO write failed");
@@ -1618,30 +1682,6 @@ pub fn builtinIoFlush(rt: *Runtime, recv: Value) Error!Value {
             },
             .err => |e| return errno.raise(rt, e, null, null),
         }
-    }
-    io_h.ptr().wbuf = Value.qnil;
-    return io_h.get();
-}
-
-/// Writes out what `$stdout` and `$stderr` (and the streams they replaced) still
-/// buffer after `sync = false`, as the process ends.
-pub fn flushStdStreams(rt: *Runtime) void {
-    const scope = rt.newScope();
-    defer scope.release();
-    const stdout_id = rt.intern("STDOUT") catch return;
-    const stderr_id = rt.intern("STDERR") catch return;
-    const held = [_]@import("handle.zig").Ref{
-        scope.holdRef(rt.globalGetRaw(.@"$stdout")),
-        scope.holdRef(rt.globalGetRaw(.@"$stderr")),
-        scope.holdRef(rt.constGet(stdout_id) orelse .qnil),
-        scope.holdRef(rt.constGet(stderr_id) orelse .qnil),
-    };
-    for (held) |h| {
-        const v = h.get();
-        if (!v.isIO()) continue;
-        const rio = v.cast(RIO);
-        if (rio.fd < 0 or !rio.wbuf.isString() or rio.wbuf.cast(RString).len == 0) continue;
-        _ = builtinIoFlush(rt, v) catch {};
     }
 }
 
@@ -1651,11 +1691,12 @@ pub fn builtinIoClose(rt: *Runtime, recv: Value) Error!Value {
     const io_h = scope.hold(RIO, recv);
     _ = try castIO(rt, recv);
     var flush_err: ?Error = null;
-    if (io_h.ptr().fd >= 0 and io_h.ptr().wbuf.isString() and io_h.ptr().wbuf.cast(RString).len > 0) {
-        _ = builtinIoFlush(rt, io_h.get()) catch |err| {
-            flush_err = err;
-        };
-        io_h.ptr().wbuf = Value.qnil;
+    if (io_h.ptr().fd >= 0) flushPending(rt, io_h) catch |err| {
+        flush_err = err;
+    };
+    if (io_h.ptr().wbuf) |b| {
+        io_h.ptr().wbuf = null;
+        b.destroy();
     }
     io_h.ptr().buf_flags &= ~(RIO.BUF_READ | RIO.BUF_WRITE);
     const fd = io_h.ptr().fd;
@@ -1728,6 +1769,8 @@ pub fn builtinIoCloseWrite(rt: *Runtime, recv: Value) Error!Value {
         return builtinIoClose(rt, io_h.get());
     }
     if (rio.closed_read) return builtinIoClose(rt, io_h.get());
+    try flushPending(rt, io_h);
+    if (io_h.ptr().fd < 0) return Value.qnil;
     io_h.ptr().closed_write = true;
     io_h.ptr().writable = false;
     _ = std.c.shutdown(io_h.ptr().fd, std.c.SHUT.WR);
@@ -1786,6 +1829,7 @@ fn filePosition(fd: i32) i64 {
 pub fn builtinIoPos(rt: *Runtime, recv: Value) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+    if (rio.hasPending()) return builtinIoPos(rt, try builtinIoFlush(rt, recv));
     const pb: i64 = @intCast(pushbackLen(rio));
     const rc = std.c.lseek(rio.fd, 0, std.c.SEEK.CUR);
     if (rc < 0) return errno.raise(rt, std.c.errno(rc), "rb_io_tell", null);
@@ -1795,6 +1839,7 @@ pub fn builtinIoPos(rt: *Runtime, recv: Value) Error!Value {
 pub fn builtinIoRewind(rt: *Runtime, recv: Value) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+    if (rio.hasPending()) return builtinIoRewind(rt, try builtinIoFlush(rt, recv));
     rio.pushback = Value.qnil;
     rio.buf_flags &= ~(RIO.BUF_READ | RIO.BUF_WRITE);
     rio.lineno = 0;
@@ -1806,6 +1851,14 @@ pub fn builtinIoRewind(rt: *Runtime, recv: Value) Error!Value {
 fn seekCommon(rt: *Runtime, recv: Value, amount_arg: Value, whence_arg: Value, is_sysseek: bool) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+    if (!is_sysseek and rio.hasPending()) {
+        const scope = rt.newScope();
+        defer scope.release();
+        const amount_h = scope.holdRef(amount_arg);
+        const whence_h = scope.holdRef(whence_arg);
+        const io = try builtinIoFlush(rt, recv);
+        return seekCommon(rt, io, amount_h.get(), whence_h.get(), is_sysseek);
+    }
     rio.buf_flags &= ~RIO.BUF_WRITE;
     if (is_sysseek and (pushbackLen(rio) > 0 or (rio.buf_flags & RIO.BUF_READ) != 0)) {
         return rt.raiseWith(rt.eIOError, "sysseek for buffered IO");
@@ -1993,6 +2046,10 @@ fn readOneByte(rt: *Runtime, io_h: anytype) Error!?u8 {
         const rio = io_h.ptr();
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
         if (!rio.readable) return rt.raiseWith(rt.eIOError, "not opened for reading");
+        if (rio.hasPending()) {
+            try flushPending(rt, io_h);
+            continue;
+        }
 
         var byte: [1]u8 = undefined;
         const got: ?usize = if (popPushbackByte(rio)) |b| blk: {
@@ -2114,14 +2171,15 @@ fn copyIoState(dst: *RIO, src: *const RIO) void {
 }
 
 pub fn builtinIoDup(rt: *Runtime, recv: Value) Error!Value {
-    const rio = try castIO(rt, recv);
+    const io = try builtinIoFlush(rt, recv);
+    const rio = try castIO(rt, io);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     const new_fd = std.c.fcntl(rio.fd, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
     if (new_fd < 0) return errno.raise(rt, std.c.errno(new_fd), "fcntl", null);
     const scope = rt.newScope();
     defer scope.release();
-    const orig_h = scope.hold(RIO, recv);
-    const dup_v = try RIO.init(rt, rt.classOf(recv), new_fd, true);
+    const orig_h = scope.hold(RIO, io);
+    const dup_v = try RIO.init(rt, rt.classOf(io), new_fd, true);
     copyIoState(dup_v.cast(RIO), orig_h.ptr());
     dup_v.cast(RIO).timeout_ns = orig_h.ptr().timeout_ns;
     return dup_v;
@@ -2154,6 +2212,7 @@ pub fn builtinIoFsync(rt: *Runtime, recv: Value) Error!Value {
     defer scope.release();
     const io_h = scope.hold(RIO, recv);
     _ = try castIO(rt, recv);
+    try flushPending(rt, io_h);
     while (true) {
         const rio = io_h.ptr();
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
@@ -2212,6 +2271,16 @@ pub fn builtinIoReopen(rt: *Runtime, recv: Value, other: Value, adopt_class: Val
     const rio = try castIO(rt, recv);
     const orig = try castIO(rt, other);
     if (rio == orig) return recv;
+    if (rio.hasPending() or orig.hasPending()) {
+        const scope = rt.newScope();
+        defer scope.release();
+        const io_h = scope.hold(RIO, recv);
+        const orig_h = scope.hold(RIO, other);
+        const adopt_h = scope.holdRef(adopt_class);
+        try flushPending(rt, orig_h);
+        try flushPending(rt, io_h);
+        return builtinIoReopen(rt, io_h.get(), orig_h.get(), adopt_h.get());
+    }
     if (orig.fd < 0 or (rio.fd < 0 and adopt_class.isTruthy())) return rt.raiseWith(rt.eIOError, "closed stream");
     if (rio.fd < 0) {
         rio.fd = std.c.fcntl(orig.fd, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
@@ -2228,6 +2297,11 @@ pub fn builtinIoReopen(rt: *Runtime, recv: Value, other: Value, adopt_class: Val
     if (rio.fd != orig.fd) {
         rt.scheduler.wakeFd(rio.fd);
         if (std.c.dup2(orig.fd, rio.fd) < 0) return rt.raiseWith(rt.eIOError, "dup2 failed");
+    }
+    // The next write finds out whether the new file is a terminal.
+    if (rio.wbuf) |b| {
+        rio.wbuf = null;
+        b.destroy();
     }
     if (rio.fd > 2) _ = std.c.fcntl(rio.fd, std.c.F.SETFD, @as(c_int, std.posix.FD_CLOEXEC));
     copyIoState(rio, orig);
@@ -2270,6 +2344,11 @@ pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, flags_arg
             if (raw_fd) return Value.fromInt(job.fd);
             const kind = setNonblockUnlessRegular(job.fd);
             const file = if (target.get().isIO()) blk: {
+                errdefer _ = std.c.close(job.fd);
+                if (target.get().cast(RIO).fd >= 0 and target.get().cast(RIO).hasPending()) {
+                    const io_h = scope.hold(RIO, target.get());
+                    try flushPending(rt, io_h);
+                }
                 const r = target.get().cast(RIO);
                 if (r.fd >= 0) {
                     rt.scheduler.wakeFd(r.fd);
@@ -2277,7 +2356,7 @@ pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, flags_arg
                 }
                 r.fd = job.fd;
                 r.autoclose = true;
-                rt.heap.registerFinalizer(target.get());
+                r.ensureFinalizer(rt, target.get());
                 break :blk target.get();
             } else try RIO.init(rt, rt.cFile, job.fd, true);
             const r = file.cast(RIO);
@@ -3103,24 +3182,35 @@ fn parseModeVal(rt: *Runtime, mode_arg: Value) Error!std.c.O {
 }
 
 pub fn builtinIoForFd(rt: *Runtime, klass: Value, fd_or_io: Value, mode_arg: Value, autoclose_arg: Value, pid_arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const klass_h = scope.holdRef(klass);
+    const fd_or_io_h = scope.holdRef(fd_or_io);
     const has_mode = !mode_arg.isNil();
     var oflag: std.c.O = if (has_mode) try parseModeVal(rt, mode_arg) else .{};
     const pid: std.c.pid_t = if (pid_arg.isFixnum()) @intCast(pid_arg.toInt()) else -1;
     const autoclose = autoclose_arg.isTruthy();
 
     var fd: i32 = -1;
-    if (fd_or_io.isIO()) {
-        const src = fd_or_io.cast(RIO);
+    if (fd_or_io_h.get().isIO()) {
+        const src_h = scope.hold(RIO, fd_or_io_h.get());
+        if (src_h.ptr().fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+        try flushPending(rt, src_h);
+        const src = src_h.ptr();
         if (src.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
         fd = src.fd;
         if (!has_mode) {
             const fl = std.c.fcntl(fd, std.c.F.GETFL, @as(c_int, 0));
             if (fl >= 0) oflag = @bitCast(@as(u32, @bitCast(fl)));
         }
+        if (src.wbuf) |b| {
+            src.wbuf = null;
+            b.destroy();
+        }
         src.fd = -1;
         src.autoclose = false;
-    } else if (fd_or_io.isFixnum()) {
-        fd = std.math.cast(i32, fd_or_io.toInt()) orelse return rt.raiseWith(rt.eArgumentError, "invalid file descriptor");
+    } else if (fd_or_io_h.get().isFixnum()) {
+        fd = std.math.cast(i32, fd_or_io_h.get().toInt()) orelse return rt.raiseWith(rt.eArgumentError, "invalid file descriptor");
         if (fd < 0) return errno.raise(rt, .BADF, "rb_io_s_for_fd", null);
         const rc = std.c.fcntl(fd, std.c.F.GETFD, @as(c_int, 0));
         if (rc < 0) return errno.raise(rt, std.c.errno(rc), "rb_io_s_for_fd", null);
@@ -3133,21 +3223,25 @@ pub fn builtinIoForFd(rt: *Runtime, klass: Value, fd_or_io: Value, mode_arg: Val
             return errno.raise(rt, .INVAL, "rb_io_s_for_fd", null);
         }
     } else {
-        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(fd_or_io)});
+        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(fd_or_io_h.get())});
     }
 
     const kind = setNonblockUnlessRegular(fd);
-    const io_v = if (klass.isIO()) blk: {
-        const r = klass.cast(RIO);
+    const io_v = if (klass_h.get().isIO()) blk: {
+        if (klass_h.get().cast(RIO).fd >= 0 and klass_h.get().cast(RIO).hasPending()) {
+            const io_h = scope.hold(RIO, klass_h.get());
+            try flushPending(rt, io_h);
+        }
+        const r = klass_h.get().cast(RIO);
         if (r.fd >= 0) {
             rt.scheduler.wakeFd(r.fd);
             r.closeFd();
         }
         r.fd = fd;
         r.autoclose = autoclose;
-        if (autoclose) rt.heap.registerFinalizer(klass);
-        break :blk klass;
-    } else try RIO.init(rt, klass, fd, autoclose);
+        if (autoclose) r.ensureFinalizer(rt, klass_h.get());
+        break :blk klass_h.get();
+    } else try RIO.init(rt, klass_h.get(), fd, autoclose);
     const rio = io_v.cast(RIO);
     rio.fifo = kind == .fifo;
     rio.regular = kind == .regular;
@@ -5030,7 +5124,7 @@ test "IO#read with a length parks until the bytes arrive" {
         \\Thread.pass
         \\status = t.status
         \\w.write "ab"
-        \\sleep 0.01
+        \\RubyVM::TestSupport.settle
         \\still = t.alive?
         \\w.write "cd"
         \\[status, still, t.value].inspect

@@ -149,7 +149,7 @@ pub const RPort = struct {
         if (node.isHeapObject()) {
             rt.heap.writeRef(pv, &p.head, node.cast(RArray).slice()[1]);
             if (p.head.isNil()) p.tail = Value.qnil;
-            node.cast(RArray).slice()[1] = Value.qnil;
+            node.cast(RArray).mutSlice()[1] = Value.qnil;
             return node;
         }
         return if (p.closed) Value.qfalse else null;
@@ -181,7 +181,7 @@ fn send(rt: *Runtime, port: Value, obj: Value) Error!bool {
     defer state.mutex.unlock(rt.io);
     if (p.closed or state.terminated) return false;
     if (p.tail.isHeapObject()) {
-        p.tail.cast(RArray).buf.cast(ArrayBuffer).put(rt.heap, 1, node);
+        p.tail.cast(RArray).putPresized(rt.heap, 1, node);
     } else {
         rt.heap.writeRef(pv, &p.head, node);
     }
@@ -287,9 +287,9 @@ pub fn primitiveSelect(rt: *Runtime, ports: Value, timeout_ns: Value) Error!Valu
     const i, const node = (try waitPorts(rt, .{ .many = held }, timeout_ns)) orelse return Value.qnil;
     if (node == Value.qfalse) return node;
     // The node becomes the pair.
-    const buf = node.cast(RArray).buf.cast(ArrayBuffer);
-    buf.put(rt.heap, 1, buf.get(0));
-    buf.put(rt.heap, 0, held.ptr().slice()[i]);
+    const pair = node.cast(RArray);
+    pair.putPresized(rt.heap, 1, pair.at(0));
+    pair.putPresized(rt.heap, 0, held.ptr().slice()[i]);
     return node;
 }
 
@@ -309,7 +309,7 @@ pub fn primitiveMonitor(rt: *Runtime, r: Value, port: Value) Error!Value {
         state.mutex.lockUncancelable(rt.io);
         defer state.mutex.unlock(rt.io);
         if (!state.monitors_done) {
-            node.cast(RArray).buf.cast(ArrayBuffer).put(rt.heap, 1, rv.cast(RRactor).monitors);
+            node.cast(RArray).putPresized(rt.heap, 1, rv.cast(RRactor).monitors);
             rt.heap.writeRef(rv, &rv.cast(RRactor).monitors, node);
             return Value.qnil;
         }
@@ -331,7 +331,7 @@ pub fn primitiveUnmonitor(rt: *Runtime, r: Value, port: Value) Error!Value {
             if (prev.isNil()) {
                 rt.heap.writeRef(r, &r.cast(RRactor).monitors, next);
             } else {
-                prev.cast(RArray).buf.cast(ArrayBuffer).put(rt.heap, 1, next);
+                prev.cast(RArray).putPresized(rt.heap, 1, next);
             }
         } else {
             prev = node;
@@ -684,6 +684,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     rt.shared.retireRactor(rt, rt);
 
     // No longer in the barrier, so nothing below may touch the heap.
+    @import("write_buffer.zig").drain(rt);
     state.mutex.lockUncancelable(rt.io);
     state.terminated = true;
     var waiters = state.waiters;
@@ -1190,7 +1191,7 @@ fn relink(rt: *Runtime, sources: []const Value, copies: []const Value, staged: [
             .embedded, .spilled => r.slots(h.fieldsOwner(), h.fieldsBase()[0..rt.shared.shapes.at(h.shape().id).fieldCount()]),
         }
         switch (h.bits.layout) {
-            .array => r.slots(c.cast(RArray).buf, c.cast(RArray).slice()),
+            .array => r.slots(c.cast(RArray).buf, c.cast(RArray).mutSlice()),
             .struct_ => r.slots(c, c.cast(RStruct).values()),
             .range => {
                 r.slot(c, &c.cast(RRange).begin);
@@ -1437,7 +1438,7 @@ test "Ractor-local storage belongs to the current Ractor" {
         \\  Ractor[:a], Ractor.current["a"], Ractor[:s], Ractor[:nope], (Ractor[1] rescue $!.class),
         \\  Ractor.new { [Ractor[:a], (Ractor.current[:a] = 9), Ractor[:a]] }.value, Ractor[:a],
         \\  (other[:a] rescue $!.message),
-        \\  5.times.map { Thread.new { Ractor.store_if_absent(:t) { c += 1; sleep 0.01; c } } }.map(&:value), c,
+        \\  5.times.map { Thread.new { Ractor.store_if_absent(:t) { c += 1; Thread.pass; c } } }.map(&:value), c,
         \\  Ractor.store_if_absent(:a), (Ractor.store_if_absent(:nb) rescue $!.message),
         \\]
         \\other << 1
@@ -1663,12 +1664,11 @@ test "receive waits for a send or a close, or returns nil at its timeout" {
     defer proc.deinit(mem);
     const out = try proc.evalString(mem,
         \\a = Ractor::Port.new
-        \\Thread.new { sleep 0.01; a << nil }
         \\b = Ractor::Port.new
-        \\Thread.new { sleep 0.01; b.close }
         \\r = Ractor.new { sleep 0.01; Ractor.main << :late; :ok }
         \\[
-        \\  a.receive, (b.receive rescue $!.class), Ractor.receive, r.value,
+        \\  (Thread.new { a << nil }; a.receive),
+        \\  (Thread.new { b.close }; b.receive rescue $!.class), Ractor.receive, r.value,
         \\  Ractor::Port.new.receive(timeout: 0), Ractor.receive(timeout: 0.01),
         \\  (a.receive(timeout: -1) rescue $!.message),
         \\].inspect

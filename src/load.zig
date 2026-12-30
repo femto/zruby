@@ -1057,7 +1057,7 @@ test "two threads requiring the same feature at once both see it loaded once" {
     var fx = try Fixture.init(mem);
     defer fx.deinit(mem);
     try fx.write("shared.rb",
-        \\sleep 0.05
+        \\Thread.pass
         \\$loads += 1
         \\module Shared; end
     );

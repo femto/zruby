@@ -13,13 +13,8 @@ const Allocator = std.mem.Allocator;
 const clap = @import("clap");
 const vm_interp = @import("backends/vm/interpreter.zig");
 const builtins = @import("builtins.zig");
-const RString = @import("string.zig").RString;
-const RClass = @import("class.zig").RClass;
 const object = @import("object.zig");
-const RException = @import("exception.zig").RException;
 const RISeq = @import("iseq.zig").RISeq;
-const ArrayBuffer = @import("array.zig").ArrayBuffer;
-const RArray = @import("array.zig").RArray;
 const Value = @import("value.zig").Value;
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
@@ -27,10 +22,10 @@ const Error = runtime.Error;
 const version = @import("version.zig");
 const build_options = @import("build_options");
 const load = @import("load.zig");
-const symbol = @import("symbol.zig");
 const Gc = @import("gc.zig").Gc;
 const signal = @import("signal.zig");
-const SymbolTable = symbol.SymbolTable;
+const exit = @import("exit.zig");
+const Exit = exit.Exit;
 const Profiler = @import("profiler.zig").Profiler;
 const profile_server = @import("utils/profile_server.zig");
 const fmt = @import("fmt/fmt.zig");
@@ -52,6 +47,7 @@ const main_parsers = .{
 /// Only a Debug build boots exactly what the tests boot (`primitive.test_builtins`),
 /// so only its dump is the list `src/builtin_symbols.txt` should hold.
 const dump_symbols = @import("builtin").mode == .debug;
+const write_buffer = @import("write_buffer.zig");
 
 const main_params = clap.parseParamsComptime(
     \\-h, --help    Display this help and exit
@@ -391,7 +387,7 @@ fn runCompile(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, 
                 const rt = proc.runtime();
                 var out: std.Io.Writer.Allocating = .init(rt.mem);
                 defer out.deinit();
-                showUncaught(&out.writer, rt.ec().errinfo, &rt.shared.symbols, path) catch {};
+                exit.showUncaught(&out.writer, rt, rt.ec().errinfo, path) catch {};
                 var ebuf: [512]u8 = undefined;
                 var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
                 efw.interface.writeAll(out.written()) catch {};
@@ -1001,82 +997,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     try warn_cfg.applyTo(vm);
     try vm.globalSet(.@"$-p", Value.fromBool(command_line.print));
 
-    const E = struct {
-        io: std.Io,
-        label: []const u8,
-        rt: ?*Runtime = null,
-        raised: bool = false,
-        status: u8 = 0,
-        reported: bool = false,
-        /// Set by an uncaught `SignalException`: the process dies by it.
-        signo: ?u8 = null,
-
-        /// Only a plain `SignalException` (not `Interrupt`) dies without a message.
-        fn signalled(self: *@This(), rt: *Runtime, err: Value) bool {
-            const s = RException.signalNumber(rt, err) orelse return false;
-            self.signo = s;
-            return rt.classOf(err) == rt.eSignalException and s != @backingInt(std.c.SIG.SEGV);
-        }
-
-        fn print(self: *const @This(), rt: *Runtime, err: Value) void {
-            var out: std.Io.Writer.Allocating = .init(rt.mem);
-            defer out.deinit();
-            showUncaught(&out.writer, err, &rt.shared.symbols, self.label) catch {};
-            const text = out.written();
-
-            if (self.writeRuby(rt, text)) return;
-            var ebuf: [512]u8 = undefined;
-            var efw = std.Io.File.stderr().writerStreaming(self.io, &ebuf);
-            efw.interface.writeAll(text) catch {};
-            efw.interface.flush() catch {};
-        }
-
-        fn writeRuby(_: *const @This(), rt: *Runtime, text: []const u8) bool {
-            const scope = rt.newScope();
-            defer scope.release();
-            const saved = scope.holdRef(rt.ec().errinfo);
-            defer rt.ec().errinfo = saved.get();
-            const str = scope.holdRef(rt.newString(text) catch return false);
-            const target = rt.globalGet(rt.intern("$stderr") catch return false);
-            if (!target.isHeapObject()) return false;
-            _ = rt.callRuby(target, "write", &.{str.get()}) catch return false;
-            // The streams were flushed before this, so a `sync = false` `$stderr`
-            // would keep the message.
-            @import("io.zig").flushStdStreams(rt);
-            return true;
-        }
-
-        fn report(rt: *Runtime, raised: Value, this: Value) Error!Value {
-            const self: *@This() = @ptrFromInt(this.raw());
-            const err = rt.unwrapFatal(raised);
-            self.reported = true;
-            if (RException.systemExitStatus(rt, err)) |st| {
-                self.status = st;
-                return Value.qnil;
-            }
-            if (self.signalled(rt, err)) return Value.qnil;
-            self.print(rt, err);
-            self.status = 1;
-            return Value.qnil;
-        }
-
-        fn capture(rt: *Runtime, raised: Value, this: Value) Error!Value {
-            const self: *@This() = @ptrFromInt(this.raw());
-            // A fatal error is reported as the exception it carries.
-            const err = rt.unwrapFatal(raised);
-            self.rt = rt;
-            if (RException.systemExitStatus(rt, err)) |st| {
-                self.status = st;
-                return err;
-            }
-            if (self.signalled(rt, err)) return err;
-            self.raised = true;
-            self.status = 1;
-            return err;
-        }
-    };
-
-    var e: E = .{ .io = io, .label = label };
+    var e: Exit = .{ .io = io, .label = label };
     const data = Value.fromRaw(@intFromPtr(&e));
 
     if (res.args.check != 0) {
@@ -1120,20 +1041,20 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     if (gems_enabled) {
         const bundler_setup = vm.runtime().shared.environ_map.get("BUNDLER_SETUP");
         if (bundler_setup != null and bundler_setup.?.len > 0) {
-            failure = scope.holdRef(try vm.requireRescue("rubygems", E.capture, data));
+            failure = scope.holdRef(try vm.requireRescue("rubygems", Exit.capture, data));
         } else {
             try vm.enableLazyGems();
         }
     }
     if (e.rt == null) {
         for (res.args.r) |lib| {
-            failure = scope.holdRef(try vm.requireRescue(lib, E.capture, data));
+            failure = scope.holdRef(try vm.requireRescue(lib, Exit.capture, data));
             if (e.rt != null) break;
         }
     }
     if (e.rt == null) {
         for (rubyopt.requires.items) |lib| {
-            failure = scope.holdRef(try vm.requireRescue(lib, E.capture, data));
+            failure = scope.holdRef(try vm.requireRescue(lib, Exit.capture, data));
             if (e.rt != null) break;
         }
     }
@@ -1144,17 +1065,19 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
             vm.compileMainFile(gpa, io, label, command_line);
         if (compiled) |iseq| {
             const held_iseq = scope.holdRef(iseq);
-            failure = scope.holdRef(try vm.rescueISeq(held_iseq.get(), E.capture, data));
+            failure = scope.holdRef(try vm.rescueISeq(held_iseq.get(), Exit.capture, data));
         } else |err| switch (err) {
             error.RubyException => {
                 const rt = vm.runtime();
-                failure = scope.holdRef(try E.capture(rt, rt.ec().errinfo, data));
+                failure = scope.holdRef(try Exit.capture(rt, rt.ec().errinfo, data));
             },
             error.FileNotFound => {
                 var ebuf: [512]u8 = undefined;
                 var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
                 efw.interface.print("zruby: No such file or directory -- {s} (LoadError)\n", .{label}) catch {};
                 efw.interface.flush() catch {};
+                // For what `-r` ran.
+                write_buffer.finish(vm.runtime());
                 std.process.exit(1);
             },
             else => |other| return other,
@@ -1163,7 +1086,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     // An `at_exit` handler sees what ended the program in `$!`.
     if (e.rt != null) vm.runtime().ec().errinfo = failure.get();
-    const handlers_ok = vm.runEndProcs(E.report, data);
+    const handlers_ok = vm.runEndProcs(Exit.report, data);
 
     if (profile) {
         profiler.stop();
@@ -1172,6 +1095,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     }
 
     if (e.raised) e.print(e.rt.?, failure.get());
+    write_buffer.finish(vm.runtime());
     if (!handlers_ok and !e.reported) e.status = 1;
     // Last, since it serves until Ctrl-C ends the process.
     if (profile and res.args.open != 0) try openProfile(io, gpa, profiler);
@@ -1223,64 +1147,6 @@ fn writeProfile(io: std.Io, profiler: *Profiler, path: []const u8) !void {
     var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
     try efw.interface.print("profile written to {s}\n", .{path});
     try efw.interface.flush();
-}
-
-/// Report an exception that reached the top of the program: CRuby's
-/// `path: message (Class)`, minus the line and frame a backtrace would supply.
-///
-/// Reads `rt.ec().errinfo`, which is where a raise leaves the object and where it stays
-/// until something clears it. Defensive about the shape only because `errinfo` is a
-/// plain field: nothing but a raise writes it, but nothing enforces that either.
-/// Whether `msg` already starts with `path:<line>:`, as a compile error's does.
-fn locatedIn(msg: []const u8, path: []const u8) bool {
-    if (!std.mem.startsWith(u8, msg, path) or msg.len <= path.len or msg[path.len] != ':') return false;
-    const rest = msg[path.len + 1 ..];
-    const digits = std.mem.indexOfNone(u8, rest, "0123456789") orelse return false;
-    return digits > 0 and rest[digits] == ':';
-}
-
-fn showUncaught(w: *std.Io.Writer, exc: Value, syms: *SymbolTable, path: []const u8) !void {
-    var name_buf: [128]u8 = undefined;
-    const name = exc.header().class.cast(RClass).class2name(&name_buf);
-    const msg = exc.cast(RException).message;
-    // CRuby form: the top frame prefixes the message line, the rest follow as
-    // `from` lines. With no captured frames, fall back to the script path.
-    const bt = exc.cast(RException).backtrace;
-    // Already formatted, if the program asked for `backtrace` before it got here.
-    const lines: []Value = if (bt.isArray()) bt.cast(RArray).slice() else &.{};
-    const frames: []Value = if (bt.isHeapObject() and !bt.isArray()) bt.cast(ArrayBuffer).slice() else &.{};
-
-    if (lines.len >= 1) {
-        try w.print("{s}: ", .{lines[0].cast(RString).slice()});
-    } else if (frames.len >= RException.frame_stride) {
-        try RException.writeFrame(w, syms, frames[0], frames[1], frames[3]);
-        try w.print(": ", .{});
-    } else if (!(msg.isHeapObject() and locatedIn(msg.cast(RString).slice(), path))) {
-        try w.print("{s}: ", .{path});
-    }
-    if (msg.isHeapObject() and msg.cast(RString).slice().len == 0) {
-        // Only an empty RuntimeError gets a stock message; anything else shows its class.
-        if (std.mem.eql(u8, name, "RuntimeError")) {
-            try w.writeAll("unhandled exception\n");
-        } else {
-            try w.print("{s}\n", .{name});
-        }
-    } else if (msg.isHeapObject()) {
-        try w.print("{s} ({s})\n", .{ msg.cast(RString).slice(), name });
-    } else {
-        try w.print("{s} ({s})\n", .{ name, name });
-    }
-
-    if (lines.len > 1) for (lines[1..]) |l| {
-        try w.print("\tfrom {s}\n", .{l.cast(RString).slice()});
-    };
-    // Frames are (iseq, pc, node_id, owner) 4-tuples.
-    var i: usize = RException.frame_stride;
-    while (i + RException.frame_stride <= frames.len) : (i += RException.frame_stride) {
-        try w.print("\tfrom ", .{});
-        try RException.writeFrame(w, syms, frames[i], frames[i + 1], frames[i + 3]);
-        try w.print("\n", .{});
-    }
 }
 
 /// One backtrace frame, CRuby-style: `file:line:in 'name'`. `iseq_v`/`pc_v`/`node_v`

@@ -166,6 +166,8 @@ pub const Scope = struct {
     /// Each overload's RBS, which the method records for `ZRuby::Types`.
     method_types: []const []const u8 = &.{},
     lock: rbs.Lock = .none,
+    /// See `RISeq.overload`.
+    overload: bool = false,
     self_class: ?[]const u8 = null,
     trusted: bool = false,
     sealed: bool = false,
@@ -507,6 +509,7 @@ pub const Scope = struct {
         cfg_ptr.self_types = self.self_types;
         cfg_ptr.method_site = self.method_site;
         cfg_ptr.lock = self.lock;
+        cfg_ptr.overload = self.overload;
         cfg_ptr.locals_escape = self.locals_escape;
         if (self.backrefAt()) |at| {
             cfg_ptr.backref_slot = at.slot;
