@@ -36,6 +36,8 @@ class Integer
   #   def hash: () -> fix
   #   def <: (Integer | Float) -> bool
   #   def >: (Integer | Float) -> bool
+  #   def >=: (Integer | Float) -> bool
+  #   def <=: (Integer | Float) -> bool
   #   def <<: (Integer | Float) -> Integer
   #   def &: (Integer) -> Integer
   #   def |: (Integer) -> Integer
@@ -193,30 +195,6 @@ class Integer
     return 0 if i < 0
     return negative? ? 1 : 0 unless Primitive.rb_builtin_is_fixnum(i)
     (self >> i) & 1
-  end
-
-  # @frozen
-  #: (Integer) -> bool
-  def >= other
-    if Primitive.rb_builtin_is_fixnum(self) && Primitive.rb_builtin_is_fixnum(other)
-      # Both casts, not just `other`'s: a proven Fixnum on each side is what folds
-      # this `>=` to a native compare instead of calling back into this method.
-      Primitive.coerce_to(self, :int) >= Primitive.coerce_to(other, :int)
-    else
-      # Native `>` and `==` take bignums and Floats, and `>` raises for anything
-      # else. Float NaN is neither.
-      self > other || self == other
-    end
-  end
-
-  # @frozen
-  #: (Integer) -> bool
-  def <= other
-    if Primitive.rb_builtin_is_fixnum(self) && Primitive.rb_builtin_is_fixnum(other)
-      Primitive.coerce_to(self, :int) <= Primitive.coerce_to(other, :int)
-    else
-      self < other || self == other
-    end
   end
 
   # @frozen

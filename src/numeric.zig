@@ -48,6 +48,8 @@ pub const RNumeric = struct {
         try rt.defineFrozenMethod(rt.cInteger, "hash", intHash);
         try rt.defineFrozenMethod(rt.cInteger, "<", intLt);
         try rt.defineFrozenMethod(rt.cInteger, ">", intGt);
+        try rt.defineFrozenMethod(rt.cInteger, ">=", intGe);
+        try rt.defineFrozenMethod(rt.cInteger, "<=", intLe);
         try rt.defineFrozenMethod(rt.cInteger, "<<", intLShift);
         try rt.defineFrozenMethod(rt.cInteger, "&", intAnd);
         try rt.defineFrozenMethod(rt.cInteger, "|", intOr);
@@ -154,6 +156,19 @@ pub const RNumeric = struct {
     fn intGt(rt: *Runtime, recv: Value, a: Value) Error!Value {
         if (!isReal(a)) return coerceRelop(rt, recv, a, ">", "Integer");
         return Value.fromBool((try intCompare(rt, recv, a) orelse return Value.qfalse) == .gt);
+    }
+
+    // NaN is unordered, so these are not the negations of `<` and `>`.
+    fn intGe(rt: *Runtime, recv: Value, a: Value) Error!Value {
+        if (!isReal(a)) return coerceRelop(rt, recv, a, ">=", "Integer");
+        const order = try intCompare(rt, recv, a) orelse return Value.qfalse;
+        return Value.fromBool(order != .lt);
+    }
+
+    fn intLe(rt: *Runtime, recv: Value, a: Value) Error!Value {
+        if (!isReal(a)) return coerceRelop(rt, recv, a, "<=", "Integer");
+        const order = try intCompare(rt, recv, a) orelse return Value.qfalse;
+        return Value.fromBool(order != .gt);
     }
 
     fn intEq(rt: *Runtime, recv: Value, a: Value) Error!Value {
