@@ -72,7 +72,7 @@ module GC
     case key
     when nil then stats
     when Symbol then stats.fetch(key) { raise ArgumentError, "unknown key: #{key}" }
-    when Hash then ::Hash.instance_method(:merge!).bind_call(key, stats)
+    when Hash then Primitive.static(Hash, key).merge!(stats)
     else raise TypeError, "non-hash or symbol given"
     end
   end
@@ -189,7 +189,7 @@ module ObjectSpace
     # @frozen
     #: () -> String
     def inspect
-      cls = ::Kernel.instance_method(:class).bind_call(self)
+      cls = Primitive.rb_obj_class(self)
       out = "#<" + (cls.name || cls.to_s) + ":0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self))
       sep = ": "
       each do |k, v|
@@ -207,7 +207,7 @@ module ObjectSpace
       when nil, true, false, Integer, Symbol, Float
         obj.inspect
       else
-        cls = ::Kernel.instance_method(:class).bind_call(obj)
+        cls = Primitive.rb_obj_class(obj)
         "#<" + (cls.name || cls.to_s) + ":0x" + ::Kernel.sprintf("%016x", Primitive.address_of(obj)) + ">"
       end
     end
@@ -269,7 +269,7 @@ module ObjectSpace
     # @frozen
     #: () -> String
     def inspect
-      cls = ::Kernel.instance_method(:class).bind_call(self)
+      cls = Primitive.rb_obj_class(self)
       "#<#{cls}:0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self)) + " size=#{Primitive.rb_weakmap_size(self)}>"
     end
 

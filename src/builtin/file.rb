@@ -187,8 +187,8 @@ class File < IO
       io = Primitive.rb_check_funcall(obj, :to_io, nil)
       unless nil.equal?(io)
         return io if ::IO === io
-        cls = ::Kernel.instance_method(:class).bind_call(obj)
-        io_cls = ::Kernel.instance_method(:class).bind_call(io)
+        cls = Primitive.rb_obj_class(obj)
+        io_cls = Primitive.rb_obj_class(io)
         raise TypeError, "can't convert #{cls} to IO (#{cls}#to_io gives #{io_cls})"
       end
       path_of(obj)

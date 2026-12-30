@@ -86,7 +86,7 @@ class Rational
     # @frozen
     #: (untyped) -> Class
     def class_of x
-      ::Kernel.instance_method(:class).bind_call(x)
+      Primitive.rb_obj_class(x)
     end
 
     private :reduce, :convert, :parse, :scan, :scan_decimal, :class_of

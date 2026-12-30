@@ -19,7 +19,7 @@ class Binding
   def local_variable_set name, value
     name = coerce_var_name(name)
     unless Primitive.rb_binding_local_set(self, name, value)
-      ident = (::Symbol === name) ? name.name : ::String.instance_method(:to_s).bind_call(name)
+      ident = (::Symbol === name) ? name.name : Primitive.static(String, name).to_s
       Primitive.rb_eval_compile(nil, "#{ident} = nil", self, nil, nil).call self
       Primitive.rb_binding_local_set self, name, value
     end
@@ -101,8 +101,8 @@ class Binding
     unless COERCE_SENTINEL.equal?(res)
       return res if Primitive.rb_builtin_is_string(res)
       unless res.nil?
-        cls = ::Kernel.instance_method(:class).bind_call(name)
-        desc = ::Kernel.instance_method(:class).bind_call(res)
+        cls = Primitive.rb_obj_class(name)
+        desc = Primitive.rb_obj_class(res)
         raise ::TypeError, "can't convert #{cls} to String (#{cls}#to_str gives #{desc})"
       end
     end
