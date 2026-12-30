@@ -78,7 +78,8 @@ module RubyVM
 
     # Some gems choose how to behave by `RUBY_ENGINE`, and treat one they don't
     # know as unsafe. They get patched here, right after the file that does the
-    # checking loads and before the rest of the gem asks it.
+    # checking loads and before the rest of the gem asks it. See
+    # docs/gem-patches.md before adding one.
     # @frozen
     #: (String) -> void
     def self.after_load(path)
