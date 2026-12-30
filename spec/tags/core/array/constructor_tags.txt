@@ -1,0 +1,2 @@
+unstable(inspects an object twice, and a GC in between can change its address):Array.[] returns a new array populated with the given elements
+unstable(inspects an object twice, and a GC in between can change its address):Array[] is a synonym for .[]
