@@ -1287,14 +1287,16 @@ pub const VM = struct {
 
         const none: Value = .qnil;
         const m: ?*RMethod = if (method.isLayout(.method)) method.cast(RMethod) else null;
+        // A class body has neither name.
         const id: SymbolId = if (m) |x| x.body().original_id else RMethod.no_name;
+        const callee: SymbolId = if (m) |x| x.name else RMethod.no_name;
         _ = try self.rt.callRuby(self.rt.cTracePoint, "fire", &.{
             Value.fromInt(event.bit()),
             path,
             Value.fromInt(line),
             self_v,
             if (id == RMethod.no_name) none else self.rt.id2sym(id),
-            if (m) |x| self.rt.id2sym(x.name) else none,
+            if (callee == RMethod.no_name) none else self.rt.id2sym(callee),
             if (m) |x| x.owner else none,
             value,
         });

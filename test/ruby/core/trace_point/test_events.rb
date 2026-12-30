@@ -40,6 +40,13 @@ class TestTracePointEvents < ZRuby::TestCase
     assert_equal [[:call, name, name, path], [:return, name, name, path]], seen
   end
 
+  def test_a_class_body_has_no_method
+    seen = []
+    point = TracePoint.new(:class, :end) { |t| seen << [t.event, t.method_id, t.callee_id] if t.path == __FILE__ }
+    point.enable { Class.new { class << self; end } }
+    assert_equal [[:class, nil, nil], [:end, nil, nil]], seen
+  end
+
   def empty; end
   def constant = 5
   def argument(x) = x
