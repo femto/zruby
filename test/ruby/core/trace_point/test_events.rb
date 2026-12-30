@@ -125,6 +125,16 @@ class TestTracePointEvents < ZRuby::TestCase
     assert_equal [self, self.class, [[:req, :x]]], seen
   end
 
+  # `Array#push` has a body of its own for one argument.
+  def test_an_overloaded_builtin
+    seen = []
+    TracePoint.new(:c_call, :c_return) { |t| seen << [t.method_id, t.callee_id, t.parameters.map(&:first)] }.enable do
+      [1].append(2)
+      [1].push(2)
+    end
+    assert_equal [[:push, :append, [:rest]]] * 2 + [[:push, :push, [:rest]]] * 2, seen
+  end
+
   def test_only_the_threads_asked_for
     seen = []
     point = TracePoint.new(:thread_begin, :call, :thread_end) { |t| seen << t.event }

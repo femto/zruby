@@ -1233,7 +1233,22 @@ pub const VM = struct {
         const path: Value = if (native) .qnil else self.rt.id2sym(self.frameIseq(at.fp).origin_path);
         var running = self.frameCode(fp);
         if (running.isLayout(.block)) running = running.cast(RBlock).home;
+        if (event == .c_call or event == .c_return) running = self.overloaded(at, fp, running);
         return self.traceRun(event, at.fp, path, line, self.frameSelf(fp), running, value_in);
+    }
+
+    /// The method that was called at `at`, if `running` is an overload of it. An overload
+    /// doesn't know the names of its method's aliases, nor all of its parameters.
+    fn overloaded(self: *VM, at: Site, fp: usize, running: Value) Value {
+        if (!running.isLayout(.method) or self.nativeFrame(fp) or !self.frameIseq(fp).overload) return running;
+        const iseq = self.frameIseq(at.fp);
+        const word = iseq.insns()[at.pc];
+        const name = switch (opOf(word)) {
+            .call, .callfast, .callstatic, .callfinal => CallInfo.fromValue(iseq.callInfoSlice()[@as(Call, @bitCast(word)).ci]).name,
+            else => return running,
+        };
+        const found = self.rt.findMethod(self.frameSelf(fp), name) orelse return running;
+        return if (method_mod.overloadFor(found, running.cast(RMethod).body().arity().required) == running) found else running;
     }
 
     /// An event of the call that a native method or primitive is making.
