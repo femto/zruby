@@ -94,13 +94,13 @@ pub const RString = extern struct {
     /// `String#eql?`
     fn strEql(_: *Runtime, recv: Value, other: Value) Error!Value {
         if (!other.isString()) return Value.qfalse;
-        return Value.fromBool(eqlBytes(recv, other));
+        return Value.fromBool(recv.cast(RString).eql(other.cast(RString)));
     }
 
     /// `String#==`
     fn strEq(rt: *Runtime, recv: Value, other: Value) Error!Value {
         if (recv.raw() == other.raw()) return Value.qtrue;
-        if (other.isString()) return Value.fromBool(eqlBytes(recv, other));
+        if (other.isString()) return Value.fromBool(recv.cast(RString).eql(other.cast(RString)));
         const scope = rt.newScope();
         defer scope.release();
         const recv_h = scope.holdRef(recv);
@@ -151,12 +151,12 @@ pub const RString = extern struct {
     /// `rb_str_eql_internal`: same length, comparable encodings, same bytes.
     /// The encoding check is what makes `"\xff".b != "\xff".force_encoding("UTF-8")`
     /// — two strings with identical bytes that do not mean the same thing.
-    pub fn eqlBytes(a: Value, b: Value) bool {
-        if (a.raw() == b.raw()) return true;
-        const l = a.cast(RString).slice();
-        const r = b.cast(RString).slice();
+    pub fn eql(self: *RString, other: *RString) bool {
+        if (self == other) return true;
+        const l = self.slice();
+        const r = other.slice();
         if (l.len != r.len) return false;
-        if (!a.comparableTo(b)) return false;
+        if (!Value.fromHeapPtr(self).comparableTo(Value.fromHeapPtr(other))) return false;
         return std.mem.eql(u8, l, r);
     }
 
