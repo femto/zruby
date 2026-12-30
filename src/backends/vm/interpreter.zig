@@ -625,7 +625,7 @@ pub const VM = struct {
             if (prev.isNil()) return null;
             f = @intCast(prev.toInt());
         }
-        const home = self.homeFrame(self.ec.stack[f + frame_method], class_fp);
+        const home = self.homeFrame(self.ec.stack[f + frame_method], class_fp) orelse return null;
         while (true) {
             const running = self.ec.stack[f + frame_method];
             if (running.isLayout(.block) and running.cast(RBlock).isLambda() and self.homeFrame(running, class_fp) == home) return f;

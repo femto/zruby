@@ -4,7 +4,9 @@ require_relative "../helper"
 
 class TestToplevelBinding < ZRuby::TestCase
   def run_main script
-    IO.popen([RbConfig.ruby, "-e", script], &:read)
+    out = IO.popen([RbConfig.ruby, "-e", script], &:read)
+    assert $?.success?, "subprocess failed with status #{$?.exitstatus}: #{out.inspect}"
+    out
   end
 
   def test_shares_locals_with_the_main_script_and_its_closures

@@ -18,8 +18,12 @@ class TestDataConstant < ZRuby::TestCase
   end
 
   def test_script_from_a_pipe
-    script = "p DATA.class, DATA.read\n__END__\nhi\n"
-    assert_equal "File\n\"hi\\n\"\n", run_script("/dev/fd/0", script)
+    # Linux can't reopen the socket that "r+" gives the child.
+    IO.pipe do |r, w|
+      w.write "p DATA.class, DATA.read\n__END__\nhi\n"
+      w.close
+      assert_equal "File\n\"hi\\n\"\n", IO.popen([RbConfig.ruby, "/dev/fd/0"], in: r, &:read)
+    end
   end
 
   def test_offset_is_into_the_untranscoded_source

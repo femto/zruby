@@ -539,7 +539,7 @@ After registers are allocated, the HIR is converted to LIR and finally encoded f
 ### Types
 
 The compiler uses a type lattice, along with RBS comments.
-Every builtin method has to have an RBS signature (ZRuby won't boot if one is missing), and because builtins can't be monkey patched, the compiler trusts them:
+Every builtin method has to have an RBS signature (ZRuby won't boot if one is missing), and the compiler trusts them:
 
 ```ruby
 class Integer

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "tempfile"
 require_relative "../helper"
 
 class TestReturnInClassBody < ZRuby::TestCase
@@ -26,5 +27,19 @@ class TestReturnInClassBody < ZRuby::TestCase
   def test_a_lambda_in_a_methods_singleton_class_can_return
     assert_equal 8, lambdas_in_a_singleton_class
     assert_equal 7, from_block
+  end
+
+  def load_source source
+    Tempfile.create(["return", ".rb"]) do |f|
+      f.write source
+      f.close
+      load f.path
+    end
+  end
+
+  def test_does_not_leave_a_lambda_from_another_finished_file
+    load_source "$return_in_class = proc { class ReturnInClass; proc { return 1 }.call; end }"
+    load_source "$other_lambda = lambda { $return_in_class.call }"
+    assert_raise(LocalJumpError) { $other_lambda.call }
   end
 end
