@@ -198,6 +198,14 @@ class Module
     d
   end
 
+  # The modules in `ancestors`: what this one includes or has prepended, and what
+  # its superclasses do.
+  # @frozen
+  #: () -> Array
+  def included_modules
+    ancestors.reject { |m| m.equal?(self) || ::Class === m }
+  end
+
   # @frozen
   #: (untyped) -> bool?
   def <= other
