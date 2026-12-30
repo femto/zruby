@@ -2531,7 +2531,7 @@ pub export fn rb_ary_join(c_ary: usize, c_sep: usize) callconv(.c) usize {
 
 pub export fn rb_ary_clear(c_ary: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    toVal(rt, c_ary).cast(RArray).clear();
+    _ = unwrap(rt, RArray.builtinArySetLen(rt, toVal(rt, c_ary), Value.fromInt(0)));
     return c_ary;
 }
 

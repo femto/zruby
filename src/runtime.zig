@@ -4032,7 +4032,7 @@ pub const Runtime = struct {
                 queue.clear();
                 return self.raiseKill();
             }
-            self.ec().errinfo = queue.deleteAt(i);
+            self.ec().errinfo = try queue.deleteAt(self, i);
             return error.RubyException;
         }
     }

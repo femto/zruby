@@ -441,7 +441,7 @@ pub const ObjectHeader = extern struct {
         layout: Layout,
         /// Bit 0 `hash_from_address`, bit 1 `has_hash_field` (see `identityHash`), bit 2
         /// `shareable_flag`, bit 3 `fstring_flag`, bit 4 `has_finalizer_flag`, bit 5
-        /// `exact_builtin_flag`.
+        /// `exact_builtin_flag`, bit 6 `shared_buffer_flag`.
         flags: u8 = 0,
         payload: Payload = .{ .raw = 0 },
         shape: ShapeWord = .{ .id = .root, .layout = .none },
@@ -1570,6 +1570,20 @@ const fstring_flag: u8 = 1 << 3;
 const has_finalizer_flag: u8 = 1 << 4;
 /// Set on direct builtin instances (e.g. `Array`) when `!rt.relaxed`, cleared by `setClass`.
 pub const exact_builtin_flag: u8 = 1 << 5;
+/// Set on an Array whose buffer another Array may be using too, so it can't write to it.
+const shared_buffer_flag: u8 = 1 << 6;
+
+pub inline fn hasSharedBuffer(header: *const ObjectHeader) bool {
+    return header.bits.flags & shared_buffer_flag != 0;
+}
+
+pub fn setSharedBuffer(v: Value, shared: bool) void {
+    if (shared) {
+        _ = @atomicRmw(u8, flagsByte(v), .Or, shared_buffer_flag, .monotonic);
+    } else {
+        _ = @atomicRmw(u8, flagsByte(v), .And, ~shared_buffer_flag, .monotonic);
+    }
+}
 
 /// Its own byte, so setting a flag can't clobber a shape another Ractor is storing.
 fn flagsByte(v: Value) *u8 {
@@ -2115,7 +2129,7 @@ pub fn primReachableObjectsFrom(rt: *Runtime, from: Value) Error!Value {
         arr: *RArray,
 
         fn f(c: *@This(), slot: *Value) void {
-            for (c.arr.buf.cast(ArrayBuffer).slice()) |v| {
+            for (c.arr.slice()) |v| {
                 if (v == slot.*) return;
             }
             c.arr.pushPresized(c.heap, slot.*);
