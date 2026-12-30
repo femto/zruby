@@ -1473,6 +1473,12 @@ pub fn codeIseq(v: Value) Value {
     return v.cast(RBlock).iseq;
 }
 
+/// Whether `v`'s locals nest inside the scope that created it: a block's, and a
+/// `define_method` body's, whose frame is a method frame.
+pub fn nestsInOuter(v: Value) bool {
+    return v.isLayout(.block) or (v.isLayout(.method) and v.cast(RMethod).body().kind == .bmethod);
+}
+
 /// The env a code object captured when it was created: an `RBlock`'s `ep`, or the
 /// same ep carried on the def of a `define_method` body, whose frame is a method
 /// frame but whose locals still nest inside the block's creator.
