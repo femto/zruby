@@ -94,14 +94,16 @@ pub const RThread = struct {
         return v.cast(Self);
     }
 
-    /// `Thread.new`'s Primitive (`args = { thread, body }`): create the native thread
+    /// `Primitive.rb_thread_spawn(thread, body, args, kwargs)`: create the native thread
     /// state for the freshly allocated `Thread` running `body` (the block, as a `Proc`).
     /// Enqueues it runnable; it runs when the current thread next yields (`join`/`pass`).
     /// False when the program is ending, and it's too late for another one.
-    pub fn spawnPrimitive(rt: *Runtime, recv: Value, body: Value) Error!Value {
+    pub fn spawnPrimitive(rt: *Runtime, recv: Value, body: Value, args: Value, kwargs: Value) Error!Value {
         const th = try castThread(rt, recv);
         if (rt.scheduler.terminating) return Value.qfalse;
         const ts = rt.scheduler.spawn(rt.mem, rt, rt.vm, recv, body) catch return error.OutOfMemory;
+        ts.args = args;
+        ts.kwargs = kwargs;
         th.state = ts;
         // A new thread starts with its parent's `handle_interrupt` masks. The stack is
         // a fresh array (each thread pushes and pops its own); the masks are shared.
@@ -461,6 +463,9 @@ pub const ThreadState = struct {
 
     rthread: Value = Value.absent,
     body: Value = Value.absent,
+    /// What `Thread.new` was given for `body`: an Array and a Hash.
+    args: Value = Value.absent,
+    kwargs: Value = Value.absent,
 
     status: Status = .runnable,
     serial: u32 = 0,
@@ -525,7 +530,7 @@ pub const ThreadState = struct {
     pub fn scanRoots(self: *ThreadState, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         self.root_fiber.ec.scanRoots(ctx, visit);
         if (self.fiber != self.root_fiber) self.fiber.ec.scanRoots(ctx, visit);
-        inline for (.{ &self.rthread, &self.body, &self.pending_interrupts, &self.interrupt_masks, &self.fiber_obj, &self.root_fiber_obj, &self.transfer, &self.last_status, &self.top_wrapper, &self.top_self }) |slot| {
+        inline for (.{ &self.rthread, &self.body, &self.args, &self.kwargs, &self.pending_interrupts, &self.interrupt_masks, &self.fiber_obj, &self.root_fiber_obj, &self.transfer, &self.last_status, &self.top_wrapper, &self.top_self }) |slot| {
             if (slot.isHeapObject()) visit(ctx, slot);
         }
     }
