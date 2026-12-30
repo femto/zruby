@@ -141,6 +141,40 @@ class TestProcessForkExit < ZRuby::TestCase
     assert_equal "#{unexpected}1\n", out
   end
 
+  def return_from_handler w
+    fork do
+      at_exit { w.puts "last" }
+      at_exit { return 3 }
+      exit 2
+    end
+  end
+
+  def test_jumping_out_of_a_handler
+    unexpected = "#{$0}: unexpected break, return or throw\n"
+    out, = run_child do |w|
+      Process.wait(return_from_handler(w))
+      w.puts $?.exitstatus
+    end
+    assert_equal "#{unexpected}last\n1\n", out
+
+    [-> { at_exit { throw :done } }, -> { trap(:EXIT) { throw :done } }].each do |install|
+      [-> {}, -> { exit 2 }].each do |finish|
+        out, = run_child do |w|
+          pid = nil
+          catch(:done) do
+            pid = fork do
+              install.call
+              finish.call
+            end
+          end
+          Process.wait(pid)
+          w.puts $?.exitstatus
+        end
+        assert_equal "#{unexpected}1\n", out
+      end
+    end
+  end
+
   def test_next_and_error_being_rescued
     assert_child("", 0) { next 3 }
     out, = run_child do |w|

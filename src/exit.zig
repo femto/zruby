@@ -37,6 +37,12 @@ pub const Exit = struct {
         self.write(rt, out.written());
     }
 
+    fn printJump(self: *const Exit, rt: *Runtime) void {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const text = "unexpected break, return or throw\n";
+        self.write(rt, std.fmt.bufPrint(&buf, "{s}: {s}", .{ self.label, text }) catch text);
+    }
+
     fn write(self: *const Exit, rt: *Runtime, text: []const u8) void {
         if (writeRuby(rt, text)) return;
         var ebuf: [512]u8 = undefined;
@@ -72,8 +78,8 @@ pub const Exit = struct {
             return Value.qnil;
         }
         if (self.signalled(rt, err)) return Value.qnil;
-        self.print(rt, err);
         self.status = 1;
+        if (isJump(rt, err)) self.printJump(rt) else self.print(rt, err);
         return Value.qnil;
     }
 
@@ -94,6 +100,11 @@ pub const Exit = struct {
     }
 };
 
+/// Whether `err` carries a `break`, `return` or `throw`. Its `backtrace` isn't one.
+fn isJump(rt: *Runtime, err: Value) bool {
+    return err.isHeapObject() and err.classOf() == rt.cThrowData;
+}
+
 /// `Primitive.rb_process_end_child(returned, exception)`: end the child after its block.
 pub fn primEndChild(rt: *Runtime, returned: Value, exception: Value) Error!Value {
     if (!exception.isNil()) {
@@ -101,8 +112,7 @@ pub fn primEndChild(rt: *Runtime, returned: Value, exception: Value) Error!Value
         endChild(rt, .raised);
     }
     if (returned.isTruthy()) endChild(rt, .returned);
-    const carrier = rt.ec().errinfo;
-    if (!carrier.isHeapObject() or carrier.classOf() != rt.cThrowData) endChild(rt, .raised);
+    if (!isJump(rt, rt.ec().errinfo)) endChild(rt, .raised);
     rt.ec().errinfo = Value.qnil;
     endChild(rt, .jumped);
 }
@@ -134,10 +144,7 @@ pub fn endChild(rt: *Runtime, outcome: Outcome) noreturn {
     }
     const handlers_ok = rt.runEndProcs(Exit.report, data);
     if (e.raised) e.print(rt, failure.get());
-    if (outcome == .jumped) {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        e.write(rt, std.fmt.bufPrint(&buf, "{s}: unexpected break, return or throw\n", .{label}) catch "unexpected break, return or throw\n");
-    }
+    if (outcome == .jumped) e.printJump(rt);
     if (!handlers_ok and !e.reported) e.status = 1;
     if (e.signo) |s| signal.killSelf(s);
     std.process.exit(e.status);
