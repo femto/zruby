@@ -102,9 +102,8 @@ pub const HandlePool = struct {
         self.lock.unlock();
     }
 
-    /// Holds the pool for a mark function run outside a collection (a Ractor
-    /// shareability walk), whose `rb_gc_mark` calls touch slot flags another Ractor
-    /// may be touching too.
+    /// Holds the pool for one `rb_gc_mark` outside a collection (a Ractor
+    /// shareability walk), whose slot-flag writes another Ractor may race.
     pub fn lockForMarking(self: *HandlePool) void {
         self.acquireLock();
     }

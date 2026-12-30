@@ -376,8 +376,27 @@ class TestCGemExtAPI < ZRuby::TestCase
         RB_OBJ_WRITE(obj, slot, held);
         return obj;
       }
+      /* A mark function that reads through the C API while it marks. */
+      static void reader_mark(void *p) {
+        VALUE ary = *(VALUE *)p;
+        rb_gc_mark(ary);
+        if (RB_TYPE_P(ary, T_ARRAY) && RARRAY_LEN(ary) > 0) rb_gc_mark(rb_ary_entry(ary, 0));
+      }
+      static const rb_data_type_t reader_type = {
+        .wrap_struct_name = "reader",
+        .function = { .dmark = reader_mark, .dfree = RUBY_DEFAULT_FREE },
+        .flags = RUBY_TYPED_FROZEN_SHAREABLE,
+      };
+      static VALUE r_new(VALUE self, VALUE held) {
+        VALUE *slot;
+        VALUE obj = TypedData_Make_Struct(rb_cObject, VALUE, &reader_type, slot);
+        RB_OBJ_WRITE(obj, slot, held);
+        return obj;
+      }
       void Init_markeddata(void) {
-        rb_define_module_function(rb_define_module("MarkedData"), "new", h_new, 1);
+        VALUE m = rb_define_module("MarkedData");
+        rb_define_module_function(m, "new", h_new, 1);
+        rb_define_module_function(m, "reader", r_new, 1);
       }
     C
       p Ractor.shareable?(MarkedData.new(+"mutable").freeze)
@@ -385,7 +404,9 @@ class TestCGemExtAPI < ZRuby::TestCase
       held = +"made shareable"
       Ractor.make_shareable(MarkedData.new(held))
       p held.frozen?
+      p Ractor.shareable?(MarkedData.reader([+"x"].freeze).freeze)
+      p Ractor.shareable?(MarkedData.reader(["x".freeze].freeze).freeze)
     RUBY
-    assert_equal "false\ntrue\ntrue\n", res
+    assert_equal "false\ntrue\ntrue\nfalse\ntrue\n", res
   end
 end

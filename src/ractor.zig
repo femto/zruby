@@ -1017,9 +1017,14 @@ fn pushChildren(rt: *Runtime, v: Value, stack: *std.ArrayList(Value), comptime p
                 }
             };
             var refs: Collect = .{ .rt = rt, .stack = stack };
-            rt.shared.c_handles.lockForMarking();
-            defer rt.shared.c_handles.unlockForMarking();
-            data_mod.RData.forEachReference(v, &refs, Collect.f, false);
+            const Walk = struct {
+                v: Value,
+                refs: *Collect,
+                pub fn run(w: @This()) void {
+                    data_mod.RData.forEachReference(w.v, w.refs, Collect.f, false);
+                }
+            };
+            @import("capi/bridge.zig").markingOutsideGc(Walk{ .v = v, .refs = &refs });
             if (refs.failed) return error.OutOfMemory;
         },
         else => {},

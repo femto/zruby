@@ -694,8 +694,28 @@ pub fn runCExtMark(
     dmark(payload);
 }
 
+/// Set while an extension's mark function runs outside a collection (a Ractor
+/// shareability walk), when another Ractor may be using the handle pool.
+threadlocal var marking_outside_gc: bool = false;
+
+/// Runs `walk` with `rb_gc_mark` locking the handle pool around its own work. The
+/// lock is never held across the extension's code, which may call back into the C
+/// API (`rb_ary_entry`) and take it itself.
+pub fn markingOutsideGc(walk: anytype) void {
+    const prev = marking_outside_gc;
+    marking_outside_gc = true;
+    defer marking_outside_gc = prev;
+    walk.run();
+}
+
 pub export fn rb_gc_mark(c_val: usize) callconv(.c) void {
     const pool = if (active_rt) |rt| &rt.shared.c_handles else mark_pool.load(.acquire) orelse return;
+    if (marking_outside_gc) {
+        pool.lockForMarking();
+        defer pool.unlockForMarking();
+        pool.markAndVisitHandle(c_val, current_mark_ctx, current_mark_visit);
+        return;
+    }
     pool.markAndVisitHandle(c_val, current_mark_ctx, current_mark_visit);
 }
 
