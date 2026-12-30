@@ -54,13 +54,16 @@ threadlocal var active_rt: ?*Runtime = null;
 /// root scanning and cleared before `Shared.deinit` frees its `HandlePool`.
 var mark_pool: std.atomic.Value(?*HandlePool) = .init(null);
 
+/// Enabled lazily during a collection only if a C `dmark` callback calls
+/// `toCValueWhileMarking`, so normal collections skip per-object hash lookups.
+pub var track_moves: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
 pub fn setMarkPool(pool: ?*HandlePool) void {
     mark_pool.store(pool, .release);
 }
 
-/// Called by the collectors for each object they move.
 pub fn objectMoved(from: usize, to: usize) void {
-    if (mark_pool.load(.monotonic)) |pool| pool.objectMoved(from, to);
+    if (mark_pool.load(.acquire)) |pool| pool.objectMoved(from, to);
 }
 
 pub fn detachShared(shared: *@import("../shared.zig").Shared) void {
