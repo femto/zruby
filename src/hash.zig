@@ -223,7 +223,7 @@ pub const ObjectKeyOps = struct {
         if (a.isSymbol() and b.isSymbol()) return false;
 
         if (isDirectString(ctx.rt, a) and isDirectString(ctx.rt, b)) {
-            return RString.eqlBytes(a, b);
+            return a.cast(RString).eql(b.cast(RString));
         }
 
         const scope = ctx.rt.newScope();
