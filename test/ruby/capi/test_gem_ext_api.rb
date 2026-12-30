@@ -235,4 +235,47 @@ class TestCGemExtAPI < ZRuby::TestCase
       [1000, 1000000000000000000000000000000]
     OUT
   end
+
+  # json marks its generator state RUBY_TYPED_FROZEN_SHAREABLE, under
+  # HAVE_RB_EXT_RACTOR_SAFE, so Active Support can share its encoders.
+  def test_frozen_shareable_typed_data
+    res = run_with_extension("shareabledata", <<~C, <<~'RUBY')
+      #include <ruby.h>
+      #ifndef HAVE_RB_EXT_RACTOR_SAFE
+      #error "HAVE_RB_EXT_RACTOR_SAFE"
+      #endif
+      static const rb_data_type_t shareable_type = {
+        .wrap_struct_name = "shareable",
+        .function = { .dfree = RUBY_DEFAULT_FREE },
+        .flags = RUBY_TYPED_FROZEN_SHAREABLE,
+      };
+      static const rb_data_type_t plain_type = {
+        .wrap_struct_name = "plain",
+        .function = { .dfree = RUBY_DEFAULT_FREE },
+      };
+      static VALUE s_shareable(VALUE self) { return TypedData_Wrap_Struct(rb_cObject, &shareable_type, NULL); }
+      static VALUE s_plain(VALUE self) { return TypedData_Wrap_Struct(rb_cObject, &plain_type, NULL); }
+      void Init_shareabledata(void) {
+        rb_ext_ractor_safe(true);
+        VALUE m = rb_define_module("ShareableData");
+        rb_define_module_function(m, "shareable", s_shareable, 0);
+        rb_define_module_function(m, "plain", s_plain, 0);
+      }
+    C
+      s = ShareableData.shareable
+      p [Ractor.shareable?(s), Ractor.shareable?(s.freeze)]
+      t = ShareableData.shareable
+      p [Ractor.make_shareable(t).equal?(t), t.frozen?]
+      u = ShareableData.shareable
+      u.instance_variable_set(:@x, +"mutable")
+      p Ractor.shareable?(u.freeze)
+      p [Ractor.shareable?(ShareableData.plain.freeze), (Ractor.make_shareable(ShareableData.plain) rescue $!.class)]
+    RUBY
+    assert_equal <<~OUT, res
+      [false, true]
+      [true, true]
+      false
+      [false, Ractor::Error]
+    OUT
+  end
 end

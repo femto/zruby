@@ -877,7 +877,9 @@ extern VALUE rb_default_rs;
 extern VALUE rb_output_rs;
 extern VALUE rb_output_fs;
 
-/* Ractor compatibility stub */
+/* Ractor compatibility stub. Extensions test HAVE_RB_EXT_RACTOR_SAFE before they
+ * mark their types RUBY_TYPED_FROZEN_SHAREABLE (json does). */
+#define HAVE_RB_EXT_RACTOR_SAFE 1
 static inline void rb_ext_ractor_safe(bool flag) { (void)flag; }
 
 /* Exceptions & Diagnostics */

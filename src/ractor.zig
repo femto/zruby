@@ -19,6 +19,7 @@ const RISeq = @import("iseq.zig").RISeq;
 const symbol = @import("symbol.zig");
 const SymbolId = symbol.SymbolId;
 const RString = @import("string.zig").RString;
+const data_mod = @import("data.zig");
 const RClass = @import("class.zig").RClass;
 const handle = @import("handle.zig");
 const ObjectHeader = object.ObjectHeader;
@@ -929,7 +930,8 @@ fn kind(rt: *Runtime, v: Value) Kind {
         .block => .proc,
         // A WeakMap changes even when frozen: collection drops entries whose key or
         // value died.
-        .io, .data, .thread, .fiber, .weak_map => .never,
+        .io, .thread, .fiber, .weak_map => .never,
+        .data => if (isFrozenShareableData(v)) .frozen else .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
         .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .dynamic_symbol_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .ivar_type, .method_type => .never,
         .object => if (rt.realClassOf(v) == rt.cBinding) .never else .frozen,
@@ -937,6 +939,19 @@ fn kind(rt: *Runtime, v: Value) Kind {
         .string, .array, .hash, .set, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
     };
 }
+
+/// A C extension's typed data whose type declares `RUBY_TYPED_FROZEN_SHAREABLE`:
+/// shareable once frozen, its ivars permitting, the type vouching for what its C
+/// struct holds.
+fn isFrozenShareableData(v: Value) bool {
+    const d = v.cast(data_mod.RData);
+    if (d.header.bits.payload.data.cext == 0) return false;
+    const t: *const data_mod.CRbDataType = @ptrCast(@alignCast(d.dtype));
+    return (t.flags & ruby_typed_frozen_shareable) != 0;
+}
+
+/// `RUBY_TYPED_FROZEN_SHAREABLE` in `ruby.h`.
+const ruby_typed_frozen_shareable: usize = 1 << 8;
 
 /// Freezing it natively is what its `freeze` would do.
 fn hasPlainFreeze(rt: *Runtime, v: Value) bool {
