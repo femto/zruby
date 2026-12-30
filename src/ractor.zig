@@ -1438,7 +1438,7 @@ test "Ractor-local storage belongs to the current Ractor" {
         \\  Ractor[:a], Ractor.current["a"], Ractor[:s], Ractor[:nope], (Ractor[1] rescue $!.class),
         \\  Ractor.new { [Ractor[:a], (Ractor.current[:a] = 9), Ractor[:a]] }.value, Ractor[:a],
         \\  (other[:a] rescue $!.message),
-        \\  5.times.map { Thread.new { Ractor.store_if_absent(:t) { c += 1; sleep 0.01; c } } }.map(&:value), c,
+        \\  5.times.map { Thread.new { Ractor.store_if_absent(:t) { c += 1; Thread.pass; c } } }.map(&:value), c,
         \\  Ractor.store_if_absent(:a), (Ractor.store_if_absent(:nb) rescue $!.message),
         \\]
         \\other << 1
@@ -1664,12 +1664,11 @@ test "receive waits for a send or a close, or returns nil at its timeout" {
     defer proc.deinit(mem);
     const out = try proc.evalString(mem,
         \\a = Ractor::Port.new
-        \\Thread.new { sleep 0.01; a << nil }
         \\b = Ractor::Port.new
-        \\Thread.new { sleep 0.01; b.close }
         \\r = Ractor.new { sleep 0.01; Ractor.main << :late; :ok }
         \\[
-        \\  a.receive, (b.receive rescue $!.class), Ractor.receive, r.value,
+        \\  (Thread.new { a << nil }; a.receive),
+        \\  (Thread.new { b.close }; b.receive rescue $!.class), Ractor.receive, r.value,
         \\  Ractor::Port.new.receive(timeout: 0), Ractor.receive(timeout: 0.01),
         \\  (a.receive(timeout: -1) rescue $!.message),
         \\].inspect

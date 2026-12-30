@@ -38,6 +38,14 @@ module RubyVM
       a.equal?(b)
     end
 
+    # Run the other threads until each one is parked or finished, in place of a `sleep`
+    # that hopes they get there. Don't call it from two threads at once.
+    # @frozen
+    #: () -> nil
+    def self.settle
+      Primitive.rb_test_settle
+    end
+
     # @frozen
     #: (Integer, Integer) -> Integer
     def self.fixnum_add(a, b)

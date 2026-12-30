@@ -391,6 +391,26 @@ pub const Scheduler = struct {
         return null;
     }
 
+    /// For tests: run the other threads until every one is parked, with a worker on each
+    /// blocking job the pools have room for. Never returns if one spins, or settles too.
+    pub fn settle(self: *Scheduler) !void {
+        while (true) {
+            // Before collecting finished jobs, so one that finishes in between isn't missed.
+            const settled = self.blocking.settled() and self.dns_blocking.settled();
+            _ = try self.reactor.poll(self.main.rt.mem, 0);
+            self.blocking.wakeFinished();
+            self.dns_blocking.wakeFinished();
+            self.wakeRemote();
+            if (self.run_head != null) {
+                self.pass();
+            } else if (settled) {
+                return;
+            } else {
+                std.Thread.yield() catch {};
+            }
+        }
+    }
+
     /// Yield the current thread, letting another runnable thread run before we resume.
     pub fn pass(self: *Scheduler) void {
         self.current.setStatus(.runnable);
