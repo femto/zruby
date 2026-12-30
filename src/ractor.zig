@@ -684,6 +684,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     rt.shared.retireRactor(rt, rt);
 
     // No longer in the barrier, so nothing below may touch the heap.
+    @import("write_buffer.zig").drain(rt);
     state.mutex.lockUncancelable(rt.io);
     state.terminated = true;
     var waiters = state.waiters;

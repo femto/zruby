@@ -25,6 +25,7 @@ pub const RIO = struct {
     fields: Value = Value.qundef,
     fd: i32,
     autoclose: bool,
+    has_finalizer: bool = false,
     /// Opened by path on a FIFO, which the reactor can't wait on everywhere (see
     /// `Scheduler.parkOnFd`). An `IO.pipe` end is a FIFO to `fstat` too, but not this.
     fifo: bool = false,
@@ -80,8 +81,14 @@ pub const RIO = struct {
             .autoclose = autoclose,
         };
         const v = Value.fromHeapPtr(obj);
-        if (autoclose) rt.heap.registerFinalizer(v);
+        if (autoclose) obj.ensureFinalizer(rt, v);
         return v;
+    }
+
+    pub fn ensureFinalizer(self: *RIO, rt: *Runtime, v: Value) void {
+        if (self.has_finalizer) return;
+        self.has_finalizer = true;
+        rt.heap.registerFinalizer(v);
     }
 
     pub fn ioAlloc(rt: *Runtime, class: Value) Error!Value {
@@ -96,7 +103,7 @@ pub const RIO = struct {
     fn dropBuffer(self: *RIO) void {
         const b = self.wbuf orelse return;
         self.wbuf = null;
-        b.writeOut();
+        b.writeOut(false);
         b.destroy();
     }
 
@@ -248,7 +255,7 @@ pub fn builtinIoSetAutoclose(rt: *Runtime, recv: Value, val: Value) Error!Value 
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     const want = val.isTruthy();
     if (want and !rio.autoclose) {
-        rt.heap.registerFinalizer(recv);
+        rio.ensureFinalizer(rt, recv);
     }
     rio.autoclose = want;
     return val;
@@ -413,8 +420,7 @@ pub fn builtinIoWrite(rt: *Runtime, recv: Value, str: Value) Error!Value {
         const b = io_h.ptr().wbuf orelse blk: {
             const b = try WriteBuffer.create(rt, io_h.ptr().fd);
             io_h.ptr().wbuf = b;
-            // An `autoclose` IO already has a finalizer.
-            if (!io_h.ptr().autoclose) rt.heap.registerFinalizer(io_h.get());
+            io_h.ptr().ensureFinalizer(rt, io_h.get());
             break :blk b;
         };
         if (!b.tty) {
@@ -1614,8 +1620,8 @@ pub fn builtinIoSetSync(rt: *Runtime, recv: Value, val: Value) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
     if (val.isTruthy()) {
-        rio.buf_flags &= ~RIO.EXPLICIT_NOSYNC;
-        _ = try builtinIoFlush(rt, recv);
+        const io = try builtinIoFlush(rt, recv);
+        io.cast(RIO).buf_flags &= ~RIO.EXPLICIT_NOSYNC;
     } else {
         rio.buf_flags |= RIO.EXPLICIT_NOSYNC;
     }
@@ -1651,7 +1657,9 @@ fn flushPending(rt: *Runtime, io_h: anytype) Error!void {
     const key = io_h.ptr().wbuf.?.key;
     io_h.ptr().wbuf.?.writer = me;
     defer {
-        if (io_h.ptr().wbuf) |b| b.writer = null;
+        if (io_h.ptr().wbuf) |b| if (b.writer == me) {
+            b.writer = null;
+        };
         _ = rt.scheduler.wakeKey(key, std.math.maxInt(usize));
     }
     while (true) {
@@ -2336,6 +2344,11 @@ pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, flags_arg
             if (raw_fd) return Value.fromInt(job.fd);
             const kind = setNonblockUnlessRegular(job.fd);
             const file = if (target.get().isIO()) blk: {
+                errdefer _ = std.c.close(job.fd);
+                if (target.get().cast(RIO).fd >= 0 and target.get().cast(RIO).hasPending()) {
+                    const io_h = scope.hold(RIO, target.get());
+                    try flushPending(rt, io_h);
+                }
                 const r = target.get().cast(RIO);
                 if (r.fd >= 0) {
                     rt.scheduler.wakeFd(r.fd);
@@ -2343,7 +2356,7 @@ pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, flags_arg
                 }
                 r.fd = job.fd;
                 r.autoclose = true;
-                rt.heap.registerFinalizer(target.get());
+                r.ensureFinalizer(rt, target.get());
                 break :blk target.get();
             } else try RIO.init(rt, rt.cFile, job.fd, true);
             const r = file.cast(RIO);
@@ -3169,25 +3182,35 @@ fn parseModeVal(rt: *Runtime, mode_arg: Value) Error!std.c.O {
 }
 
 pub fn builtinIoForFd(rt: *Runtime, klass: Value, fd_or_io: Value, mode_arg: Value, autoclose_arg: Value, pid_arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const klass_h = scope.holdRef(klass);
+    const fd_or_io_h = scope.holdRef(fd_or_io);
     const has_mode = !mode_arg.isNil();
     var oflag: std.c.O = if (has_mode) try parseModeVal(rt, mode_arg) else .{};
     const pid: std.c.pid_t = if (pid_arg.isFixnum()) @intCast(pid_arg.toInt()) else -1;
     const autoclose = autoclose_arg.isTruthy();
 
     var fd: i32 = -1;
-    if (fd_or_io.isIO()) {
-        const src = fd_or_io.cast(RIO);
+    if (fd_or_io_h.get().isIO()) {
+        const src_h = scope.hold(RIO, fd_or_io_h.get());
+        if (src_h.ptr().fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+        try flushPending(rt, src_h);
+        const src = src_h.ptr();
         if (src.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
         fd = src.fd;
         if (!has_mode) {
             const fl = std.c.fcntl(fd, std.c.F.GETFL, @as(c_int, 0));
             if (fl >= 0) oflag = @bitCast(@as(u32, @bitCast(fl)));
         }
-        src.dropBuffer();
+        if (src.wbuf) |b| {
+            src.wbuf = null;
+            b.destroy();
+        }
         src.fd = -1;
         src.autoclose = false;
-    } else if (fd_or_io.isFixnum()) {
-        fd = std.math.cast(i32, fd_or_io.toInt()) orelse return rt.raiseWith(rt.eArgumentError, "invalid file descriptor");
+    } else if (fd_or_io_h.get().isFixnum()) {
+        fd = std.math.cast(i32, fd_or_io_h.get().toInt()) orelse return rt.raiseWith(rt.eArgumentError, "invalid file descriptor");
         if (fd < 0) return errno.raise(rt, .BADF, "rb_io_s_for_fd", null);
         const rc = std.c.fcntl(fd, std.c.F.GETFD, @as(c_int, 0));
         if (rc < 0) return errno.raise(rt, std.c.errno(rc), "rb_io_s_for_fd", null);
@@ -3200,21 +3223,25 @@ pub fn builtinIoForFd(rt: *Runtime, klass: Value, fd_or_io: Value, mode_arg: Val
             return errno.raise(rt, .INVAL, "rb_io_s_for_fd", null);
         }
     } else {
-        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(fd_or_io)});
+        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(fd_or_io_h.get())});
     }
 
     const kind = setNonblockUnlessRegular(fd);
-    const io_v = if (klass.isIO()) blk: {
-        const r = klass.cast(RIO);
+    const io_v = if (klass_h.get().isIO()) blk: {
+        if (klass_h.get().cast(RIO).fd >= 0 and klass_h.get().cast(RIO).hasPending()) {
+            const io_h = scope.hold(RIO, klass_h.get());
+            try flushPending(rt, io_h);
+        }
+        const r = klass_h.get().cast(RIO);
         if (r.fd >= 0) {
             rt.scheduler.wakeFd(r.fd);
             r.closeFd();
         }
         r.fd = fd;
         r.autoclose = autoclose;
-        if (autoclose) rt.heap.registerFinalizer(klass);
-        break :blk klass;
-    } else try RIO.init(rt, klass, fd, autoclose);
+        if (autoclose) r.ensureFinalizer(rt, klass_h.get());
+        break :blk klass_h.get();
+    } else try RIO.init(rt, klass_h.get(), fd, autoclose);
     const rio = io_v.cast(RIO);
     rio.fifo = kind == .fifo;
     rio.regular = kind == .regular;

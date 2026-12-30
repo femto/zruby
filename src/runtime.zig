@@ -4989,10 +4989,10 @@ pub const Runtime = struct {
         self.scheduler.afterForkChild();
         var buffers = self.write_buffers;
         while (buffers) |b| : (buffers = b.next) {
-            const writer = b.writer orelse continue;
+            if (b.writer == null) continue;
             // The parent goes on writing these.
             b.consume(b.pending().len);
-            if (writer != self.scheduler.current) b.writer = null;
+            b.writer = null;
         }
     }
 

@@ -60,15 +60,27 @@ pub const WriteBuffer = struct {
     /// The first `n` pending bytes were written.
     pub fn consume(self: *WriteBuffer, n: usize) void {
         self.start += n;
-        if (self.start < self.bytes.items.len) return;
-        self.start = 0;
-        self.bytes.clearRetainingCapacity();
+        if (self.start >= self.bytes.items.len) {
+            self.start = 0;
+            if (self.bytes.capacity > capacity * 2) {
+                self.bytes.clearAndFree(allocator);
+            } else {
+                self.bytes.clearRetainingCapacity();
+            }
+            return;
+        }
+        if (self.start >= capacity and self.start * 2 >= self.bytes.items.len) {
+            const rest = self.bytes.items[self.start..];
+            @memmove(self.bytes.items[0..rest.len], rest);
+            self.bytes.items.len = rest.len;
+            self.start = 0;
+        }
     }
 
     /// Write it out from where no thread can wait and nothing can raise. Errors are ignored,
-    /// and so is a descriptor that isn't ready, unless it's a standard stream: this process
-    /// may be the one that should be reading from any other.
-    pub fn writeOut(self: *WriteBuffer) void {
+    /// and so is a descriptor that isn't ready, unless `may_block` is true and it's a standard
+    /// stream: this process may be the one that should be reading from any other.
+    pub fn writeOut(self: *WriteBuffer, may_block: bool) void {
         while (self.pending().len > 0) {
             const n = std.c.write(self.fd, self.pending().ptr, self.pending().len);
             if (n >= 0) {
@@ -78,9 +90,10 @@ pub const WriteBuffer = struct {
             switch (std.c.errno(n)) {
                 .INTR => if (self.rt.trapPending()) return,
                 .AGAIN => {
-                    if (self.fd > 2) return;
+                    if (!may_block or self.fd > 2) return;
                     var fds = [_]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.OUT, .revents = 0 }};
-                    if (std.c.poll(&fds, 1, -1) < 0 and self.rt.trapPending()) return;
+                    const rc = std.c.poll(&fds, 1, -1);
+                    if (rc < 0 and (std.c.errno(rc) != .INTR or self.rt.trapPending())) return;
                 },
                 else => return,
             }
@@ -99,7 +112,16 @@ pub fn finish(rt: *Runtime) void {
             at = rt.write_buffers;
             continue;
         }
-        b.writeOut();
+        b.writeOut(true);
         at = b.next;
+    }
+}
+
+/// Write out every idle buffer of `rt` without yielding to the scheduler (for a retired Ractor
+/// whose mutator is gone).
+pub fn drain(rt: *Runtime) void {
+    var at = rt.write_buffers;
+    while (at) |b| : (at = b.next) {
+        if (b.writer == null) b.writeOut(true);
     }
 }

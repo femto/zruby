@@ -6,7 +6,7 @@ require_relative "../../helper"
 
 # With `sync = false` an IO holds back what's written to it, but never loses it.
 class TestIOSyncFalse < ZRuby::TestCase
-  def run_program(code)
+  def run_program code
     out = IO.popen([RbConfig.ruby, "run", "-e", "$stdout.sync = $stderr.sync = false\n#{code}"], err: %i[child out], &:read)
     [out, $?.termsig || $?.exitstatus]
   end
@@ -20,7 +20,9 @@ class TestIOSyncFalse < ZRuby::TestCase
     w.close unless w.closed?
   end
 
-  def pending?(reader) = reader.read_nonblock(1, exception: false) == :wait_readable
+  def pending? reader
+    reader.read_nonblock(1, exception: false) == :wait_readable
+  end
 
   def test_written_at_the_end
     assert_equal ["out", 0], run_program('print "out"')
@@ -44,7 +46,7 @@ class TestIOSyncFalse < ZRuby::TestCase
   def test_ractors_have_their_own
     assert_equal ["ractor 0ractor 1main", 0], run_program(<<~RUBY)
       print "main"
-      2.times { |i| Ractor.new(i) { |n| $stdout.sync = false; print "ractor ", n; $stdout.flush }.join }
+      2.times { |i| Ractor.new(i) { |n| $stdout.sync = false; print "ractor ", n }.join }
     RUBY
   end
 
@@ -63,7 +65,7 @@ class TestIOSyncFalse < ZRuby::TestCase
   # The parent is in the middle of writing "a"s, and the rest of them aren't the child's.
   def test_fork_during_a_flush
     r, w = IO.pipe
-    code = '$stdout.sync = false; trap(:USR1) { Process.wait fork { print "child" } }; print "a" * 300_000; print "end"'
+    code = '$stdout.sync = false; trap(:USR1) { Process.wait fork { print "child"; $stdout.flush } }; print "a" * 300_000; print "end"'
     pid = spawn(RbConfig.ruby, "run", "-e", code, out: w)
     w.close
     out = r.read(1)
