@@ -3966,7 +3966,6 @@ pub const Compiler = struct {
         if (cc.main_binding and parent == null and scope.locals.len > 0) {
             cc.main_binding = false;
             try cc.prepareEscapeSite(scope);
-            scope.env_from_entry = true;
             _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "main_binding", &.{});
         }
 

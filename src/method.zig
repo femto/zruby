@@ -1209,7 +1209,7 @@ pub fn primitiveCvarBase(rt: *Runtime, cref: Value, strict: Value) Error!Value {
     while (c.outer()) |out| {
         const k = c.crefClass();
         const singleton = k.isClass() and k.cast(RClass).attached != Value.absent;
-        if (!singleton and !c.pushed_by_eval and !c.no_singleton) return k;
+        if (!singleton and !c.pushed_by_eval and !c.is_instance_eval) return k;
         c = out;
     }
     if (strict.isTruthy()) return rt.raiseWith(rt.eRuntimeError, "class variable access from toplevel");

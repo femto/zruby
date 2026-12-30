@@ -204,8 +204,6 @@ pub const Scope = struct {
     /// This frame's own `$~` slot. Matches store into the env from outside, so the
     /// env is the only copy: a spill never writes it from SSA.
     own_backref: ?u16 = null,
-    /// Every local went to the env on entry, so no path reaches a spill without it there.
-    env_from_entry: bool = false,
     /// The innermost landing pad, while a protected region is being compiled.
     handler: ?*BasicBlock = null,
     /// The `ensure` regions enclosing the node being compiled, outermost first.
