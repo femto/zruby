@@ -1,3 +1,4 @@
 incompatible(frozen-literals):Ruby String literals with a magic frozen comment produces different objects for literals with the same content in different files if the other file doesn't have the comment and String literals aren't frozen by default
 incompatible(utf8-only):Ruby String literals with a magic frozen comment produce different objects for literals with the same content in different files if they have different encodings
 incompatible(frozen-literals):Ruby String literals with a magic frozen comment produces the same objects for literals with the same content in different files if the other file doesn't have the comment and String literals are frozen by default
+incompatible(utf8-only):Ruby String interpolation returns a string with the source encoding, even if the components have another encoding

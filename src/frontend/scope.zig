@@ -180,6 +180,7 @@ pub const Scope = struct {
     has_class_jump: bool = false,
     has_class_return: bool = false,
     is_singleton_class: bool = false,
+    is_class_body: bool = false,
     /// This scope is `def foo(...)`: its `...` args stay unreified (bound to the
     /// `%fwd_arg_*`/`%fwd_ci`/`%fwd_block` synthetic locals) so a forwarding call
     /// can pass them on without building an Array. `forward_first` is the first

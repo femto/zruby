@@ -3513,6 +3513,7 @@ pub const Compiler = struct {
         scope.is_block = c.PM_NODE_TYPE(ast_node) == c.PM_BLOCK_NODE or scope.is_lambda or eval_body or scope.is_for or scope.is_post_execution;
         scope.is_method = c.PM_NODE_TYPE(ast_node) == c.PM_DEF_NODE;
         scope.is_singleton_class = c.PM_NODE_TYPE(ast_node) == c.PM_SINGLETON_CLASS_NODE;
+        scope.is_class_body = c.PM_NODE_TYPE(ast_node) == c.PM_CLASS_NODE or c.PM_NODE_TYPE(ast_node) == c.PM_MODULE_NODE;
         scope.qualify_owner = qualify_owner;
         scope.block_level = block_level;
         const start = prism.lineColumnAt(cc.parser, ast_node.*.location.start);
@@ -4090,8 +4091,7 @@ pub const Compiler = struct {
         }
 
         // After the body, so a shadowing class it defines is there to find.
-        const is_class_body = c.PM_NODE_TYPE(ast_node) == c.PM_CLASS_NODE or c.PM_NODE_TYPE(ast_node) == c.PM_MODULE_NODE;
-        if (is_class_body and !cc.is_builtin and !scope.currentBlock().isTerminated()) {
+        if (scope.is_class_body and !cc.is_builtin and !scope.currentBlock().isTerminated()) {
             var names: std.ArrayList([]const u8) = .empty;
             defer names.deinit(cc.allocator);
             for (cc.enclosing_ivar_decls) |decl| for (decl.builtin_names) |n| {
@@ -6930,13 +6930,19 @@ pub const Compiler = struct {
             // A block with no enclosing scope: nothing to return from.
             return cc.notImplemented(@ptrCast(node), "`return` in a block with no enclosing method");
 
+        if (scope.parent == null and !cc.in_eval and node.*.arguments != null) {
+            try cc.addWarning(prism.lineAt(cc.parser, node.*.base.location.start), "argument of top-level return is ignored");
+        }
+
         // The value is computed first, and inside every region still open: a raise
         // from it belongs to the enclosing `rescue`, and an `ensure` that assigns to
         // a local cannot change what was already read. A declared return type is
         // checked there too.
         const val = try cc.checkReturn(scope, target.scope, try cc.jumpValue(scope, node.*.arguments));
-        if (target.scope.is_singleton_class and !hasEnclosingReturnable(target.scope)) {
-            return try scope.pushLeave(try raiseLocalJumpError(scope, "unexpected return"));
+        if (target.scope.is_class_body or (target.scope.is_singleton_class and !hasEnclosingReturnable(target.scope))) {
+            if (target.depth == 0) return try scope.pushLeave(try raiseLocalJumpError(scope, "unexpected return"));
+            if (try cc.runPendingEnsures(scope, 0, 0)) return val;
+            return try scope.pushThrow(val, .{ .class_return = target.depth });
         }
         return cc.emitReturn(scope, target, val);
     }
@@ -8367,14 +8373,13 @@ test "__ENCODING__ is UTF-8 even under a legacy magic comment" {
 
 test "an interpolation allocates whatever the comment says" {
     // Ruby's `"#{x}"` is always a fresh mutable String. The single-part case is the one
-    // that needs saying so: nothing on the String path copies, so without the `dup`
+    // that needs saying so: nothing on the String path copies, so without joining `""`
     // this would hand back `s` itself — and under the comment, hand back the frozen
     // literal `s` is bound to.
     //
     // Proving the type makes that the *only* thing standing in the way: the lattice
     // folds the test, the branch, and `anytostring` out, so the copy is load-bearing on
-    // its own. Under the comment `s = "q"` needs no copy of its own, so the one `dup`
-    // left is the interpolation's.
+    // its own.
     const cfg = try compileString(testing.allocator,
         \\# frozen_string_literal: true
         \\s = "q"
@@ -8382,7 +8387,7 @@ test "an interpolation allocates whatever the comment says" {
     );
     defer cfg.deinit();
     try testing.expectEqual(0, countInsn(cfg, .anytostring));
-    try testing.expectEqual(1, countInsn(cfg, .dup));
+    try testing.expectEqual(1, countInsn(cfg, .concatstring));
 }
 
 test "an interpolated part tests for a String before it dispatches to_s" {

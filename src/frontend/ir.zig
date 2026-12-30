@@ -277,6 +277,9 @@ pub const InputIter = struct {
 pub const ThrowKind = union(enum) {
     /// From the frame this many lexical scopes out.
     @"return": u16,
+    /// A `return` whose home is a class body, that many frames out. Raises
+    /// `LocalJumpError` unless a lambda on the way stops it.
+    class_return: u16,
     /// From the frame the block was passed to.
     @"break",
 };

@@ -612,6 +612,30 @@ pub const VM = struct {
         return false;
     }
 
+    /// The lambda a `return` in the class body at `class_fp` leaves, if the class was
+    /// opened in one: `lambda { class A; proc { return }.call; end }`.
+    fn lambdaAroundClass(self: *VM, class_fp: usize) ?usize {
+        var f = class_fp;
+        while (true) {
+            const running = self.ec.stack[f + frame_method];
+            if (running.isLayout(.block)) break;
+            const self_v = self.ec.stack[f + frame_self];
+            if (self.frameIseq(f).is_method or !(self_v.isClass() or self_v.isModule())) return null;
+            const prev = self.ec.stack[f + frame_prev_fp];
+            if (prev.isNil()) return null;
+            f = @intCast(prev.toInt());
+        }
+        const home = self.homeFrame(self.ec.stack[f + frame_method], class_fp);
+        while (true) {
+            const running = self.ec.stack[f + frame_method];
+            if (running.isLayout(.block) and running.cast(RBlock).isLambda() and self.homeFrame(running, class_fp) == home) return f;
+            if (f == home) return null;
+            const prev = self.ec.stack[f + frame_prev_fp];
+            if (prev.isNil()) return null;
+            f = @intCast(prev.toInt());
+        }
+    }
+
     fn frameIseq(self: *VM, fp: usize) *RISeq {
         return method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
     }
@@ -3109,6 +3133,9 @@ pub const VM = struct {
                     env = null;
                     running = ep.cast(ArrayBuffer).slice()[frame_method];
                 }
+            }
+            if (x.to_class and out_levels == 0) {
+                if (env) |b| env = if (self.lambdaAroundClass(b - frame_header_len)) |f| f + frame_header_len else null;
             }
             break :blk (env orelse
                 return self.rt.raiseWith(self.rt.eLocalJumpError, "unexpected return")) - frame_header_len;
@@ -5996,7 +6023,7 @@ pub const SatAdd = bitpack struct(u64) { op: Op, dst: u8, src: u8, imm: i16, _pa
 pub const RegMask = bitpack struct(u64) { op: Op, _pad: u40 = 0, mask: u16 };
 pub const Leave = bitpack struct(u64) { op: Op, src: u8, _pad: u48 = 0 };
 /// `ir.ThrowKind` flattened: `depth` is the `return`'s, unused for a `break`.
-pub const Throw = bitpack struct(u64) { op: Op, src: u8, depth: u16 = 0, is_break: bool = false, _pad: u31 = 0 };
+pub const Throw = bitpack struct(u64) { op: Op, src: u8, depth: u16 = 0, is_break: bool = false, to_class: bool = false, _pad: u30 = 0 };
 pub const Load = bitpack struct(u64) { op: Op, dst: u8, slot: u16, _pad: u32 = 0 };
 pub const Store = bitpack struct(u64) { op: Op, src: u8, slot: u16, _pad: u32 = 0 };
 pub const CrefLoad = bitpack struct(u64) { op: Op, dst: u8, _pad: u48 = 0 };
@@ -7019,6 +7046,7 @@ const Pools = struct {
             .leave => |x| @bitCast(Leave{ .op = .leave, .src = try p.reg(x.src) }),
             .throw => |x| @bitCast(switch (x.kind) {
                 .@"return" => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth },
+                .class_return => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth, .to_class = true },
                 .@"break" => Throw{ .op = .throw, .src = try p.reg(x.src), .is_break = true },
             }),
             .ldrep => |x| @bitCast(GetEp{ .op = .ldrep, .dst = try p.reg(x.dst), .depth = x.depth }),
@@ -7982,7 +8010,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         } },
         inline .addi, .subi => |x, tag| @unionInit(lir.LirInsn, @tagName(tag), .{ .dst = x.dst, .src = x.src, .imm = x.imm }),
         .leave => |x| .{ .leave = .{ .src = x.src } },
-        .throw => |x| .{ .throw = .{ .src = x.src, .kind = if (x.is_break) .@"break" else .{ .@"return" = x.depth } } },
+        .throw => |x| .{ .throw = .{ .src = x.src, .kind = if (x.is_break) .@"break" else if (x.to_class) .{ .class_return = x.depth } else .{ .@"return" = x.depth } } },
         .ldrep => |x| .{ .ldrep = .{ .dst = x.dst, .depth = x.depth } },
         .ldrlocal => |x| .{ .ldrlocal = .{ .dst = x.dst, .ep = x.ep, .offset = x.offset } },
         .newhash => |x| .{ .newhash = .{ .dst = x.dst, .size = x.size } },
@@ -8634,6 +8662,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .brif = .{ .cond = 1, .truthy = 2, .falsy = 3 } },
         .{ .leave = .{ .src = 1 } },
         .{ .throw = .{ .src = 1, .kind = .{ .@"return" = 2 } } },
+        .{ .throw = .{ .src = 1, .kind = .{ .class_return = 2 } } },
         .{ .throw = .{ .src = 1, .kind = .@"break" } },
         .{ .ldrep = .{ .dst = 1, .depth = 2 } },
         .{ .ldrlocal = .{ .dst = 1, .ep = 2, .offset = 3 } },
