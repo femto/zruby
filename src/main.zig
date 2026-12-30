@@ -1247,7 +1247,7 @@ fn showUncaught(w: *std.Io.Writer, exc: Value, syms: *SymbolTable, path: []const
     // `from` lines. With no captured frames, fall back to the script path.
     const bt = exc.cast(RException).backtrace;
     // Already formatted, if the program asked for `backtrace` before it got here.
-    const lines: []Value = if (bt.isArray()) bt.cast(RArray).slice() else &.{};
+    const lines: []const Value = if (bt.isArray()) bt.cast(RArray).slice() else &.{};
     const frames: []Value = if (bt.isHeapObject() and !bt.isArray()) bt.cast(ArrayBuffer).slice() else &.{};
 
     if (lines.len >= 1) {

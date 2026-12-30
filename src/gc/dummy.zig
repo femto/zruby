@@ -464,6 +464,13 @@ pub const Gc = struct {
         self.sanction(slot, value);
     }
 
+    pub inline fn movedWithin(self: *Gc, slots: []const Value) void {
+        if (!self.gc_verify_barriers) return;
+        self.lockSide();
+        defer self.side_lock.unlock();
+        for (slots) |*slot| self.sanction(@constCast(slot), slot.*);
+    }
+
     /// Immediates are recorded like anything else. A slot holding one is not an edge
     /// and the tracer never visits it, so the entry is inert, but recording it means
     /// overwriting a reference *with* an immediate leaves no stale entry.
@@ -1335,7 +1342,7 @@ test "a raw store that bypasses the write barrier is caught at the next collecti
     const scope = proc.newScope();
     defer scope.release();
 
-    // `RArray.push` stores through `Heap.writeRef`; `RArray.slice()` hands out the
+    // `RArray.push` stores through `Heap.writeRef`; `RArray.mutSlice()` hands out the
     // same slots as a plain mutable `[]Value`. So the two below are the sanctioned
     // and unsanctioned spellings of one operation, which is exactly the mistake the
     // verifier exists to catch.
@@ -1350,7 +1357,7 @@ test "a raw store that bypasses the write barrier is caught at the next collecti
 
     // Now overwrite that already-sanctioned slot the way a careless VM would.
     const smuggled = try RString.init(rt, "stored around it", Value.absent);
-    arr.get().cast(RArray).slice()[0] = smuggled;
+    arr.get().cast(RArray).mutSlice()[0] = smuggled;
 
     _ = gc.collect(heap, proc.getVm());
     try testing.expectEqual(base + 1, gc.barrier_violations);

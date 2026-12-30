@@ -593,7 +593,7 @@ pub const RClass = extern struct {
     pub const ConstraintKind = enum(u2) { upper, lower, fixed };
 
     /// On a class that declares type parameters.
-    pub fn typeParamNames(self: *const RClass) []Value {
+    pub fn typeParamNames(self: *const RClass) []const Value {
         return self.type_params.cast(RArray).slice()[0].cast(RArray).slice();
     }
 

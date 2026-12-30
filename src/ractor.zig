@@ -149,7 +149,7 @@ pub const RPort = struct {
         if (node.isHeapObject()) {
             rt.heap.writeRef(pv, &p.head, node.cast(RArray).slice()[1]);
             if (p.head.isNil()) p.tail = Value.qnil;
-            node.cast(RArray).slice()[1] = Value.qnil;
+            node.cast(RArray).mutSlice()[1] = Value.qnil;
             return node;
         }
         return if (p.closed) Value.qfalse else null;
@@ -1190,7 +1190,7 @@ fn relink(rt: *Runtime, sources: []const Value, copies: []const Value, staged: [
             .embedded, .spilled => r.slots(h.fieldsOwner(), h.fieldsBase()[0..rt.shared.shapes.at(h.shape().id).fieldCount()]),
         }
         switch (h.bits.layout) {
-            .array => r.slots(c.cast(RArray).buf, c.cast(RArray).slice()),
+            .array => r.slots(c.cast(RArray).buf, c.cast(RArray).mutSlice()),
             .struct_ => r.slots(c, c.cast(RStruct).values()),
             .range => {
                 r.slot(c, &c.cast(RRange).begin);

@@ -1,3 +1,44 @@
+//! `RArray` header and cell layout.
+//!
+//! `header.bits` (`ObjectHeader.Bits`, 64-bit word 0):
+//!
+//!   63      56 55 54 53 52 51 50            32 31            16 15       8 7        0
+//!  +----------+-----+--+--+--+----------------+----------------+----------+----------+
+//!  | capacity | lay |O |C |F |  shape.id (19) |  payload (16)  |  flags   |  layout  |
+//!  +----------+-----+--+--+--+----------------+----------------+----------+----------+
+//!  \_______________ shape (32) _______________/   (unused: 0)  (see below)   .array
+//!
+//!   O = has_object_id   C = complex   F = frozen   lay = FieldLayout (2b)
+//!
+//! `flags` byte (bits 15..8 of `header.bits`, atomic):
+//!
+//!    7     6      5      4      3      2      1      0
+//!  +---+------+------+------+------+------+------+------+
+//!  | 0 | shrd | xact | fin  | fstr | shr  | hfld | hadr |
+//!  +---+------+------+------+------+------+------+------+
+//!         |      |      |      |      |      |      +-- hash_from_address
+//!         |      |      |      |      |      +-- has_hash_field
+//!         |      |      |      |      +-- shareable_flag
+//!         |      |      |      +-- fstring_flag (unused on Array)
+//!         |      |      +-- has_finalizer_flag
+//!         |      +-- exact_builtin_flag
+//!         +-- shared_buffer_flag (CoW: another Array may share `buf`)
+//!
+//! `RArray` (40 bytes) and `ArrayBuffer` (32 + `cap` * 8 bytes):
+//!
+//!   RArray                                  ArrayBuffer (pointed to by `buf`)
+//!    0 +---------------------------------+    0 +-----------------------------+
+//!      | header.bits (64b)               |      | header.bits (.array_buffer) |
+//!    8 +---------------------------------+    8 +-----------------------------+
+//!      | header.class (Value)            |      | header.class (absent)       |
+//!   16 +---------------------------------+   16 +-----------------------------+
+//!      | fields (Value)                  |      | len (usize, GC-traced)      |
+//!   24 +---------------------------------+   24 +-----------------------------+
+//!      | buf (Value)                     |      | cap (usize)                 |
+//!   32 +----------------+----------------+   32 +-----------------------------+
+//!      |  start (u32)   |  count (u32)   |      | items[0..cap] (Value)       |
+//!   40 +----------------+----------------+      +-----------------------------+
+
 const std = @import("std");
 const Value = @import("value.zig").Value;
 const RNumeric = @import("numeric.zig").RNumeric;
@@ -10,6 +51,7 @@ const Runtime = runtime.Runtime;
 const Error = runtime.Error;
 const RRange = @import("range.zig").RRange;
 const shape = @import("shape.zig");
+const handle = @import("handle.zig");
 
 pub const RArray = struct {
     header: ObjectHeader,
@@ -17,7 +59,8 @@ pub const RArray = struct {
     fields: Value = Value.qundef,
     /// Heap reference to this array's `ArrayBuffer`.
     buf: Value,
-    /// The elements are `buf`'s slots `start..start + count`.
+    /// The elements are `buf`'s slots `start..start + count`. While `isShared`, other
+    /// Arrays may be using the same `buf`, so nothing writes to it: see `unshare`.
     start: u32 = 0,
     count: u32 = 0,
 
@@ -93,22 +136,41 @@ pub const RArray = struct {
         const ary = scope.holdRef(recv);
         const n: i64 = @intCast(recv.cast(Self).len());
         const bl = try RRange.begLen(rt, range, n) orelse return Value.qnil;
-        return copyRun(rt, ary.get(), @intCast(bl.beg), @intCast(bl.len));
+        return run(rt, ary.get(), @intCast(bl.beg), @intCast(bl.len), rt.cArray);
     }
 
     fn subseq(rt: *Runtime, recv: Value, start: i64, want: i64) Error!Value {
         const n: i64 = @intCast(recv.cast(Self).len());
         const first = if (start < 0) start + n else start;
         if (first < 0 or first > n or want < 0) return Value.qnil;
-        return copyRun(rt, recv, @intCast(first), @intCast(@min(want, n - first)));
+        return run(rt, recv, @intCast(first), @intCast(@min(want, n - first)), rt.cArray);
     }
 
-    fn copyRun(rt: *Runtime, recv: Value, first: usize, count: usize) Error!Value {
+    /// Shorter runs are copied: that's about as cheap, and leaves both arrays writable.
+    const share_min: usize = 64;
+
+    /// `count` of `recv`'s elements from `first` on, as a new Array of `class`.
+    fn run(rt: *Runtime, recv: Value, first: usize, count: usize, class: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const src = scope.hold(Self, recv);
+        // Not a small part of a big buffer, which it would keep alive. Doubling leaves up
+        // to half of `cap` spare, so that gets the looser limit.
+        const shared_buf = src.ptr().buffer();
+        if (count >= share_min and count >= @max(shared_buf.len / 2, shared_buf.cap / 4)) {
+            const cls = scope.holdRef(class);
+            const buf = scope.holdRef(src.ptr().buf);
+            const out = try initCell(rt, cls, buf);
+            const arr = out.cast(Self);
+            arr.start = @intCast(src.ptr().start + first);
+            arr.count = @intCast(count);
+            object.setSharedBuffer(out, true);
+            // A frozen source is never written, and another Ractor may be reading it.
+            if (!src.get().isFrozen()) object.setSharedBuffer(src.get(), true);
+            return out;
+        }
         // Presized, so the copy below cannot allocate and move `src`.
-        const out = scope.hold(Self, try RArray.init(rt, count, rt.cArray));
+        const out = scope.hold(Self, try RArray.init(rt, count, class));
         var i: usize = 0;
         while (i < count) : (i += 1) {
             out.ptr().pushPresized(rt.heap, src.ptr().at(first + i));
@@ -171,12 +233,15 @@ pub const RArray = struct {
     }
 
     /// Remove and return the element at `idx` (in bounds), shifting the rest down.
-    /// Moves existing references only, so no write barrier.
-    pub fn deleteAt(self: *RArray, idx: usize) Value {
-        const live = self.slice();
+    pub fn deleteAt(self: *RArray, rt: *Runtime, idx: usize) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const arr = scope.hold(Self, Value.fromHeapPtr(self));
+        try arr.ptr().unshare(rt);
+        const live = arr.ptr().mutSlice();
         const v = live[idx];
-        @memmove(live[idx .. live.len - 1], live[idx + 1 ..]);
-        self.truncate(live.len - 1);
+        moveSlots(rt.heap, live[idx .. live.len - 1], live[idx + 1 ..]);
+        arr.ptr().truncate(live.len - 1);
         return v;
     }
 
@@ -201,8 +266,13 @@ pub const RArray = struct {
     pub fn builtinArySetLen(rt: *Runtime, recv: Value, len_arg: Value) Error!Value {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
         const keep: usize = @intCast(len_arg.toInt());
-        recv.cast(Self).truncate(keep);
-        return recv;
+        const scope = rt.newScope();
+        defer scope.release();
+        const arr = scope.hold(Self, recv);
+        arr.ptr().truncate(keep);
+        // Let go of the elements rather than keep the shared buffer for its room.
+        if (keep == 0) try arr.ptr().unshare(rt);
+        return arr.get();
     }
 
     pub fn builtinAryAppendSlice(rt: *Runtime, dst_v: Value, src_v: Value, start_v: Value, len_v: Value) Error!Value {
@@ -228,7 +298,7 @@ pub const RArray = struct {
 
         const dst_buf_val = dst.ptr().buf;
         const dst_slots = dst.ptr().slots()[old_len..][0..count];
-        const src_slots = src.ptr().slots()[start..][0..count];
+        const src_slots = src.ptr().slice()[start..][0..count];
         for (dst_slots, src_slots) |*slot, val| {
             rt.heap.writeRef(dst_buf_val, slot, val);
         }
@@ -238,12 +308,20 @@ pub const RArray = struct {
 
     pub fn builtinAryRotateBang(rt: *Runtime, recv: Value, count_v: Value) Error!Value {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
-        const elems = recv.cast(Self).slice();
-        if (elems.len <= 1) return recv;
+        const n = recv.cast(Self).len();
+        if (n <= 1) return recv;
         const count = count_v.toInt();
-        const start: usize = @intCast(@mod(count, @as(i64, @intCast(elems.len))));
-        if (start != 0) std.mem.rotate(Value, elems, start);
-        return recv;
+        const start: usize = @intCast(@mod(count, @as(i64, @intCast(n))));
+        if (start == 0) return recv;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const arr = scope.hold(Self, recv);
+        try arr.ptr().unshare(rt);
+        const elems = arr.ptr().mutSlice();
+        std.mem.rotate(Value, elems, start);
+        rt.heap.movedWithin(elems);
+        return arr.get();
     }
 
     pub noinline fn arrayPlusFast(rt: *Runtime, lhs_v: Value, rhs_v: Value) Error!Value {
@@ -284,7 +362,7 @@ pub const RArray = struct {
             const arr = recv.cast(Self);
             if (arr.len() == 0) return Value.qnil;
             const front = arr.at(0);
-            arr.behead(1);
+            arr.behead(rt.heap, 1);
             return front;
         }
 
@@ -301,7 +379,7 @@ pub const RArray = struct {
         for (0..count) |i| {
             try out.ptr().push(rt, arr.ptr().at(i));
         }
-        arr.ptr().behead(count);
+        arr.ptr().behead(rt.heap, count);
         return out.get();
     }
 
@@ -358,7 +436,12 @@ pub const RArray = struct {
                 found = true;
                 continue;
             }
-            if (dst != src) arr.ptr().putPresized(rt.heap, dst, elem.get());
+            if (dst != src) {
+                // `==` can run Ruby that freezes, shares or shrinks the array.
+                if (arr.get().isFrozen()) return rt.raiseFrozen(arr.get());
+                try arr.ptr().ensureCapacity(rt, dst + 1);
+                arr.ptr().putPresized(rt.heap, dst, elem.get());
+            }
             dst += 1;
         }
 
@@ -366,7 +449,8 @@ pub const RArray = struct {
             if (!blk.get().isNil()) return rt.vm.callBlock(blk.get(), &.{});
             return Value.qnil;
         }
-        arr.ptr().truncate(dst);
+        if (arr.get().isFrozen()) return rt.raiseFrozen(arr.get());
+        if (dst < arr.ptr().len()) arr.ptr().truncate(dst);
         return last.get();
     }
 
@@ -432,14 +516,7 @@ pub const RArray = struct {
 
         const hi = a.ptr().len() -| n_post;
         const count = hi -| lo;
-        // Allocating the result may move `a`, so it is re-derived through the handle
-        // on each read, and `pushPresized` adds nothing that could move it again.
-        const out = scope.hold(Self, try Self.init(rt, count, rt.cArray));
-        var i: usize = 0;
-        while (i < count) : (i += 1) {
-            out.ptr().pushPresized(rt.heap, a.ptr().at(lo + i));
-        }
-        return out.get();
+        return run(rt, a.get(), if (count == 0) 0 else lo, count, rt.cArray);
     }
 
     /// The tail of the same assignment: exactly `post` elements, starting where the
@@ -492,7 +569,10 @@ pub const RArray = struct {
 
         if (cap > max_len) return rt.raiseWith(rt.eArgumentError, "array size too big");
         const buf_ref = scope.holdRef(try ArrayBuffer.init(rt, cap));
+        return initCell(rt, cls, buf_ref);
+    }
 
+    fn initCell(rt: *Runtime, cls: handle.Ref, buf_ref: handle.Ref) !Value {
         const arr_words = try rt.heap.allocCell(@sizeOf(RArray));
         const arr: *RArray = @ptrCast(arr_words.ptr);
         const flags: u8 = if (!rt.relaxed and cls.get() == rt.cArray) object.exact_builtin_flag else 0;
@@ -520,19 +600,7 @@ pub const RArray = struct {
     }
 
     fn copyAs(rt: *Runtime, src: Value, class: Value) !Value {
-        const scope = rt.newScope();
-        defer scope.release();
-        const from = scope.hold(Self, src);
-        const n = from.ptr().len();
-
-        // Presize to exactly `n` so copying the elements never reallocates the
-        // destination buffer — the run of `pushPresized`s stays allocation-free.
-        const out = scope.hold(Self, try RArray.init(rt, n, class));
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
-            out.ptr().pushPresized(rt.heap, from.ptr().at(i));
-        }
-        return out.get();
+        return run(rt, src, 0, src.cast(Self).len(), class);
     }
 
     fn buffer(self: *const RArray) *ArrayBuffer {
@@ -540,13 +608,35 @@ pub const RArray = struct {
     }
 
     /// The buffer from the first element on, with whatever spare room follows the last.
-    inline fn slots(self: *const RArray) []Value {
+    inline fn slots(self: *RArray) []Value {
+        std.debug.assert(!self.isShared());
         const buf = self.buffer();
         return buf.items()[self.start..buf.cap];
     }
 
-    pub fn slice(self: *const RArray) []Value {
+    pub fn slice(self: *const RArray) []const Value {
         return self.buffer().items()[self.start..][0..self.count];
+    }
+
+    /// `slice` for a caller that writes to it, and has called `unshare` or built the array.
+    pub fn mutSlice(self: *RArray) []Value {
+        std.debug.assert(!self.isShared());
+        return self.buffer().items()[self.start..][0..self.count];
+    }
+
+    inline fn isShared(self: *const RArray) bool {
+        return object.hasSharedBuffer(&self.header);
+    }
+
+    /// Give this array a buffer of its own to write to, if it doesn't have one.
+    inline fn unshare(self: *RArray, rt: *Runtime) !void {
+        if (self.isShared()) try self.reallocBuffer(rt, self.count, 0);
+    }
+
+    /// Move elements within one buffer. Creates no new reference, so no write barrier.
+    fn moveSlots(heap: *Heap, dst: []Value, src: []const Value) void {
+        @memmove(dst, src);
+        heap.movedWithin(dst);
     }
 
     /// The element at `idx`, which is in bounds.
@@ -558,22 +648,26 @@ pub const RArray = struct {
     /// Every slot before the new end must be initialized: the collector traces them.
     inline fn setLen(self: *RArray, n: usize) void {
         self.count = @intCast(n);
-        self.buffer().len = self.start + n;
+        if (!self.isShared()) self.buffer().len = self.start + n;
     }
 
     fn truncate(self: *RArray, new_len: usize) void {
-        @memset(self.slice()[new_len..], Value.qnil);
+        if (!self.isShared()) @memset(self.mutSlice()[new_len..], Value.qnil);
         self.setLen(new_len);
     }
 
     const behead_move_max: usize = 16;
 
-    fn behead(self: *RArray, n: usize) void {
-        const live = self.slice();
-        const survivors = live.len - n;
+    fn behead(self: *RArray, heap: *Heap, n: usize) void {
+        const survivors = self.len() - n;
+        if (self.isShared()) {
+            self.start += @intCast(n);
+            self.count = @intCast(survivors);
+            return;
+        }
+        const live = self.mutSlice();
         if (live.len < behead_move_max) {
-            // No write barrier: no new reference, only existing ones changing slots.
-            @memmove(live[0..survivors], live[n..]);
+            moveSlots(heap, live[0..survivors], live[n..]);
         } else {
             // Still traced, so they can't keep what they held.
             // A `shift` of one skips the `memset` call.
@@ -584,14 +678,13 @@ pub const RArray = struct {
     }
 
     /// Move the elements so they begin at slot `new_start`, freeing the space on the
-    /// side they moved away from. Moves references without creating any, so no write
-    /// barrier.
-    fn slideTo(self: *RArray, new_start: usize) void {
+    /// side they moved away from.
+    fn slideTo(self: *RArray, heap: *Heap, new_start: usize) void {
         const old_start = self.start;
         if (new_start == old_start) return;
         const n = self.len();
         const all = self.buffer().items()[0..self.buffer().cap];
-        @memmove(all[new_start..][0..n], all[old_start..][0..n]);
+        moveSlots(heap, all[new_start..][0..n], all[old_start..][0..n]);
         if (new_start > old_start) @memset(all[old_start..new_start], Value.qnil);
         self.start = @intCast(new_start);
         self.setLen(n);
@@ -646,14 +739,21 @@ pub const RArray = struct {
         std.debug.assert(pushed);
     }
 
-    /// `pushPresized` that returns false when there is no spare slot.
+    /// `pushPresized` that returns false when there is no spare slot to write to.
     pub inline fn pushInRoom(self: *RArray, heap: *Heap, v: Value) bool {
         const buf = self.buffer();
         const end = @as(usize, self.start) + self.count;
-        if (end >= buf.cap) return false;
+        if (end >= buf.cap or self.isShared()) return false;
         heap.writeRef(self.buf, &buf.items()[end], v);
         self.count += 1;
         buf.len = end + 1;
+        return true;
+    }
+
+    /// Overwrite the element at `idx`. False when there is none, or the buffer is shared.
+    pub inline fn storeInPlace(self: *RArray, heap: *Heap, idx: usize, v: Value) bool {
+        if (idx >= self.count or self.isShared()) return false;
+        heap.writeRef(self.buf, &self.buffer().items()[self.start + idx], v);
         return true;
     }
 
@@ -716,6 +816,8 @@ pub const RArray = struct {
         }
 
         const orig_signed = try indexArg(rt, idx);
+        // `to_int` can freeze the array.
+        if (arr.get().isFrozen()) return rt.raiseFrozen(arr.get());
         var signed = orig_signed;
         // A negative index counts back from the end, as in Ruby.
         const cur_len = arr.ptr().len();
@@ -774,6 +876,9 @@ pub const RArray = struct {
             }
         }
 
+        // `to_int` and `to_ary` can freeze the array.
+        if (arr.get().isFrozen()) return rt.raiseFrozen(arr.get());
+
         // Self-assignment (`a[1, 2] = a`) would overwrite the source slice while shifting.
         if (repl_arr.get().raw() == arr.get().raw()) {
             const copy = try RArray.dup(rt, arr.get());
@@ -800,11 +905,11 @@ pub const RArray = struct {
         } else {
             const del_len = @min(len_u, old_len - start_u);
             const new_len = old_len - del_len + repl_len;
-            if (new_len > old_len) try arr.ptr().ensureCapacity(rt, new_len);
+            if (new_len > old_len or arr.ptr().isShared()) try arr.ptr().ensureCapacity(rt, new_len);
             const all = arr.ptr().slots();
             const tail_len = old_len - (start_u + del_len);
             if (tail_len > 0 and repl_len != del_len) {
-                @memmove(all[start_u + repl_len ..][0..tail_len], all[start_u + del_len ..][0..tail_len]);
+                moveSlots(rt.heap, all[start_u + repl_len ..][0..tail_len], all[start_u + del_len ..][0..tail_len]);
             }
             arr.ptr().writeSlice(rt.heap, start_u, repl_arr.get(), hv.get());
             if (new_len < old_len) @memset(all[new_len..old_len], Value.qnil);
@@ -824,7 +929,9 @@ pub const RArray = struct {
         }
     }
 
+    /// Room for `min_cap` elements, in a buffer this array can write to.
     fn ensureCapacity(self: *RArray, rt: *Runtime, min_cap: usize) !void {
+        if (self.isShared()) return self.reallocBuffer(rt, min_cap, 0);
         const buf = self.buffer();
         if (self.start + min_cap <= buf.cap) return;
 
@@ -834,7 +941,7 @@ pub const RArray = struct {
         // into, or a full queue would slide on every push; CRuby's rule is the same
         // `capa >> 6` in `ary_ensure_room_for_push`.
         if (self.start > 0 and min_cap <= buf.cap - (buf.cap >> 6)) {
-            self.slideTo(0);
+            self.slideTo(rt.heap, 0);
             return;
         }
 
@@ -844,6 +951,7 @@ pub const RArray = struct {
     /// Make room for `n` elements in front of the live range, so `unshift` can write
     /// them without disturbing what is already there.
     fn ensureFrontRoom(self: *RArray, rt: *Runtime, n: usize) !void {
+        if (self.isShared()) return self.reallocBuffer(rt, self.len() + n, n);
         const buf = self.buffer();
         if (self.start >= n) return;
 
@@ -855,23 +963,31 @@ pub const RArray = struct {
         if (needed < buf.cap - (buf.cap >> 6)) {
             var slack = buf.cap - needed;
             slack -= slack >> 4;
-            self.slideTo(n + slack);
+            self.slideTo(rt.heap, n + slack);
             return;
         }
 
         return self.reallocBuffer(rt, needed, n);
     }
 
-    /// Move onto a fresh buffer with room for `min_cap` elements, the live range
-    /// placed to start at `new_start`.
+    /// Move onto a fresh buffer of this array's own, with room for `min_cap` elements, the
+    /// live range placed to start at `new_start`.
     fn reallocBuffer(self: *RArray, rt: *Runtime, min_cap: usize, new_start: usize) !void {
         if (min_cap > max_len) return rt.raiseWith(rt.eArgumentError, "array size too big");
         const scope = rt.newScope();
         defer scope.release();
         const arr = scope.hold(RArray, Value.fromHeapPtr(self));
 
-        var new_cap: usize = @max(arr.ptr().buffer().cap, 1);
-        while (new_cap < min_cap) new_cap *= 2;
+        var new_cap: usize = undefined;
+        if (arr.ptr().isShared()) {
+            // The shared buffer's size says nothing about this array. Leave some spare
+            // room only if it is growing.
+            const n = arr.ptr().len();
+            new_cap = if (min_cap > n) min_cap + min_cap / 4 else @max(n, 1);
+        } else {
+            new_cap = @max(arr.ptr().buffer().cap, 1);
+            while (new_cap < min_cap) new_cap *= 2;
+        }
         new_cap = @min(new_cap, max_len);
 
         // Allocating the fresh buffer may collect and move `arr`, so read the old
@@ -883,6 +999,7 @@ pub const RArray = struct {
         for (dst[new_start..][0..src.len], src) |*slot, elem| rt.heap.writeRef(fresh.get(), slot, elem);
 
         rt.heap.writeRef(arr.get(), &arr.ptr().buf, fresh.get());
+        if (arr.ptr().isShared()) object.setSharedBuffer(arr.get(), false);
         arr.ptr().start = @intCast(new_start);
         arr.ptr().setLen(src.len);
     }

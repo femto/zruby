@@ -3829,11 +3829,7 @@ pub const VM = struct {
                 if (k0.isFixnum() and r0.isExactArray() and !r0.isFrozen() and r0.header().shape().id == .root) {
                     const idx = k0.toInt();
                     if (idx >= 0) {
-                        const ary = r0.cast(RArray);
-                        const u_idx: usize = @intCast(idx);
-                        const slice = ary.slice();
-                        if (u_idx < slice.len) {
-                            self.rt.heap.writeRef(ary.buf, &slice[u_idx], v0);
+                        if (r0.cast(RArray).storeInPlace(self.rt.heap, @intCast(idx), v0)) {
                             pc += 1;
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
