@@ -979,12 +979,13 @@ fn isStringB(call: anytype) bool {
     return std.mem.eql(u8, class, "String") and std.mem.eql(u8, call.name, "b") and call.params.len == 0 and call.block == null;
 }
 
-const CallFold = enum { length, equal, index, succ, add, sub, mul, div, mod, bitand, bitor, bitxor, shl, shr, gte, gt, lte, lt, is_a, eqq, block_given, b, frozen_p };
+const CallFold = enum { length, equal, class, index, succ, add, sub, mul, div, mod, bitand, bitor, bitxor, shl, shr, gte, gt, lte, lt, is_a, eqq, block_given, b, frozen_p };
 
 const call_folds = std.StaticStringMap(CallFold).initComptime(.{
     .{ "length", .length },
     .{ "frozen?", .frozen_p },
     .{ "equal?", .equal },
+    .{ "class", .class },
     .{ "[]", .index },
     .{ "succ", .succ },
     .{ "+", .add },
@@ -1261,6 +1262,10 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                         },
                         .equal => if (call.params.len == 1) {
                             insn.data = .{ .eql = .{ .lhs = try recvValue(arena, block, insn, call, bind.self), .rhs = call.params[0] } };
+                            folded += 1;
+                        },
+                        .class => if (class) |c| if (call.params.len == 0 and rowFor(c, "class") != null) {
+                            insn.data = .{ .ldrealcls = .{ .in = try recvValue(arena, block, insn, call, bind.self) } };
                             folded += 1;
                         },
                         .index => if (call.params.len == 1) {

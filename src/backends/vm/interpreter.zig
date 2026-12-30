@@ -3691,8 +3691,9 @@ pub const VM = struct {
             .ldrealcls => {
                 const x: Mov = @bitCast(word);
                 const val = regs[x.src];
-                regs[x.dst] = if (val.isHeapObject() and !val.header().class.isFakeClass())
-                    val.header().class
+                const cls = if (val.isHeapObject()) val.classOf() else Value.qnil;
+                regs[x.dst] = if (cls.isHeapObject() and !cls.isFakeClass())
+                    cls
                 else
                     @call(.never_inline, Runtime.realClassOf, .{ self.rt, val });
                 pc += 1;

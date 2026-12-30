@@ -4192,6 +4192,28 @@ test "is_a?(::C) stays a call in sealed code, where a subclass may override it" 
     try std.testing.expectEqual(0, countInsnsOf(cfg.children[0], .istype));
 }
 
+test "class folds to ldrealcls on exact builtins in sealed code, and stays a call on untyped or subclassable receivers" {
+    const allocator = std.testing.allocator;
+
+    const exact = try compileSealedScope(allocator, "<test>",
+        \\ def f
+        \\   [].class
+        \\ end
+    );
+    defer exact.deinit();
+    try std.testing.expectEqual(1, countInsnsOf(exact.children[0], .ldrealcls));
+    try std.testing.expectEqual(0, countInsnsOf(exact.children[0], .call));
+
+    const untyped = try compileSealedScope(allocator, "<test>",
+        \\ def f(x)
+        \\   x.class
+        \\ end
+    );
+    defer untyped.deinit();
+    try std.testing.expectEqual(0, countInsnsOf(untyped.children[0], .ldrealcls));
+    try std.testing.expectEqual(1, countInsnsOf(untyped.children[0], .call));
+}
+
 test "::C === x narrows x in sealed code, in a case too" {
     const allocator = std.testing.allocator;
 
