@@ -3618,7 +3618,20 @@ pub const Runtime = struct {
 
     /// Is `mod` in the receiver's ancestry?
     pub fn isKindOf(self: *const Runtime, recv: Value, mod: Value) bool {
-        return chainNodeFor(self.classOf(recv), mod) != null;
+        if (mod == self.cSymbol) return recv.isSymbol();
+        if (mod == self.cString) return recv.isString();
+        if (mod == self.cInteger) return recv.isInteger();
+        if (mod == self.cHash) return recv.isLayout(.hash);
+        if (mod == self.cArray) return recv.isLayout(.array);
+        if (mod == self.cFloat) return recv.isFloat();
+        if (mod == self.cNilClass) return recv.isNil();
+        if (mod == self.cTrueClass) return recv == Value.qtrue;
+        if (mod == self.cFalseClass) return recv == Value.qfalse;
+        if (mod == self.cModule) return recv.isModule() or recv.isClass();
+        if (mod == self.cClass) return recv.isClass();
+        const cls = self.classOf(recv);
+        if (cls == mod) return true;
+        return chainNodeFor(cls, mod) != null;
     }
 
     /// A declared type's test: `val` has one of `atoms` or is a kind of `class`.

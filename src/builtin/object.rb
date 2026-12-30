@@ -156,8 +156,9 @@ module Kernel
   # @frozen
   #: (Module) -> bool
   def instance_of? mod
+    return true if Primitive.rb_obj_class(self).equal?(mod)
     raise TypeError, "class or module required" unless mod.is_a?(Module)
-    self.class.equal?(mod)
+    false
   end
 
   # @frozen

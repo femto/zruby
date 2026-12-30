@@ -71,7 +71,7 @@ class String
   # @frozen
   #: () -> String
   def to_s
-    instance_of?(String) ? self : String.new(self)
+    Primitive.rb_obj_class(self).equal?(String) ? self : String.new(self)
   end
   alias to_str to_s
 
