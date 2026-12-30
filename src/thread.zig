@@ -1126,8 +1126,11 @@ pub fn terminateThreads(rt: *Runtime) void {
             deadlocks += 1;
             if (deadlocks == max_deadlocks) return;
         }
-        // Nothing is left to rescue what a signal or another thread raises here. Like
-        // CRuby, take it as a reason to stop waiting for whatever an `ensure` is doing.
+        // Main has ended, so what another thread sends it (`exit`, `abort_on_exception`) is
+        // dropped, and the other `ensure`s get to finish.
+        main.pending_interrupts = Value.absent;
+        // Nothing is left to rescue what a signal raises here, so take it as a reason to
+        // stop waiting for whatever an `ensure` is doing.
         rt.checkInterruptsBlocking() catch {
             kill = true;
         };

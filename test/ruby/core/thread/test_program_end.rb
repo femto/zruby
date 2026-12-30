@@ -39,6 +39,19 @@ class TestThreadProgramEnd < ZRuby::TestCase
     assert_program "done\n", 0, "Thread.new { Thread.handle_interrupt(Object => :never) { sleep 0.1; puts 'done' }; puts 'no' }; sleep 0.05"
   end
 
+  # `other` ends while the first thread is still in its `ensure`.
+  def test_what_an_ensure_sends_main_does_not_end_the_wait
+    ["exit 7", "Thread.main.raise 'late'", "Thread.main.kill", "Thread.current.abort_on_exception = true; raise 'late'"].each do |send|
+      assert_program "done\n", 0, <<~RUBY
+        Thread.report_on_exception = false
+        other = nil
+        slow = Thread.new { begin; sleep; ensure; Thread.pass while other.alive?; sleep 0.05; puts "done"; end }
+        other = Thread.new { begin; sleep; ensure; #{send}; end }
+        Thread.pass until slow.stop? && other.stop?
+      RUBY
+    end
+  end
+
   def test_releases_mutexes_of_main
     assert_program "locked\n", 0, "m = Mutex.new; m.lock; Thread.new { begin; sleep; ensure; m.synchronize { puts 'locked' }; end }; sleep 0.05"
   end
