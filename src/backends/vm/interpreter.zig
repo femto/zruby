@@ -3102,7 +3102,7 @@ pub const VM = struct {
 
     noinline fn throwSlow(self: *VM, x: Throw, fp: usize, sp_in: usize, pc: usize, entry_sp: usize) Error!ThrowResult {
         const regs = &self.ec.regs;
-        const result = regs[x.src];
+        var result = regs[x.src];
         const base = fp + frame_header_len;
         const sp = @max(sp_in, base + frameSlots(self.ec.stack[fp + frame_method]));
         self.ec.sp = sp;
@@ -3136,6 +3136,9 @@ pub const VM = struct {
             }
             if (x.to_class and out_levels == 0) {
                 if (env) |b| env = if (self.lambdaAroundClass(b - frame_header_len)) |f| f + frame_header_len else null;
+            }
+            if (x.to_sclass and out_levels == 0 and env != null) {
+                result = try RException.init(self.rt, self.rt.cClassReturn, result);
             }
             break :blk (env orelse
                 return self.rt.raiseWith(self.rt.eLocalJumpError, "unexpected return")) - frame_header_len;
@@ -6023,7 +6026,7 @@ pub const SatAdd = bitpack struct(u64) { op: Op, dst: u8, src: u8, imm: i16, _pa
 pub const RegMask = bitpack struct(u64) { op: Op, _pad: u40 = 0, mask: u16 };
 pub const Leave = bitpack struct(u64) { op: Op, src: u8, _pad: u48 = 0 };
 /// `ir.ThrowKind` flattened: `depth` is the `return`'s, unused for a `break`.
-pub const Throw = bitpack struct(u64) { op: Op, src: u8, depth: u16 = 0, is_break: bool = false, to_class: bool = false, _pad: u30 = 0 };
+pub const Throw = bitpack struct(u64) { op: Op, src: u8, depth: u16 = 0, is_break: bool = false, to_class: bool = false, to_sclass: bool = false, _pad: u29 = 0 };
 pub const Load = bitpack struct(u64) { op: Op, dst: u8, slot: u16, _pad: u32 = 0 };
 pub const Store = bitpack struct(u64) { op: Op, src: u8, slot: u16, _pad: u32 = 0 };
 pub const CrefLoad = bitpack struct(u64) { op: Op, dst: u8, _pad: u48 = 0 };
@@ -7047,6 +7050,7 @@ const Pools = struct {
             .throw => |x| @bitCast(switch (x.kind) {
                 .@"return" => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth },
                 .class_return => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth, .to_class = true },
+                .sclass_return => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth, .to_sclass = true },
                 .@"break" => Throw{ .op = .throw, .src = try p.reg(x.src), .is_break = true },
             }),
             .ldrep => |x| @bitCast(GetEp{ .op = .ldrep, .dst = try p.reg(x.dst), .depth = x.depth }),
@@ -8010,7 +8014,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         } },
         inline .addi, .subi => |x, tag| @unionInit(lir.LirInsn, @tagName(tag), .{ .dst = x.dst, .src = x.src, .imm = x.imm }),
         .leave => |x| .{ .leave = .{ .src = x.src } },
-        .throw => |x| .{ .throw = .{ .src = x.src, .kind = if (x.is_break) .@"break" else if (x.to_class) .{ .class_return = x.depth } else .{ .@"return" = x.depth } } },
+        .throw => |x| .{ .throw = .{ .src = x.src, .kind = if (x.is_break) .@"break" else if (x.to_class) .{ .class_return = x.depth } else if (x.to_sclass) .{ .sclass_return = x.depth } else .{ .@"return" = x.depth } } },
         .ldrep => |x| .{ .ldrep = .{ .dst = x.dst, .depth = x.depth } },
         .ldrlocal => |x| .{ .ldrlocal = .{ .dst = x.dst, .ep = x.ep, .offset = x.offset } },
         .newhash => |x| .{ .newhash = .{ .dst = x.dst, .size = x.size } },
@@ -8663,6 +8667,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .leave = .{ .src = 1 } },
         .{ .throw = .{ .src = 1, .kind = .{ .@"return" = 2 } } },
         .{ .throw = .{ .src = 1, .kind = .{ .class_return = 2 } } },
+        .{ .throw = .{ .src = 1, .kind = .{ .sclass_return = 2 } } },
         .{ .throw = .{ .src = 1, .kind = .@"break" } },
         .{ .ldrep = .{ .dst = 1, .depth = 2 } },
         .{ .ldrlocal = .{ .dst = 1, .ep = 2, .offset = 3 } },

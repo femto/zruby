@@ -6955,13 +6955,14 @@ pub const Compiler = struct {
 
         // `class << x` inside a method: the method returns, so the body hands the
         // value out for `handleClassJump` to return with.
-        const out = if (target.scope.is_singleton_class) wrap: {
-            const idx = primitive.indexOf(&primitive.table, "rb_class_return_new").?;
+        if (target.scope.is_singleton_class) {
             target.scope.has_class_return = true;
-            break :wrap try scope.pushInvokeBuiltin(idx, "rb_class_return_new", &.{val});
-        } else val;
+            if (target.depth != 0) return try scope.pushThrow(val, .{ .sclass_return = target.depth });
+            const idx = primitive.indexOf(&primitive.table, "rb_class_return_new").?;
+            return try scope.pushLeave(try scope.pushInvokeBuiltin(idx, "rb_class_return_new", &.{val}));
+        }
 
-        return if (target.depth == 0) try scope.pushLeave(out) else try scope.pushThrow(out, .{ .@"return" = target.depth });
+        return if (target.depth == 0) try scope.pushLeave(val) else try scope.pushThrow(val, .{ .@"return" = target.depth });
     }
 
     /// `val` is a jump's sentinel. The rest of an expression the jump sits in

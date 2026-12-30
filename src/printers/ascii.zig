@@ -297,7 +297,7 @@ pub fn printInsn(insn: *ir.InstructionListNode, w: *std.Io.Writer) !void {
         .throw => |i| {
             switch (i.kind) {
                 .@"return" => |depth| try w.print("throw return depth={d}, ", .{depth}),
-                .class_return => |depth| try w.print("throw class_return depth={d}, ", .{depth}),
+                inline .class_return, .sclass_return => |depth, tag| try w.print("throw {s} depth={d}, ", .{ @tagName(tag), depth }),
                 .@"break" => try w.print("throw break, ", .{}),
             }
             try printOpnd(i.in, w);

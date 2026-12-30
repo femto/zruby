@@ -3315,7 +3315,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.src, w);
             switch (x.kind) {
                 .@"return" => |depth| try w.print(", return depth={d}", .{depth}),
-                .class_return => |depth| try w.print(", class_return depth={d}", .{depth}),
+                inline .class_return, .sclass_return => |depth, tag| try w.print(", {s} depth={d}", .{ @tagName(tag), depth }),
                 .@"break" => try w.print(", break", .{}),
             }
         },

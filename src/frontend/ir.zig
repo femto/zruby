@@ -280,6 +280,9 @@ pub const ThrowKind = union(enum) {
     /// A `return` whose home is a class body, that many frames out. Raises
     /// `LocalJumpError` unless a lambda on the way stops it.
     class_return: u16,
+    /// A `return` through a `class << x` body in a method, that many frames out. The
+    /// body leaves with the value wrapped, for the method to return with.
+    sclass_return: u16,
     /// From the frame the block was passed to.
     @"break",
 };

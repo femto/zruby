@@ -1249,7 +1249,7 @@ pub const Function = struct {
                             .{ .leave = .{ .in = t.in } }
                         else
                             .{ .throw = .{ .in = t.in, .kind = .{ .@"return" = depth - 1 } } },
-                        .class_return, .@"break" => unreachable, // `canInline` refused it
+                        .class_return, .sclass_return, .@"break" => unreachable, // `canInline` refused it
                     },
                     .getselfiv => |x| if (callee_self) |s| .{ .getiv = .{ .recv = s, .name = x.name } } else insn.data,
                     .getselfboundtype => |x| if (callee_self) |s| .{ .getboundtype = .{ .recv = s, .index = x.index } } else insn.data,
@@ -1697,7 +1697,7 @@ pub const Function = struct {
                     .throw => |t| switch (t.kind) {
                         .@"return" => if (!is_block) return false,
                         // Raises, or leaves a frame the splice is about to take away.
-                        .class_return, .@"break" => return false,
+                        .class_return, .sclass_return, .@"break" => return false,
                     },
                     inline .call, .callself => |c| if (c.flags.super or c.flags.has_forward) return false,
                     // Frame reads the splice replaces, and ordinary instructions.
