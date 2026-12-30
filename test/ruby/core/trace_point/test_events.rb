@@ -30,6 +30,16 @@ class TestTracePointEvents < ZRuby::TestCase
     assert_equal [[:line, -4], [:line, -3], [:line, -2], [:raise, -2]], lines
   end
 
+  def test_a_method_and_a_path_named_at_run_time
+    name = ["traced", "at", "run", "time"].join("_").to_sym
+    path = ["traced", "path"].join("_")
+    object = eval("Class.new { define_method(name) { 1 } }.new", binding, path, 1)
+    seen = []
+    point = TracePoint.new(:call, :return) { |t| seen << [t.event, t.method_id, t.callee_id, t.path] if t.path == path }
+    point.enable { object.public_send(name) }
+    assert_equal [[:call, name, name, path], [:return, name, name, path]], seen
+  end
+
   def empty; end
   def constant = 5
   def argument(x) = x
