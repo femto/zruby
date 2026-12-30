@@ -2007,6 +2007,7 @@ fn forEachReferenceEx(
         .method_def => {
             const d = v.cast(RMethodDef);
             if (d.method_type.isHeapObject()) visit(ctx, &d.method_type);
+            if (d.overloads.isHeapObject()) visit(ctx, &d.overloads);
             if (d.original_owner.isHeapObject()) visit(ctx, &d.original_owner);
             switch (d.kind) {
                 .iseq => {

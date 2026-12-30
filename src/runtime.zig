@@ -2952,6 +2952,11 @@ pub const Runtime = struct {
         // `module_function`, independent of the enclosing scope's visibility.
         const body_cref = scope.holdRef(try RCRef.forMethod(self, cr.get()));
 
+        if (seq.get().cast(RISeq).overload) {
+            if (is_mod_func) return self.raisef(self.eRuntimeError, "@overload of {s} can't be a module_function", .{self.id2name(id)});
+            return self.attachOverload(tgt.get(), id, seq.get(), body_cref.get());
+        }
+
         try self.defineEntry(
             tgt.get(),
             id,
@@ -2968,6 +2973,44 @@ pub const Runtime = struct {
                 .public,
             );
         }
+    }
+
+    /// Give the method `class` itself defines as `id` another body, for calls passing
+    /// exactly the arguments `iseq` takes.
+    fn attachOverload(self: *Runtime, class: Value, id: SymbolId, iseq: Value, cref: Value) !void {
+        try self.checkClassOwner(class);
+        const given = iseq.cast(RISeq).arity.required;
+        const table = class.cast(RClass).methodTable();
+        const found = (if (table.isHeapObject()) table.cast(IdTable).get(id) else null) orelse Value.qundef;
+        if (!found.isMethod()) return self.raisef(self.eRuntimeError, "@overload of {s} has no method to overload", .{self.id2name(id)});
+
+        const takes = found.cast(RMethod).body().arity();
+        const max = takes.maxPositional();
+        if (found.cast(RMethod).body().kind == .zsuper or takes.kw_required != 0 or
+            given < takes.minPositional() or (max != null and given > max.?))
+            return self.raisef(self.eRuntimeError, "{s} doesn't accept the {d} arguments its @overload takes", .{ self.id2name(id), given });
+        if (method_mod.overloadFor(found, given) != found)
+            return self.raisef(self.eRuntimeError, "{s} has two @overloads that take {d} arguments", .{ self.id2name(id), given });
+
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        const main = scope.holdRef(found);
+
+        const def = scope.holdRef(try RMethodDef.initISeq(self, iseq, cref, id));
+        self.heap.writeRef(def.get(), &def.get().cast(RMethodDef).original_owner, main.get().cast(RMethod).body().original_owner);
+        const m = main.get().cast(RMethod);
+        const entry = scope.holdRef(try RMethod.init(self, def.get(), m.owner, m.name, m.visibility, m.builtin));
+        entry.get().cast(RMethod).lock = main.get().cast(RMethod).lock;
+
+        const old = main.get().cast(RMethod).body().overloads;
+        const count = if (old.isHeapObject()) old.cast(RArray).len() else 0;
+        const list = scope.holdRef(try self.newArray(count + 1));
+        for (0..count) |i| try list.get().cast(RArray).push(self, main.get().cast(RMethod).body().overloads.cast(RArray).slice()[i]);
+        try list.get().cast(RArray).push(self, entry.get());
+        const main_def = main.get().cast(RMethod).def;
+        self.heap.publishRef(main_def, &main_def.cast(RMethodDef).overloads, list.get());
+        self.invalidateMethods(cls.get());
     }
 
     pub fn defineSingletonISeqMethod(self: *Runtime, recv: Value, id: SymbolId, cref: Value, is: Value) !void {
