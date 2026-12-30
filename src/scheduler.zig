@@ -73,6 +73,8 @@ pub const Scheduler = struct {
     };
 
     initialized: bool = false,
+    /// The main thread has ended and the others are being killed. No more can start.
+    terminating: bool = false,
     head: ?*ThreadState = null,
     tail: ?*ThreadState = null,
     len: usize = 0,
@@ -789,6 +791,7 @@ pub const Scheduler = struct {
         if (self.timeslicer) |_| {
             self.timeslicer = null;
         }
+        self.terminating = false;
         const current = self.current;
         self.run_head = null;
         self.run_tail = null;

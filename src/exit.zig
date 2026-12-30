@@ -9,6 +9,7 @@ const RException = @import("exception.zig").RException;
 const RString = @import("string.zig").RString;
 const Value = @import("value.zig").Value;
 const signal = @import("signal.zig");
+const terminateThreads = @import("thread.zig").terminateThreads;
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const Error = runtime.Error;
@@ -141,6 +142,7 @@ pub fn endChild(rt: *Runtime, outcome: Outcome) noreturn {
         e.status = 1;
     }
     const handlers_ok = rt.runEndProcs(Exit.report, data);
+    terminateThreads(rt);
     if (e.raised) e.print(rt, failure.get());
     if (outcome == .jumped) e.printJump(rt);
     if (!handlers_ok and !e.reported) e.status = 1;

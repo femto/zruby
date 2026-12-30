@@ -26,6 +26,7 @@ const Gc = @import("gc.zig").Gc;
 const signal = @import("signal.zig");
 const exit = @import("exit.zig");
 const Exit = exit.Exit;
+const terminateThreads = @import("thread.zig").terminateThreads;
 const Profiler = @import("profiler.zig").Profiler;
 const profile_server = @import("utils/profile_server.zig");
 const fmt = @import("fmt/fmt.zig");
@@ -1087,6 +1088,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // An `at_exit` handler sees what ended the program in `$!`.
     if (e.rt != null) vm.runtime().ec().errinfo = failure.get();
     const handlers_ok = vm.runEndProcs(Exit.report, data);
+    terminateThreads(vm.runtime());
 
     if (profile) {
         profiler.stop();

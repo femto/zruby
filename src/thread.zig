@@ -97,8 +97,10 @@ pub const RThread = struct {
     /// `Thread.new`'s Primitive (`args = { thread, body }`): create the native thread
     /// state for the freshly allocated `Thread` running `body` (the block, as a `Proc`).
     /// Enqueues it runnable; it runs when the current thread next yields (`join`/`pass`).
+    /// False when the program is ending, and it's too late for another one.
     pub fn spawnPrimitive(rt: *Runtime, recv: Value, body: Value) Error!Value {
         const th = try castThread(rt, recv);
+        if (rt.scheduler.terminating) return Value.qfalse;
         const ts = rt.scheduler.spawn(rt.mem, rt, rt.vm, recv, body) catch return error.OutOfMemory;
         th.state = ts;
         // A new thread starts with its parent's `handle_interrupt` masks. The stack is
@@ -112,7 +114,7 @@ pub const RThread = struct {
             for (0..n) |i| copy.cast(RArray).pushPresized(rt.heap, try src.get(@intCast(i)));
             ts.interrupt_masks = copy;
         }
-        return Value.qnil;
+        return Value.qtrue;
     }
 
     /// `Primitive.rb_thread_mask_push(flat)`: enter a `Thread.handle_interrupt` block.
@@ -489,7 +491,6 @@ pub const ThreadState = struct {
     waiting_wants: Wants = .read,
     interruptible: bool = false,
     timed_out: bool = false,
-    kill_sent: bool = false,
     blocking_job: ?*Job = null,
     /// `blocked` is waiting on another thread (`join`); `io_wait` is parked on an fd in
     /// the reactor. They differ in who can wake it: a `blocked` thread needs another
@@ -1082,6 +1083,63 @@ pub const RProcess = struct {
         try defineLimits(rt, mod);
     }
 };
+
+/// Kill every thread but the main one and wait for them, so that their `ensure`s run. For
+/// the main thread, once the program or the Ractor has nothing else left to run.
+pub fn terminateThreads(rt: *Runtime) void {
+    const sched = &rt.scheduler;
+    if (!sched.initialized) return;
+    const main = sched.main;
+    std.debug.assert(sched.current == main);
+    const scope = rt.newScope();
+    defer scope.release();
+    const saved = scope.holdRef(rt.ec().errinfo);
+    defer rt.ec().errinfo = saved.get();
+
+    sched.terminating = true;
+    main.interrupt_masks = Value.absent;
+    if (rt.intern("release_mutexes")) |id| {
+        _ = rt.dispatch(id, main.rthread, &.{}) catch {};
+    } else |_| {}
+
+    var deadlocks: usize = 0;
+    var kill = true;
+    while (sched.len > 1) {
+        var target: ?*ThreadState = null;
+        var it = sched.iterator();
+        while (it.next()) |ts| {
+            if (ts == main) continue;
+            if (target == null) target = ts;
+            if (kill) {
+                rt.queueInterrupt(ts, Runtime.kill_token) catch {};
+                sched.interruptThread(ts);
+            }
+        }
+        kill = false;
+        const len = sched.len;
+        // `target` is freed by the time this returns, unless something else woke us.
+        sched.waitFor(target.?, null);
+        if (sched.len < len) deadlocks = 0;
+        if (rt.interrupt.load(.acquire) & Runtime.Interrupt.deadlock != 0) {
+            // They can all be waiting in an `ensure`, and another kill ends that wait. But one
+            // that masks the kill would wait forever.
+            deadlocks += 1;
+            if (deadlocks == max_deadlocks) return;
+        }
+        // Main has ended, so what another thread sends it (`exit`, `abort_on_exception`) is
+        // dropped, and the other `ensure`s get to finish.
+        main.pending_interrupts = Value.absent;
+        // Nothing is left to rescue what a signal raises here, so take it as a reason to
+        // stop waiting for whatever an `ensure` is doing.
+        rt.checkInterruptsBlocking() catch {
+            kill = true;
+        };
+    }
+}
+
+/// How many times in a row `terminateThreads` kills threads that are all waiting for each
+/// other before it leaves them.
+const max_deadlocks = 16;
 
 const testing = std.testing;
 const Process = @import("process.zig").Process;

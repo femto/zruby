@@ -3938,10 +3938,10 @@ pub const Runtime = struct {
         return self.dispatch(id, held_recv.get(), moved);
     }
 
-    const Interrupt = struct {
+    pub const Interrupt = struct {
         const trap: u32 = 1;
         const fatal: u32 = 2;
-        const deadlock: u32 = 4;
+        pub const deadlock: u32 = 4;
         const timeslice: u32 = 8;
         const safepoint: u32 = 16;
         const terminate: u32 = 32;
