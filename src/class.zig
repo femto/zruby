@@ -1628,6 +1628,7 @@ pub const RClass = extern struct {
     /// the call site touches the slot instead of entering a method.
     fn defineAttrs(rt: *Runtime, recv: Value, args: []const Value, read: bool, write: bool) Error!Value {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
+        const visibility = callerScopeVisibility(rt, recv);
 
         // `recv` is held: interning each name allocates, which can move the class out
         // from under this by-value copy. The arguments live in the caller's register
@@ -1636,34 +1637,71 @@ pub const RClass = extern struct {
         defer scope.release();
         const cls = scope.holdRef(recv);
         const out = scope.holdRef(try RArray.init(rt, args.len, rt.cArray));
+        for (args) |a| try defineAttr(rt, cls, out, a, read, write, visibility);
+        return out.get();
+    }
 
-        for (args) |a| {
-            const id = try rt.nameArgToId(a);
-            const name = rt.id2name(id);
-            if (!isAttrName(name)) {
-                return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
-            }
-
-            // One buffer holds `@x=`, because `id2name` points into the symbol table and
-            // the first `intern` below can move it. `@x` and `x=` are slices of it.
-            var buf: [256]u8 = undefined;
-            if (name.len + 2 > buf.len) return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
-            buf[0] = '@';
-            @memcpy(buf[1..][0..name.len], name);
-            buf[name.len + 1] = '=';
-            const ivar = try rt.intern(buf[0 .. name.len + 1]);
-
-            if (read) {
-                try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, .public);
-                try out.get().cast(RArray).push(rt, rt.id2sym(id));
-            }
-            if (write) {
-                const setter = try rt.intern(buf[1 .. name.len + 2]);
-                try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, .public);
-                try out.get().cast(RArray).push(rt, rt.id2sym(setter));
-            }
+    /// `Primitive.rb_mod_attr(mod, names, write, cref)`: `Module#attr`, a Ruby method,
+    /// passes the scope that called it, whose `private` the attrs take.
+    pub fn primModAttr(rt: *Runtime, recv: Value, names: Value, write: Value, cref: Value) Error!Value {
+        const visibility = scopeVisibility(rt, cref, recv);
+        const scope = rt.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(recv);
+        const held = scope.holdRef(names);
+        if (recv.isFrozen()) return rt.raiseFrozen(recv);
+        const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
+        // Defining allocates, which can move the Array's buffer.
+        var i: usize = 0;
+        while (i < held.get().cast(RArray).len()) : (i += 1) {
+            try defineAttr(rt, cls, out, held.get().cast(RArray).slice()[i], true, write.isTruthy(), visibility);
         }
         return out.get();
+    }
+
+    /// Defines `name`'s accessors on `cls` and pushes their names onto `out`.
+    fn defineAttr(rt: *Runtime, cls: handle.Ref, out: handle.Ref, name_arg: Value, read: bool, write: bool, visibility: RMethod.Visibility) Error!void {
+        const id = try rt.nameArgToId(name_arg);
+        const name = rt.id2name(id);
+        if (!isAttrName(name)) {
+            return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
+        }
+
+        // One buffer holds `@x=`, because `id2name` points into the symbol table and
+        // the first `intern` below can move it. `@x` and `x=` are slices of it.
+        var buf: [256]u8 = undefined;
+        if (name.len + 2 > buf.len) return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
+        buf[0] = '@';
+        @memcpy(buf[1..][0..name.len], name);
+        buf[name.len + 1] = '=';
+        const name_len = name.len;
+        const ivar = try rt.intern(buf[0 .. name_len + 1]);
+
+        if (read) {
+            try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, visibility);
+            try out.get().cast(RArray).push(rt, rt.id2sym(id));
+        }
+        if (write) {
+            const setter = try rt.intern(buf[1 .. name_len + 2]);
+            try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, visibility);
+            try out.get().cast(RArray).push(rt, rt.id2sym(setter));
+        }
+    }
+
+    /// What a `private` or `protected` in the calling scope makes a method defined
+    /// on `target`, as it does a `def` there. Public when that scope isn't open on
+    /// `target`, or there is no Ruby caller.
+    fn callerScopeVisibility(rt: *Runtime, target: Value) RMethod.Visibility {
+        if (rt.vm.ec.fp == null) return .public;
+        return scopeVisibility(rt, rt.vm.callerCref(), target);
+    }
+
+    /// What scope `cref` makes a method defined on `target`.
+    fn scopeVisibility(rt: *Runtime, cref: Value, target: Value) RMethod.Visibility {
+        // The top-level scope is open on Object, but its self is main.
+        if (!cref.isCref() or cref == rt.top_cref) return .public;
+        const c = cref.cast(RCRef);
+        return if (c.isOpenOn(target)) c.visibility else .public;
     }
 
     fn modAttrReader(rt: *Runtime, recv: Value, args: []const Value) Error!Value {

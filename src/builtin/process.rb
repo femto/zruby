@@ -21,62 +21,86 @@ module Process
     # @frozen
     #: () -> Integer
     def to_i
-      @status
+      (@status || 0)
     end
 
     # @frozen
     #: () -> String
     def to_s
-      "#<Process::Status: pid #{@pid} exit #{@status >> 8}>"
+      out = "pid #{@pid || 0}"
+      if stopped?
+        out << " stopped " << signal_text(stopsig)
+      elsif signaled?
+        out << " " << signal_text(termsig)
+      elsif exited?
+        out << " exit #{exitstatus}"
+      end
+      out << " (core dumped)" if coredump?
+      out
     end
 
     # @frozen
     #: () -> String
     def inspect
-      to_s
+      name = Primitive.rb_obj_class(self).name
+      @pid.nil? ? "#<#{name}: uninitialized>" : "#<#{name}: #{to_s}>"
+    end
+
+    # @frozen
+    #: () -> bool
+    def coredump?
+      signaled? && ((@status || 0) & 0x80) != 0
     end
 
     # @frozen
     #: () -> bool
     def exited?
-      (@status & 0x7f) == 0
+      ((@status || 0) & 0x7f) == 0
     end
 
     # @frozen
     #: () -> Integer?
     def exitstatus
-      exited? ? ((@status >> 8) & 0xff) : nil
+      exited? ? (((@status || 0) >> 8) & 0xff) : nil
     end
 
     # @frozen
     #: () -> bool
     def signaled?
-      s = @status & 0x7f
+      s = (@status || 0) & 0x7f
       s != 0 && s != 0x7f
     end
 
     # @frozen
     #: () -> Integer?
     def termsig
-      signaled? ? (@status & 0x7f) : nil
+      signaled? ? ((@status || 0) & 0x7f) : nil
     end
 
     # @frozen
     #: () -> bool
     def stopped?
-      (@status & 0xff) == 0x7f
+      ((@status || 0) & 0xff) == 0x7f
     end
 
     # @frozen
     #: () -> Integer?
     def stopsig
-      stopped? ? ((@status >> 8) & 0xff) : nil
+      stopped? ? (((@status || 0) >> 8) & 0xff) : nil
     end
 
     # @frozen
     #: () -> bool?
     def success?
       exited? ? exitstatus == 0 : nil
+    end
+
+    private
+
+    #: (Integer) -> String
+    def signal_text sig
+      name = Signal.signame(sig)
+      name ? "SIG#{name} (signal #{sig})" : "signal #{sig}"
     end
   end
 
@@ -211,11 +235,12 @@ module Process
   # @frozen
   #: () ?{ () -> void } -> Integer?
   def self.fork &block
-    raise Ractor::IsolationError, "can not fork from non-main Ractors" unless Ractor.main?
     # The child has a copy of what is buffered, and must not write it again.
     $stdout.flush
     $stderr.flush
-    pid = Primitive.rb_process_fork
+    # Through `_fork`, so a library that prepends its own (to reconnect after a fork,
+    # say) sees every fork.
+    pid = Process._fork
     if pid == 0
       if block
         begin
@@ -232,6 +257,14 @@ module Process
     else
       pid
     end
+  end
+
+  # Forks the process: the child's pid in the parent, 0 in the child. `fork`
+  # calls this, and a library may override it to run code around every fork.
+  #: () -> Integer
+  def self._fork
+    raise Ractor::IsolationError, "can not fork from non-main Ractors" unless Ractor.main?
+    Primitive.rb_process_fork
   end
 
   # @frozen

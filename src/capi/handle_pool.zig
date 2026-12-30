@@ -102,6 +102,16 @@ pub const HandlePool = struct {
         self.lock.unlock();
     }
 
+    /// Holds the pool for one `rb_gc_mark` outside a collection (a Ractor
+    /// shareability walk), whose slot-flag writes another Ractor may race.
+    pub fn lockForMarking(self: *HandlePool) void {
+        self.acquireLock();
+    }
+
+    pub fn unlockForMarking(self: *HandlePool) void {
+        self.releaseLock();
+    }
+
     pub const SLAB_SHIFT: u5 = 11;
     pub const SLAB_CAPACITY: usize = @as(usize, 1) << SLAB_SHIFT; // 2048 slots (48KB per slab)
     pub const SLAB_MASK: usize = SLAB_CAPACITY - 1;

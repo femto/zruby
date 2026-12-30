@@ -385,6 +385,8 @@ int rb_num2int(VALUE val);
 unsigned int rb_num2uint(VALUE val);
 long long rb_num2ll(VALUE val);
 unsigned long long rb_num2ull(VALUE val);
+long long rb_big2ll(VALUE x);
+unsigned long long rb_big2ull(VALUE x);
 double rb_num2dbl(VALUE val);
 char rb_num2chr(VALUE val);
 VALUE rb_int2inum(intptr_t n);
@@ -617,6 +619,7 @@ VALUE rb_obj_clone(VALUE obj);
 void rb_obj_call_init(VALUE obj, int argc, const VALUE *argv);
 VALUE rb_singleton_class(VALUE obj);
 VALUE rb_class_superclass(VALUE klass);
+VALUE rb_class_inherited_p(VALUE mod, VALUE arg);
 VALUE rb_path2class(const char *path);
 VALUE rb_path_to_class(VALUE path);
 VALUE rb_require(const char *fname);
@@ -771,6 +774,7 @@ int rb_cmpint(VALUE val, VALUE a, VALUE b);
 VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt);
 VALUE rb_hash(VALUE obj);
 VALUE rb_ary_freeze(VALUE ary);
+VALUE rb_hash_freeze(VALUE hash);
 VALUE rb_marshal_load(VALUE port);
 VALUE rb_marshal_dump(VALUE obj, VALUE port);
 void rb_copy_generic_ivar(VALUE clone, VALUE obj);
@@ -801,6 +805,8 @@ VALUE rb_io_write(VALUE io, VALUE str);
 VALUE rb_io_flush(VALUE io);
 int ruby_stack_check(void);
 NORETURN(void ruby_malloc_size_overflow(size_t x, size_t y));
+VALUE rb_struct_define(const char *name, ...);
+VALUE rb_struct_new(VALUE klass, ...);
 VALUE rb_struct_aref(VALUE st, VALUE idx);
 VALUE rb_struct_aset(VALUE st, VALUE idx, VALUE val);
 VALUE zruby_rstruct_get(VALUE st, long idx);
@@ -871,7 +877,9 @@ extern VALUE rb_default_rs;
 extern VALUE rb_output_rs;
 extern VALUE rb_output_fs;
 
-/* Ractor compatibility stub */
+/* Ractor compatibility stub. Extensions test HAVE_RB_EXT_RACTOR_SAFE before they
+ * mark their types RUBY_TYPED_FROZEN_SHAREABLE (json does). */
+#define HAVE_RB_EXT_RACTOR_SAFE 1
 static inline void rb_ext_ractor_safe(bool flag) { (void)flag; }
 
 /* Exceptions & Diagnostics */

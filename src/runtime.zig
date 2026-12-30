@@ -3655,6 +3655,7 @@ pub const Runtime = struct {
     pub fn superStartInChain(_: *const Runtime, chain: Value, entry: Value) ?Value {
         const e = entry.cast(RMethod);
         if (e.name == RMethod.no_name) return null;
+        if (e.defined_class.isHeapObject()) return e.defined_class.cast(RClass).getSuper();
         const id = e.body().original_id;
         // `owner` names the position only when the entry sits where its definition
         // does: the entry is the definition's own, and no iclass proxies it.
@@ -3688,6 +3689,41 @@ pub const Runtime = struct {
         // Only reachable if the definition left the chain since the lookup — a frame
         // whose method was redefined out from under it. Degrade rather than crash.
         return e.owner.cast(RClass).getSuper();
+    }
+
+    /// The entry a `super` that searched from `start` should run. A frame running a
+    /// module's method resumes its own `super` after the module's first place in
+    /// `chain`. When the module sits in the chain more than once (included into a
+    /// class and, later, into one of its ancestors) and this lookup found a later
+    /// copy, the entry is proxied with the node it came from, or the next `super`
+    /// would land back on that copy forever.
+    pub fn superCallee(self: *Runtime, chain: Value, start: Value, entry_in: Value) Error!Value {
+        const e = entry_in.cast(RMethod);
+        if (!e.owner.isModule() or e.defined_class.isHeapObject()) return entry_in;
+        const id = e.body().original_id;
+        var k = start;
+        const node = while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+            const mt = RClass.chainMethodTable(k);
+            if (!mt.isHeapObject()) continue;
+            const found = mt.cast(IdTable).get(id) orelse continue;
+            if (found != .qundef and found.cast(RMethod).def == e.def) break k;
+        } else return entry_in;
+        const first = self.superStartInChain(chain, entry_in) orelse return entry_in;
+        if (first == node.cast(RClass).getSuper()) return entry_in;
+
+        const scope = self.newScope();
+        defer scope.release();
+        const entry = scope.holdRef(entry_in);
+        const held_node = scope.holdRef(node);
+        const src = entry.get().cast(RMethod);
+        const proxy = try RMethod.init(self, src.def, src.owner, src.name, src.visibility, src.builtin);
+        const p = proxy.cast(RMethod);
+        const orig = entry.get().cast(RMethod);
+        p.lock = orig.lock;
+        p.module_alias = orig.module_alias;
+        p.calls = orig.calls;
+        self.heap.writeRef(proxy, &p.defined_class, held_node.get());
+        return proxy;
     }
 
     /// `superStartInChain` for an entry reached through `findMethod`.

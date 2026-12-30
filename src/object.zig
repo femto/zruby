@@ -2003,6 +2003,7 @@ fn forEachReferenceEx(
             if (m.iseq.isHeapObject()) visit(ctx, &m.iseq);
             if (m.def.isHeapObject()) visit(ctx, &m.def);
             if (m.owner.isHeapObject()) visit(ctx, &m.owner);
+            if (m.defined_class.isHeapObject()) visit(ctx, &m.defined_class);
         },
         .method_def => {
             const d = v.cast(RMethodDef);

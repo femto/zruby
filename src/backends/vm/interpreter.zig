@@ -2366,12 +2366,16 @@ pub const VM = struct {
         const scope = self.rt.newScope();
         defer scope.release();
         const code = scope.holdRef(code_in);
-        while (code.get().isLayout(.block)) {
-            const ep = code.get().cast(RBlock).ep;
-            if (ep.isFixnum()) {
-                const buf = try self.escapeFrame(@as(usize, @intCast(ep.toInt())) - frame_header_len);
-                self.rt.heap.writeRef(code.get(), &code.get().cast(RBlock).ep, buf);
-            } else if (!ep.isHeapObject()) return;
+        while (method_mod.nestsInOuter(code.get())) {
+            // A `define_method` body keeps its ep on the def; the block it came from
+            // was escaped when it became the method's body.
+            if (code.get().isLayout(.block)) {
+                const ep = code.get().cast(RBlock).ep;
+                if (ep.isFixnum()) {
+                    const buf = try self.escapeFrame(@as(usize, @intCast(ep.toInt())) - frame_header_len);
+                    self.rt.heap.writeRef(code.get(), &code.get().cast(RBlock).ep, buf);
+                } else if (!ep.isHeapObject()) return;
+            }
             const next = self.outerLevel(code.get()) orelse return;
             code.set(next.code);
         }
@@ -2482,7 +2486,7 @@ pub const VM = struct {
                 if (entry.cast(RMethod).body().kind == .zsuper)
                     self.rt.resolveZSuper(recv_class, entry)
                 else
-                    entry
+                    try self.rt.superCallee(recv_class, start, entry)
             else
                 null;
             break :sup found orelse mm: {

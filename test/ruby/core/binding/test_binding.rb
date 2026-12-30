@@ -304,4 +304,28 @@ class TestBinding < ZRuby::TestCase
     assert_raise(ArgumentError) { proc { |a, b| a + b }.curry.binding }
     assert_raise(ArgumentError) { (proc { 1 } >> proc { 2 }).binding }
   end
+
+  class DefinedMethods
+    outer = 10
+    define_method(:add) { |a| binding.eval("outer + a") }
+    define_method(:locals) { binding.local_variables.sort }
+    define_method(:get) { binding.local_variable_get(:outer) }
+
+    # ActiveSupport::SafeBuffer sets $~ for a block through the block's binding.
+    define_method(:backref) do
+      blk = proc { $~ && $~[0] }
+      blk.binding.eval("proc { |m| $~ = m }").call("x1".match(/x/))
+      [blk.call, binding.eval("$~ && $~[0]")]
+    end
+  end
+
+  # A define_method body runs in a method frame, but a binding taken in it still
+  # sees the scope that made the block.
+  def test_binding_in_a_define_method_body_sees_the_outer_scope
+    obj = DefinedMethods.new
+    assert_equal 15, obj.add(5)
+    assert_equal [:outer], obj.locals
+    assert_equal 10, obj.get
+    assert_equal ["x", "x"], obj.backref
+  end
 end

@@ -31,6 +31,8 @@ void rb_enc_coderange_clear(VALUE obj);
 #define ENC_CODERANGE_CLEAR(obj) rb_enc_coderange_clear(obj)
 #define RUBY_ENC_CODERANGE_CLEAN_P(cr) ((cr) == ENC_CODERANGE_7BIT || (cr) == ENC_CODERANGE_VALID)
 #define ENC_CODERANGE_CLEAN_P(cr) RUBY_ENC_CODERANGE_CLEAN_P(cr)
+#define RB_ENC_CODERANGE_ASCIIONLY(obj) (ENC_CODERANGE(obj) == ENC_CODERANGE_7BIT)
+#define ENC_CODERANGE_ASCIIONLY(obj) RB_ENC_CODERANGE_ASCIIONLY(obj)
 
 rb_encoding *rb_enc_get(VALUE obj);
 rb_encoding *rb_enc_from_index(int idx);
@@ -102,6 +104,10 @@ int rb_enc_get_index(VALUE obj);
 #ifndef ENCODING_GET
 #define ENCODING_GET(obj) rb_enc_get_index(obj)
 #endif
+#define ENCODING_GET_INLINED(obj) rb_enc_get_index(obj)
+void rb_enc_set_index(VALUE obj, int encindex);
+#define RB_ENCODING_SET(obj, i) rb_enc_set_index((obj), (i))
+#define ENCODING_SET(obj, i) RB_ENCODING_SET((obj), (i))
 long rb_enc_strlen(const char *p, const char *e, rb_encoding *enc);
 VALUE rb_external_str_new_with_enc(const char *ptr, long len, const rb_encoding *eenc);
 VALUE rb_enc_sprintf(const rb_encoding *enc, const char *format, ...);

@@ -600,8 +600,9 @@ module Enumerable
   end
 
   # @frozen
-  #: (Integer) ?{ (Array) -> void } -> untyped
+  #: (untyped) ?{ (Array) -> void } -> untyped
   def each_slice n
+    n = Primitive.coerce_to(n, :long)
     raise ArgumentError, "invalid slice size" if n <= 0
     return to_enum(:each_slice, n) { (s = enum_size) && (s + n - 1) / n } unless block_given?
     group = []
@@ -618,8 +619,9 @@ module Enumerable
   end
 
   # @frozen
-  #: (Integer) ?{ (Array) -> void } -> untyped
+  #: (untyped) ?{ (Array) -> void } -> untyped
   def each_cons n
+    n = Primitive.coerce_to(n, :long)
     raise ArgumentError, "invalid size" if n <= 0
     return to_enum(:each_cons, n) { (s = enum_size) && [s - n + 1, 0].max } unless block_given?
     window = []

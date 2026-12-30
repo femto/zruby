@@ -377,6 +377,10 @@ pub const RMethod = struct {
     iseq: Value,
     def: Value,
     owner: Value,
+    /// The chain node a `super` found this entry through, when that is not the first
+    /// place its module sits in the receiver's ancestors; `superStartInChain` resumes
+    /// after it. nil for an ordinary entry.
+    defined_class: Value = .qnil,
     name: SymbolId,
     visibility: Visibility,
     builtin: bool, // whether or not this is a "builtin" method
@@ -930,6 +934,17 @@ pub const RMethodObj = struct {
     }
 };
 
+/// `Primitive.rb_method_dup(m)`: a new Method or UnboundMethod over the same
+/// receiver and entry, with no ivars or singleton class yet.
+pub fn primitiveMethodDup(rt: *Runtime, m_in: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const m = scope.holdRef(m_in);
+    const src = m.get().cast(RMethodObj);
+    // The real class: a singleton class of `m` stays with `m`.
+    return RMethodObj.init(rt, rt.realClassOf(m.get()), src.recv, src.klass, src.owner, src.entry);
+}
+
 /// A lexical scope, in the sense constant lookup means it: the chain of `class` and
 /// `module` bodies a piece of code is written *inside*. CRuby's `rb_cref_t`, with the
 /// same three fields.
@@ -1471,6 +1486,12 @@ pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: 
 pub fn codeIseq(v: Value) Value {
     std.debug.assert(v.header().bits.layout == .method or v.header().bits.layout == .block);
     return v.cast(RBlock).iseq;
+}
+
+/// Whether `v`'s locals nest inside the scope that created it: a block's, and a
+/// `define_method` body's, whose frame is a method frame.
+pub fn nestsInOuter(v: Value) bool {
+    return v.isLayout(.block) or (v.isLayout(.method) and v.cast(RMethod).body().kind == .bmethod);
 }
 
 /// The env a code object captured when it was created: an `RBlock`'s `ep`, or the

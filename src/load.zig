@@ -656,7 +656,14 @@ fn readFile(rt: *Runtime, path_z: [*:0]const u8, path: []const u8) Error![]u8 {
     const fd = std.c.open(path_z, .{ .ACCMODE = .RDONLY }, @as(c_uint, 0));
     if (fd < 0) {
         // CRuby's wording, and the reason `LoadError` sits under `ScriptError`.
-        return rt.raisef(rt.eLoadError, "cannot load such file -- {s}", .{path});
+        // `LoadError#path` names the file, as it does for a failed `require`.
+        const scope = rt.newScope();
+        defer scope.release();
+        const path_str = scope.holdRef(try rt.newString(path));
+        const msg = try std.fmt.allocPrint(rt.mem, "cannot load such file -- {s}", .{path});
+        defer rt.mem.free(msg);
+        const msg_str = scope.holdRef(try rt.newString(msg));
+        return rt.raiseException(try @import("exception.zig").RException.initWithPath(rt, rt.eLoadError, msg_str.get(), path_str.get()));
     }
     defer _ = std.c.close(fd);
 

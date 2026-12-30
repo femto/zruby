@@ -145,9 +145,19 @@ pub const RData = extern struct {
     ) void {
         const d = v.cast(RData);
         if (d.fields.isHeapObject()) visit(ctx, &d.fields);
+        if (barrier_only and d.isCExt()) return;
+        forEachPayloadReference(v, ctx, visit);
+    }
+
+    /// What the payload's mark function reports, without the object's own ivars.
+    pub fn forEachPayloadReference(
+        v: Value,
+        ctx: anytype,
+        comptime visit: fn (@TypeOf(ctx), *Value) void,
+    ) void {
+        const d = v.cast(RData);
         const payload = d.data orelse return;
         if (d.isCExt()) {
-            if (barrier_only) return;
             const dmark = d.cDataType().function.dmark orelse return;
             const bridge_mod = @import("capi/bridge.zig");
             const CBridge = struct {

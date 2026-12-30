@@ -1,7 +1,6 @@
 fails:Marshal.load loads an array containing objects having _dump method, and with proc
 fails:Marshal.load loads an array containing objects having marshal_dump method, and with proc
 fails:Marshal.load loads a Random
-fails:Marshal.load when called with freeze: true returns frozen object having #_dump method
 fails:Marshal.load when called with freeze: true deep freezing deduplicates frozen strings
 fails:Marshal.load when called with freeze: true when called with a proc call the proc with frozen objects
 fails:Marshal.load when called with a proc calls the proc for recursively visited data
@@ -18,6 +17,5 @@ fails:Marshal.load for a Regexp loads a Regexp subclass instance variables when 
 fails:Marshal.load for a Regexp preserves Regexp encoding
 fails:Marshal.load for a Regexp raises ArgumentError when end of byte sequence reached before source string end
 fails:Marshal.load for a Time loads serialized instance variables
-fails:Marshal.load for a Time loads Time objects stored as links
 fails:Marshal.load for a wrapped C pointer loads
 fails:Marshal.load for a wrapped C pointer raises TypeError when the local class is missing _load_data

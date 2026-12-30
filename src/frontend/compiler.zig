@@ -641,6 +641,25 @@ pub const Compiler = struct {
         });
     }
 
+    /// Where a backtrace places `node`. A call whose receiver starts on an earlier
+    /// line is placed at its method name, so `-> do ... end.call` names the `.call`.
+    fn originOfNode(cc: *Compiler, node: *const c.pm_node_t) !source.OriginId {
+        // Only a plain call: Ruby places `recv\n  .x += 1` at the receiver.
+        if (node.*.type != c.PM_CALL_NODE) return cc.originOf(node);
+        const call: *const c.pm_call_node_t = @ptrCast(@alignCast(node));
+        const msg = call.*.message_loc;
+        if (call.*.receiver != null and msg.length != 0 and
+            prism.lineAt(cc.parser, msg.start) != prism.lineAt(cc.parser, node.*.location.start))
+        {
+            return try cc.origins.intern(cc.allocator, .{
+                .file = cc.file,
+                .pos = .{ .span = .{ .start = msg.start, .end = prism.locEnd(node.*.location) } },
+                .node_id = node.*.node_id,
+            });
+        }
+        return cc.originOf(node);
+    }
+
     fn originOfLocation(cc: *Compiler, loc: c.pm_location_t) !source.OriginId {
         return try cc.origins.intern(cc.allocator, .{
             .file = cc.file,
@@ -697,7 +716,7 @@ pub const Compiler = struct {
     fn compileNode(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) error{ NotImplementedError, OutOfMemory, SyntaxError, TypeError, UninitializedEnvSlot }!*Insn {
         const saved_origin = scope.current_origin;
         defer scope.current_origin = saved_origin;
-        if (scope.origins != null) scope.current_origin = try cc.originOf(node);
+        if (scope.origins != null) scope.current_origin = try cc.originOfNode(node);
         try cc.countLine(scope, node);
 
         const opnd = switch (node.*.type) {
