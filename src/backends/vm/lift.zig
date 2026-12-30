@@ -635,6 +635,7 @@ const Lifter = struct {
             .pushframe, .popframe => null,
 
             .alen => try scope.pushAlen(args[0]),
+            .ldrealcls => try scope.pushLdRealCls(args[0]),
             .aget => try scope.pushAget(args[0], args[1]),
             .aset => blk: {
                 try scope.pushAset(args[0], args[1], args[2]);

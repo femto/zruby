@@ -479,6 +479,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
     if (staticCallType(insn, types, returns, bind)) |t| return t;
     return switch (insn.data) {
         .alen, .loadi, .fixsign => .initOne(.fixnum),
+        .ldrealcls => .initOne(.class),
         .loadbig => .initOne(.bignum),
         .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => .initMany(&.{ .fixnum, .bignum }),
         .saturating_add => .initOne(.fixnum),
