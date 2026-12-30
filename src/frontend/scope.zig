@@ -1138,6 +1138,10 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .alen = .{ .ary = ary } });
     }
 
+    pub fn pushLdRealCls(self: *Scope, in: *Insn) !*Insn {
+        return try self.pushInsn(.{ .ldrealcls = .{ .in = in } });
+    }
+
     pub fn pushLoadBignum(self: *Scope, digits: []const u64, negative: bool) !*Insn {
         return try self.pushInsn(.{ .loadbig = .{
             .digits = try self.arena.allocator().dupe(u64, digits),

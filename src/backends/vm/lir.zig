@@ -219,6 +219,7 @@ pub const GlobalRead = struct { dst: Reg, name: []const u8 };
 
 pub const LirInsn = union(enum) {
     alen: struct { dst: Reg, src: Reg },
+    ldrealcls: struct { dst: Reg, src: Reg },
     mov: struct { dst: Reg, src: Reg },
     ldrslot: struct { dst: Reg, slot: Slot },
     strslot: struct { slot: Slot, src: Reg },
@@ -359,7 +360,7 @@ pub const LirInsn = union(enum) {
             .mov, .ldrslot, .strslot, .ldrarg, .pushregs, .popregs => return null,
             .pushframe, .popframe, .jump, .dropargs, .pushcount, .defmethod => {},
 
-            .alen => |x| {
+            inline .alen, .ldrealcls => |x| {
                 op.read(x.src);
                 op.writes(x.dst);
             },
@@ -1011,6 +1012,10 @@ const LirAssembler = struct {
             .alen => |x| try self.append(mem, insn, .{ .alen = .{
                 .dst = site.write(insn),
                 .src = try site.read(x.ary),
+            } }),
+            .ldrealcls => |x| try self.append(mem, insn, .{ .ldrealcls = .{
+                .dst = site.write(insn),
+                .src = try site.read(x.in),
             } }),
             .alias => |x| {
                 const cref = try site.read(x.cref);
@@ -2986,7 +2991,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
     try mnemonic(w, @tagName(insn));
 
     switch (insn) {
-        .alen => |x| {
+        inline .alen, .ldrealcls => |x| {
             try writeReg(x.dst, w);
             try w.print(", ", .{});
             try writeReg(x.src, w);

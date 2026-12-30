@@ -189,7 +189,7 @@ class Exception
   #: () -> String
   def inspect
     name = self.class.to_s
-    str = to_s
+    str = "#{self}"
     return name if str.empty?
     return "#<#{name}:#{str.inspect}>" if str.include?("\n")
     "#<#{name}: #{str}>"
@@ -511,8 +511,7 @@ class UncaughtThrowError < ArgumentError
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2+)" if args.size < 2
     @tag = args[0]
     @value = args[1]
-    msg = args[2] || "uncaught throw %p"
-    super(sprintf(msg, @tag))
+    super(args[2] || "uncaught throw %p")
   end
 
   # @frozen
@@ -530,7 +529,7 @@ class UncaughtThrowError < ArgumentError
   # @frozen
   #: () -> String
   def to_s
-    message
+    sprintf(Primitive.rb_exc_stored_message(self), @tag)
   end
 end
 

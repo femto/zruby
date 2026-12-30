@@ -5913,6 +5913,7 @@ pub const Compiler = struct {
                 .rb_builtin_is_proc => try scope.pushIsType(params.items[0], .block),
                 .rb_builtin_fixsign => try scope.pushFixSign(params.items[0]),
                 .rb_ensure_cmp => try scope.pushCheckCmp(params.items[0], params.items[1], params.items[2]),
+                .rb_obj_class => try scope.pushLdRealCls(params.items[0]),
             };
         }
 

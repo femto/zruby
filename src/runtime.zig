@@ -3751,6 +3751,13 @@ pub const Runtime = struct {
 
     pub fn equal(self: *Runtime, a: Value, b: Value) Error!bool {
         if (a.raw() == b.raw()) return true;
+        if (!self.relaxed) {
+            if (a.isSymbol() or a.isNil() or a == Value.qtrue or a == Value.qfalse) return false;
+            if (a.isFixnum() and b.isFixnum()) return false;
+            if (a.isString() and b.isString() and self.classOf(a) == self.cString) {
+                return a.cast(RString).eql(b.cast(RString));
+            }
+        }
         return (try self.dispatch(.@"==", a, &.{b})).isTruthy();
     }
 

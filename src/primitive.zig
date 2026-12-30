@@ -380,7 +380,6 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_method_klass", methodKlass, .top),
     Builtin.of("rb_method_body_owner", methodBodyOwner, .top),
     Builtin.of("rb_builtin_method_p", builtinMethodP, .initMany(&.{ .true_, .false_ })).leaf(),
-    Builtin.of("rb_obj_class", objClass, .initOne(.class)).leaf(),
     Builtin.of("rb_class_superclass", classSuperclass, .top).leaf(),
     Builtin.of("rb_class_alloc", @import("class.zig").RClass.classAllocate, .top).leaf(),
     Builtin.of("rb_new_load_error", @import("exception.zig").RException.newLoadErrorPrimitive, .top),
@@ -715,6 +714,9 @@ pub const Inlined = enum {
 
     rb_ensure_cmp,
 
+    /// `Primitive.rb_obj_class(x)` -> `x`'s real class (skipping singleton classes).
+    rb_obj_class,
+
     pub fn lookup(name: []const u8) ?Inlined {
         return std.meta.stringToEnum(Inlined, name);
     }
@@ -722,7 +724,7 @@ pub const Inlined = enum {
     /// Argument count, counting an explicit `self` if the primitive takes one.
     pub fn arity(self: Inlined) u8 {
         return switch (self) {
-            .rb_builtin_alen, .rb_builtin_is_string, .rb_builtin_is_array, .rb_builtin_is_fixnum, .rb_builtin_is_proc, .rb_builtin_fixsign => 1,
+            .rb_builtin_alen, .rb_builtin_is_string, .rb_builtin_is_array, .rb_builtin_is_fixnum, .rb_builtin_is_proc, .rb_builtin_fixsign, .rb_obj_class => 1,
             .rb_ensure_cmp => 3,
         };
     }
@@ -994,12 +996,6 @@ fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Val
     const found = rt.findMethod(recv, mid_id) orelse return Value.qfalse;
     const m = found.cast(method.RMethod);
     return Value.fromBool(m.builtin and m.owner == owner);
-}
-
-/// `Primitive.rb_obj_class(obj)`: what `Kernel#class` returns, even for an object
-/// that overrides it or doesn't have it.
-fn objClass(rt: *Runtime, obj: Value) Error!Value {
-    return rt.realClassOf(obj);
 }
 
 /// `Primitive.rb_class_superclass(cls)` — the next *real* class up, skipping the
