@@ -1697,16 +1697,20 @@ pub const Runtime = struct {
         return Value.qnil;
     }
 
-    /// Read a global whose name resolved through `shared.global_aliases` to `target`.
+    /// Read the global `id`, which resolved through `shared.global_aliases` to `target`.
     /// May allocate (backref substrings) or dispatch Ruby (`$@` -> `backtrace`).
-    pub fn rubyGlobalGetAliased(self: *Runtime, target: SymbolId) Error!Value {
+    pub fn rubyGlobalGetAliased(self: *Runtime, id: SymbolId, target: SymbolId) Error!Value {
         try self.checkGlobalAccess(target);
         if (globalBackref(target)) |which| return regexp.readBackref(self, which);
         return switch (target) {
             .@"$!" => self.errinfoVisible(),
             .@"$@" => self.primitiveErratGet(self.errinfoVisible()),
             .@"$~" => self.backref(),
-            else => self.globalGetRaw(target),
+            else => {
+                const val = self.globalGetRaw(target);
+                if (val.isNil()) try self.warnUnsetGlobal(id);
+                return val;
+            },
         };
     }
 
@@ -1766,7 +1770,7 @@ pub const Runtime = struct {
 
     pub fn globalDefined(self: *Runtime, id: SymbolId) bool {
         const target = self.resolveGlobalAlias(id);
-        if (isVirtualGlobal(target)) return true;
+        if (isVirtualGlobal(target) or globalSetter(target) != null or target == .@"$DEBUG") return true;
         const table = @atomicLoad(Value, self.globalTable(target), .acquire);
         if (!table.isHeapObject()) return false;
         return table.cast(IdTable).get(target) != null;
@@ -2251,7 +2255,13 @@ pub const Runtime = struct {
             const saved_pc = self.ec().pc;
             if (caller_pc) |pc| self.ec().pc = pc;
             defer self.ec().pc = saved_pc;
+            const previous = target.get().cast(RClass).constLocation(id);
             try self.warnAtCaller(message);
+            if (previous) |loc| {
+                const was = try std.fmt.allocPrint(self.mem, "previous definition of {s} was here", .{self.id2name(id)});
+                defer self.mem.free(was);
+                try self.warn(self.id2name(loc.path), loc.line, was);
+            }
         };
         try self.constSet(target.get(), id, val.get());
 
@@ -3045,6 +3055,13 @@ pub const Runtime = struct {
         return self.raiseWith(self.eTypeError, msg);
     }
 
+    fn raiseRedefinition(self: *Runtime, comptime kind: []const u8, base: Value, id: SymbolId) Error {
+        const name = self.id2name(id);
+        const loc = base.cast(RClass).constLocation(id) orelse
+            return self.raisef(self.eTypeError, "{s} is not a " ++ kind, .{name});
+        return self.raisef(self.eTypeError, "{s} is not a " ++ kind ++ "\n{s}:{d}: previous definition of {s} was here", .{ name, self.id2name(loc.path), loc.line, name });
+    }
+
     pub fn defineModuleISeq(self: *Runtime, cbase: Value, id: SymbolId, outer_cref: Value, iseq: Value) !Value {
         const scope = self.newScope();
         defer scope.release();
@@ -3076,7 +3093,7 @@ pub const Runtime = struct {
         self.ec().pc = pc;
         const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
             if (!existing.isModule()) {
-                return self.raisef(self.eTypeError, "{s} is not a module", .{self.shared.symbols.nameOf(id)});
+                return self.raiseRedefinition("module", base.get(), id);
             }
             break :reopen scope.holdRef(existing);
         } else create: {
@@ -3133,7 +3150,7 @@ pub const Runtime = struct {
         self.ec().pc = pc;
         const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
             if (!existing.isClass()) {
-                return self.raisef(self.eTypeError, "{s} is not a class", .{self.shared.symbols.nameOf(id)});
+                return self.raiseRedefinition("class", base.get(), id);
             }
             if (sup.get() != Value.qnil and existing.superclassOf() != sup.get()) {
                 return self.raisef(
@@ -4634,6 +4651,14 @@ pub const Runtime = struct {
         try self.warn(path, line, message);
     }
 
+    /// Reading a global that was never set warns when `$VERBOSE` is true.
+    pub fn warnUnsetGlobal(self: *Runtime, id: SymbolId) Error!void {
+        if (self.globalGet(.@"$VERBOSE") != Value.qtrue or self.globalDefined(id)) return;
+        const message = try std.fmt.allocPrint(self.mem, "global variable '{s}' not initialized", .{self.id2name(id)});
+        defer self.mem.free(message);
+        try self.warnAtCaller(message);
+    }
+
     pub fn warnDeprecatedConst(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!void {
         std.debug.assert(self.mWarning != Value.absent);
         const scope = self.newScope();
@@ -5558,7 +5583,7 @@ test "define class when original wasn't a class" {
     // set Foo to 1
     const result = try vm.expectRaises(mem, vm.eTypeError(), "Foo = 1; class Foo < Object; end");
 
-    try testing.expectEqualStrings("Foo is not a class", result.getMessage().?.slice());
+    try testing.expectEqualStrings("Foo is not a class\n-e:1: previous definition of Foo was here", result.getMessage().?.slice());
 }
 
 test "define class twice returns same value" {
@@ -5584,7 +5609,7 @@ test "modules are tagged distinctly from classes" {
 
     // ...so reopening it as a class is a TypeError.
     const err = try vm.expectRaises(mem, vm.eTypeError(), "class Foo; end");
-    try testing.expectEqualStrings("Foo is not a class", err.getMessage().?.slice());
+    try testing.expectEqualStrings("Foo is not a class\n-e:1: previous definition of Foo was here", err.getMessage().?.slice());
 }
 
 test "method dispatch: definition, inheritance, and miss" {

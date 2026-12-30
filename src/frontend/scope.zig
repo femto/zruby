@@ -182,6 +182,7 @@ pub const Scope = struct {
     has_class_jump: bool = false,
     has_class_return: bool = false,
     is_singleton_class: bool = false,
+    is_class_body: bool = false,
     /// This scope is `def foo(...)`: its `...` args stay unreified (bound to the
     /// `%fwd_arg_*`/`%fwd_ci`/`%fwd_block` synthetic locals) so a forwarding call
     /// can pass them on without building an Array. `forward_first` is the first
@@ -1116,8 +1117,8 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .anytostring = .{ .recv = recv, .str = str } });
     }
 
-    pub fn pushConcatString(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {
-        return try self.pushInsn(.{ .concatstring = .{ .lhs = lhs, .rhs = rhs } });
+    pub fn pushConcatString(self: *Scope, lhs: *Insn, rhs: *Insn, ascii_enc: ?encoding.Enc) !*Insn {
+        return try self.pushInsn(.{ .concatstring = .{ .lhs = lhs, .rhs = rhs, .ascii_enc = ascii_enc } });
     }
 
     pub fn pushCheckEnc(self: *Scope, in: *Insn, other: *Insn) !*Insn {
@@ -1125,8 +1126,8 @@ pub const Scope = struct {
     }
 
     /// `concatstring` behind the `checkenc` it needs.
-    pub fn pushCheckedConcatString(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {
-        return try self.pushConcatString(try self.pushCheckEnc(lhs, rhs), rhs);
+    pub fn pushCheckedConcatString(self: *Scope, lhs: *Insn, rhs: *Insn, ascii_enc: ?encoding.Enc) !*Insn {
+        return try self.pushConcatString(try self.pushCheckEnc(lhs, rhs), rhs, ascii_enc);
     }
 
     pub fn pushEql(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {

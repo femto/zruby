@@ -729,7 +729,7 @@ const Lifter = struct {
             },
             .toregexp => |x| try scope.pushToRegexp(args[0], x.options, x.enc),
             .anytostring => try scope.pushAnyToString(args[0], args[1]),
-            .concatstring => try scope.pushConcatString(args[0], args[1]),
+            .concatstring => |x| try scope.pushConcatString(args[0], args[1], x.ascii_enc),
             .newhash => try scope.pushNewHash(args[0]),
             .newarray => try scope.pushNewArray(args[0]),
             .newrange => |x| try scope.pushNewRange(args[0], args[1], x.exclude),

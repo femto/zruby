@@ -275,6 +275,21 @@ Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizatio
 
 Similarly, `Proc#binding` sees the snapshot of uncaptured locals captured when the proc was created; writes through `Proc#binding` (such as `local_variable_set`) or writes in the defining scope after the proc was created do not sync with uncaptured SSA local variables.
 
+### `TOPLEVEL_BINDING` only has locals when the main script uses it
+
+`TOPLEVEL_BINDING` can see the main script's local variables only if the main script itself mentions `TOPLEVEL_BINDING`.
+Otherwise the compiler keeps those locals in registers, and a library that reads them through `TOPLEVEL_BINDING` won't find them:
+
+```ruby
+# lib.rb
+def main_locals = TOPLEVEL_BINDING.local_variables
+
+# main.rb
+require_relative "lib"
+x = 1
+p main_locals # CRuby: [:x], ZRuby: []
+```
+
 ### `$~` is a local variable
 
 ZRuby treats `$~` as a hidden local variable of the method that uses it, and
@@ -413,6 +428,16 @@ $, = ", " # boom
 [1, 2].join(", ") # => "1, 2"
 ```
 
+### No unused block warnings
+
+With `-w` or `-W:strict_unused_block`, CRuby warns when you pass a block to a method that never uses it.
+ZRuby accepts the `strict_unused_block` warning category, but never gives that warning:
+
+```ruby
+def foo = 42
+foo { } # CRuby with -w: warning: the block passed to 'Object#foo' defined at -e:1 may be ignored
+```
+
 ### No `$_` outside of `-n` and `-p`
 
 ZRuby doesn't support `$_` in normal programs.
@@ -513,8 +538,8 @@ After registers are allocated, the HIR is converted to LIR and finally encoded f
 
 ### Types
 
-The compiler uses a type lattice along with type information from RBS comments in the built-in classes.
-The built-in code is considered "trusted" and monkey patches are ignored, so it uses RBS types to optimize builtin functions.
+The compiler uses a type lattice, along with RBS comments.
+Every builtin method has to have an RBS signature (ZRuby won't boot if one is missing), and the compiler trusts them:
 
 ```ruby
 class Integer
@@ -525,32 +550,24 @@ class Integer
 end
 ```
 
-`tool/gentypes/main.zig` parses them at build time, with the C RBS parser from the `rbs` submodule, and emits the table the lattice uses.
-
-Every builtin method has to have an RBS signature, and ZRuby won't boot if one is missing.
 Methods written in Zig get theirs from an `# @rbs!` block in the class's Ruby file.
+`tool/gentypes/main.zig` parses them all at build time, with the C RBS parser from the `rbs` submodule.
 
-If you add types to your code, they will be enforced at compile time if possible, otherwise they will be enforced at runtime.
+Types in your own code are enforced too, at compile time if possible and otherwise at runtime.
 A failed check is a fatal error, not an exception, so it can't be rescued.
-For example, the following code is a fatal error:
+Code without types behaves like normal Ruby.
 
 ```ruby
 class Person
   #: () -> String
   def name
-    123
+    123 # boom
   end
 end
-
-Person.new.name
 ```
 
-If you declare parameter types and return types, they will be enforced.
-If you don't declare types, then it behaves like normal Ruby and nothing is enforced.
-
-Core class names like `Integer` and `String` always mean the core class in a type, even inside a namespace that defines its own constant with that name.
-If you mean your own class, qualify it.
-Shadowing a core class name you used in a type is a fatal error:
+Core class names like `Integer` and `String` always mean the core class, even inside a namespace that defines its own.
+Using one that's shadowed is a fatal error, so qualify yours:
 
 ```ruby
 module Types
@@ -567,18 +584,19 @@ module Types
 end
 ```
 
-Instance variable types use [Sorbet's RBS comment syntax](https://sorbet.org/docs/rbs-support).
-Put a `#:` comment above an `attr_reader`, `attr_writer`, or `attr_accessor`, or after an assignment in `initialize`.
-The type applies to every method in the class, so the following code is an error:
+Instance variable types use [Sorbet's RBS comment syntax](https://sorbet.org/docs/rbs-support): a `#:` comment above an `attr_reader`, `attr_writer` or `attr_accessor`, or after an assignment in `initialize`.
+They apply to every method in the class, and declaring one twice with different types is an error.
 
 ```ruby
 class Person
   #: String
   attr_accessor :name
 
-  def initialize(name, age)
+  #: (String, Integer, Symbol) -> void
+  def initialize(name, age, role)
     @name = name
     @age = age #: Integer
+    @role = role # takes the parameter's type
   end
 
   def birthday
@@ -587,48 +605,14 @@ class Person
 end
 ```
 
-An instance variable assigned straight from a typed parameter in `initialize` takes that parameter's type:
+An instance variable only takes a parameter's type when that assignment is the first write to it, at the top level of `initialize`, and nothing else declares its type.
 
-```ruby
-class Person
-  #: (String) -> void
-  def initialize(name)
-    @name = name
-  end
-
-  def rename
-    @name = 123 # boom
-  end
-end
-```
-
-This only applies when the assignment is the first write to the instance variable, at the top level of `initialize`, and nothing else declares its type.
-
-Each instance variable gets one type, and declaring it twice with different types is an error:
-
-```ruby
-class Person
-  #: String
-  attr_reader :name
-
-  def initialize(name)
-    @name = name #: Symbol # boom
-  end
-end
-```
-
-Arrays take a type argument, which is checked on every store.
-A failed check is a fatal error, like the others:
+Arrays take a type argument, and Hashes take two, which are checked on every store:
 
 ```ruby
 x = [] #: Array[Integer]
-x << 123
 x << "string" # boom
-```
 
-A Hash takes two, for its keys and its values:
-
-```ruby
 counts = Hash.new(0) #: Hash[String, Integer]
 counts["a"] += 1
 counts[:b] = 1 # boom
@@ -673,48 +657,32 @@ An RBS keyword, alias, interface or type variable is its name as a Symbol (`:unt
 
 ### Frozen and Final methods
 
-You can specify that certain methods can't be monkeypatched by using `@frozen`.
-For example the following code will raise an exception when you try to redefine the `name` method:
+A method marked `# @frozen` can't be redefined, and one marked `# @final` can't be overridden in a subclass.
+`# @final` on a class prevents subclassing it.
 
 ```ruby
 class Person
   # @frozen
   #: () -> String
-  def name
-    "Aaron"
-  end
-end
+  def name = "Aaron"
 
-class Person
-  def name # boom!
-  end
-end
-```
-
-You can also specify that subclasses are not allowed to implement certain methods by using the `@final` directive.
-For example the following code will raise an exception:
-
-```ruby
-class Person
   # @final
-  #: () -> String
-  def name
-    "Aaron"
-  end
+  #: () -> Integer
+  def age = 21
+end
+
+class Person
+  def name = "Bob" # boom!
 end
 
 class Neat < Person
-  def name # boom
-  end
+  def age = 22 # boom!
 end
 ```
 
-`# @final` also works on a class definition to prevent subclassing it.
-
 ### Monkey Patch Restrictions
 
-I want to do some optimization that CRuby can't do, so I don't allow certain methods to be monkey patched by default.
-For example, `Integer#+` can't be monkey patched:
+Certain builtin methods can't be monkey patched, so that ZRuby can do optimizations CRuby can't:
 
 ```ruby
 class Integer
@@ -725,39 +693,18 @@ end
 ```
 
 That includes methods a builtin class inherits.
-`String` gets `frozen?` from `Kernel`, so reopening `String` to define one is an error too, and so is including or prepending a module that defines one:
+`String` gets `frozen?` from `Kernel`, so you can't define `frozen?` on `String`, on `Object`, `Comparable` or anything else `String` would find it through, or in a module you include or prepend there.
+Your own classes, including subclasses of `String`, can define it as usual.
 
-```ruby
-class String
-  def frozen? # boom
-    false
-  end
-end
-```
+Refinements can add methods to a builtin class, but can't override one that can't be monkey patched.
 
-The same goes for `Object`, `Comparable`, or anything else `String` would find the new method through.
-Your own classes, including subclasses of `String`, can define `frozen?` as usual.
-
-Refinements follow the same rule.
-A refinement can add methods to a builtin class, but it can't override one that can't be monkey patched:
-
-```ruby
-module Refs
-  refine Integer do
-    def double = self * 2 # fine
-
-    def / _ # boom
-      15
-    end
-  end
-end
-```
+Any class can define its own `===` class method except `Integer`, `Float`, `String`, `Symbol`, `Array`, `Hash`, `NilClass`, `TrueClass` and `FalseClass`, and the classes they inherit from: `Numeric`, `Object` and `BasicObject`.
+The compiler turns `::String === x` into a type test, and uses it to work out the type of `x`.
 
 I'm starting out restrictive, and I'll allow more methods to be overridden as use cases come up.
-
 Builtins that popular libraries patch can be tagged `# @overridable` in `src/builtin`, as `Range#===` and `Range#include?` are.
-You can override one with a method whose RBS signature matches the builtin's, meaning it takes everything the builtin takes and returns nothing the builtin couldn't, so the compiler still knows what a call returns.
-The signature has to be there already when the method lands on the class, so prepend a module or use `alias_method`:
+Your method needs an RBS signature that takes everything the builtin takes and returns nothing the builtin couldn't.
+The signature has to be there when the method lands on the class, so prepend a module or use `alias_method`:
 
 ```ruby
 module RangeInRange
@@ -770,13 +717,9 @@ end
 Range.prepend RangeInRange # boom without the signature
 ```
 
-ZRuby's own library code keeps calling the builtin.
-The tag does nothing outside of ZRuby's builtins.
+ZRuby's own library code keeps calling the builtin, and the tag does nothing outside of ZRuby's builtins.
 
-Any class can define its own `===` class method except `Integer`, `Float`, `String`, `Symbol`, `Array`, `Hash`, `NilClass`, `TrueClass` and `FalseClass`, and the classes they inherit from: `Numeric`, `Object` and `BasicObject`.
-The compiler turns `::String === x` into a type test, and uses it to work out the type of `x`.
-
-If you really want to relax these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), pass `ZRUBY_RELAXED=1`.
+To turn off all of these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), set `ZRUBY_RELAXED=1`.
 
 ### GC
 

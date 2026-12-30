@@ -162,20 +162,22 @@ pub const RString = extern struct {
 
     /// `String#+` — a new string with `other`'s bytes appended.
     fn strPlus(rt: *Runtime, recv: Value, other: Value) Error!Value {
-        if (other.isString()) return concat(rt, recv, other);
+        if (other.isString()) return concat(rt, recv, other, null);
         const scope = rt.newScope();
         defer scope.release();
         const lhs = scope.holdRef(recv);
         const rhs = try encoding.REncoding.coerceToStr(rt, other);
-        return concat(rt, lhs.get(), rhs);
+        return concat(rt, lhs.get(), rhs, null);
     }
 
-    pub fn concat(rt: *Runtime, recv: Value, other: Value) Error!Value {
+    /// `ascii_enc` is the encoding of an ASCII-only result; null goes by the operands'.
+    pub fn concat(rt: *Runtime, recv: Value, other: Value, ascii_enc: ?encoding.Enc) Error!Value {
         std.debug.assert(recv.isString() and other.isString());
 
-        const enc = try encoding.check(rt, recv, other);
+        const joined_enc = try encoding.check(rt, recv, other);
         // Both operands' ranges, read before the allocation below can move them.
         const cr = encoding.coderange.mix(recv.coderange(), other.coderange());
+        const enc = if (cr == .seven_bit) ascii_enc orelse joined_enc else joined_enc;
 
         const scope = rt.newScope();
         defer scope.release();

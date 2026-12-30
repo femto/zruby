@@ -612,6 +612,30 @@ pub const VM = struct {
         return false;
     }
 
+    /// The lambda a `return` in the class body at `class_fp` leaves, if the class was
+    /// opened in one: `lambda { class A; proc { return }.call; end }`.
+    fn lambdaAroundClass(self: *VM, class_fp: usize) ?usize {
+        var f = class_fp;
+        while (true) {
+            const running = self.ec.stack[f + frame_method];
+            if (running.isLayout(.block)) break;
+            const self_v = self.ec.stack[f + frame_self];
+            if (self.frameIseq(f).is_method or !(self_v.isClass() or self_v.isModule())) return null;
+            const prev = self.ec.stack[f + frame_prev_fp];
+            if (prev.isNil()) return null;
+            f = @intCast(prev.toInt());
+        }
+        const home = self.homeFrame(self.ec.stack[f + frame_method], class_fp) orelse return null;
+        while (true) {
+            const running = self.ec.stack[f + frame_method];
+            if (running.isLayout(.block) and running.cast(RBlock).isLambda() and self.homeFrame(running, class_fp) == home) return f;
+            if (f == home) return null;
+            const prev = self.ec.stack[f + frame_prev_fp];
+            if (prev.isNil()) return null;
+            f = @intCast(prev.toInt());
+        }
+    }
+
     fn frameIseq(self: *VM, fp: usize) *RISeq {
         return method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
     }
@@ -3080,7 +3104,7 @@ pub const VM = struct {
 
     noinline fn throwSlow(self: *VM, x: Throw, fp: usize, sp_in: usize, pc: usize, entry_sp: usize) Error!ThrowResult {
         const regs = &self.ec.regs;
-        const result = regs[x.src];
+        var result = regs[x.src];
         const base = fp + frame_header_len;
         const sp = @max(sp_in, base + frameSlots(self.ec.stack[fp + frame_method]));
         self.ec.sp = sp;
@@ -3111,6 +3135,12 @@ pub const VM = struct {
                     env = null;
                     running = ep.cast(ArrayBuffer).slice()[frame_method];
                 }
+            }
+            if (x.to_class and out_levels == 0) {
+                if (env) |b| env = if (self.lambdaAroundClass(b - frame_header_len)) |f| f + frame_header_len else null;
+            }
+            if (x.to_sclass and out_levels == 0 and env != null) {
+                result = try RException.init(self.rt, self.rt.cClassReturn, result);
             }
             break :blk (env orelse
                 return self.rt.raiseWith(self.rt.eLocalJumpError, "unexpected return")) - frame_header_len;
@@ -3321,7 +3351,7 @@ pub const VM = struct {
             .concatstring => {
                 const x: ConcatString = @bitCast(word);
                 self.ec.sp = sp;
-                regs[x.dst] = try RString.concat(self.rt, regs[x.lhs], regs[x.rhs]);
+                regs[x.dst] = try RString.concat(self.rt, regs[x.lhs], regs[x.rhs], if (x.ascii_enc == 0) null else @fromBackingInt(@intCast(x.ascii_enc - 1)));
             },
             .strconst => {
                 const x: SetConstant = @bitCast(word);
@@ -3439,12 +3469,20 @@ pub const VM = struct {
                 if (self.rt.globalAliasTarget(sym)) |target| if (target != sym) {
                     self.ec.sp = sp;
                     if (!publish) self.ec.pc = pc;
-                    const val = self.rt.rubyGlobalGetAliased(target);
+                    const val = self.rt.rubyGlobalGetAliased(sym, target);
                     if (!publish) self.ec.pc = ExecutionContext.no_pc;
                     regs[x.dst] = try val;
                     return .{ .next = sp };
                 };
-                regs[x.dst] = self.rt.globalGetRaw(sym);
+                const val = self.rt.globalGetRaw(sym);
+                if (val.isNil()) {
+                    self.ec.sp = sp;
+                    if (!publish) self.ec.pc = pc;
+                    const warned = self.rt.warnUnsetGlobal(sym);
+                    if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                    try warned;
+                }
+                regs[x.dst] = val;
             },
             .strglobal => {
                 const x: SetGlobal = @bitCast(word);
@@ -5984,7 +6022,7 @@ pub const SatAdd = bitpack struct(u64) { op: Op, dst: u8, src: u8, imm: i16, _pa
 pub const RegMask = bitpack struct(u64) { op: Op, _pad: u40 = 0, mask: u16 };
 pub const Leave = bitpack struct(u64) { op: Op, src: u8, _pad: u48 = 0 };
 /// `ir.ThrowKind` flattened: `depth` is the `return`'s, unused for a `break`.
-pub const Throw = bitpack struct(u64) { op: Op, src: u8, depth: u16 = 0, is_break: bool = false, _pad: u31 = 0 };
+pub const Throw = bitpack struct(u64) { op: Op, src: u8, depth: u16 = 0, is_break: bool = false, to_class: bool = false, to_sclass: bool = false, _pad: u29 = 0 };
 pub const Load = bitpack struct(u64) { op: Op, dst: u8, slot: u16, _pad: u32 = 0 };
 pub const Store = bitpack struct(u64) { op: Op, src: u8, slot: u16, _pad: u32 = 0 };
 pub const CrefLoad = bitpack struct(u64) { op: Op, dst: u8, _pad: u48 = 0 };
@@ -6008,7 +6046,7 @@ pub const LoadImm = bitpack struct(u64) {
 /// Three registers: `str` is the `to_s` result being checked, `recv` the object it
 /// came from, needed only for the fallback.
 pub const AnyToString = bitpack struct(u64) { op: Op, dst: u8, recv: u8, str: u8, _pad: u32 = 0 };
-pub const ConcatString = bitpack struct(u64) { op: Op, dst: u8, lhs: u8, rhs: u8, _pad: u32 = 0 };
+pub const ConcatString = bitpack struct(u64) { op: Op, dst: u8, lhs: u8, rhs: u8, ascii_enc: u8 = 0, _pad: u24 = 0 };
 pub const Eql = bitpack struct(u64) { op: Op, dst: u8, lhs: u8, rhs: u8, _pad: u32 = 0 };
 
 pub const ToRegexp = bitpack struct(u64) { op: Op, dst: u8, src: u8, options: regexp.Options, enc: u8 = 0, _pad: u24 = 0 };
@@ -6759,6 +6797,7 @@ const Pools = struct {
                 .dst = try p.reg(x.dst),
                 .lhs = try p.reg(x.lhs),
                 .rhs = try p.reg(x.rhs),
+                .ascii_enc = if (x.ascii_enc) |e| @as(u8, @backingInt(e)) + 1 else 0,
             }),
             .dup => |x| @bitCast(Dup{ .op = .dup, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .layout = x.layout }),
             .toregexp => |x| @bitCast(ToRegexp{ .op = .toregexp, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .options = x.options, .enc = if (x.enc) |e| @as(u8, @backingInt(e)) + 1 else 0 }),
@@ -7003,6 +7042,8 @@ const Pools = struct {
             .leave => |x| @bitCast(Leave{ .op = .leave, .src = try p.reg(x.src) }),
             .throw => |x| @bitCast(switch (x.kind) {
                 .@"return" => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth },
+                .class_return => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth, .to_class = true },
+                .sclass_return => |depth| Throw{ .op = .throw, .src = try p.reg(x.src), .depth = depth, .to_sclass = true },
                 .@"break" => Throw{ .op = .throw, .src = try p.reg(x.src), .is_break = true },
             }),
             .ldrep => |x| @bitCast(GetEp{ .op = .ldrep, .dst = try p.reg(x.dst), .depth = x.depth }),
@@ -7820,7 +7861,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .dup => |x| .{ .dup = .{ .dst = x.dst, .src = x.src, .layout = x.layout } },
         .toregexp => |x| .{ .toregexp = .{ .dst = x.dst, .src = x.src, .options = x.options, .enc = if (x.enc == 0) null else @fromBackingInt(@intCast(x.enc - 1)) } },
         .anytostring => |x| .{ .anytostring = .{ .dst = x.dst, .recv = x.recv, .str = x.str } },
-        .concatstring => |x| .{ .concatstring = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs } },
+        .concatstring => |x| .{ .concatstring = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs, .ascii_enc = if (x.ascii_enc == 0) null else @fromBackingInt(@intCast(x.ascii_enc - 1)) } },
         .ldrsym => |x| .{ .ldrsym = .{ .dst = x.dst, .name = try symbolAt(rt, iseq, x.sym) } },
         .ldrconst => |x| .{ .ldrconst = .{
             .dst = x.dst,
@@ -7974,7 +8015,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         } },
         inline .addi, .subi => |x, tag| @unionInit(lir.LirInsn, @tagName(tag), .{ .dst = x.dst, .src = x.src, .imm = x.imm }),
         .leave => |x| .{ .leave = .{ .src = x.src } },
-        .throw => |x| .{ .throw = .{ .src = x.src, .kind = if (x.is_break) .@"break" else .{ .@"return" = x.depth } } },
+        .throw => |x| .{ .throw = .{ .src = x.src, .kind = if (x.is_break) .@"break" else if (x.to_class) .{ .class_return = x.depth } else if (x.to_sclass) .{ .sclass_return = x.depth } else .{ .@"return" = x.depth } } },
         .ldrep => |x| .{ .ldrep = .{ .dst = x.dst, .depth = x.depth } },
         .ldrlocal => |x| .{ .ldrlocal = .{ .dst = x.dst, .ep = x.ep, .offset = x.offset } },
         .newhash => |x| .{ .newhash = .{ .dst = x.dst, .size = x.size } },
@@ -8539,7 +8580,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .dup = .{ .dst = 1, .src = 2, .layout = .array } },
         .{ .toregexp = .{ .dst = 1, .src = 2, .options = .{ .extended = true } } },
         .{ .anytostring = .{ .dst = 1, .recv = 2, .str = 3 } },
-        .{ .concatstring = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .concatstring = .{ .dst = 1, .lhs = 2, .rhs = 3, .ascii_enc = .utf_8 } },
         .{ .ldrsym = .{ .dst = 1, .name = "sym_name" } },
         .{ .ldrconst = .{ .dst = 1, .owner = 2, .name = "Const" } },
         .{ .defined = .{ .dst = 1, .on = 2, .caller = 3, .what = "Thing", .kind = .cvar } },
@@ -8626,6 +8667,8 @@ test "every instruction survives a trip through the ISeq" {
         .{ .brif = .{ .cond = 1, .truthy = 2, .falsy = 3 } },
         .{ .leave = .{ .src = 1 } },
         .{ .throw = .{ .src = 1, .kind = .{ .@"return" = 2 } } },
+        .{ .throw = .{ .src = 1, .kind = .{ .class_return = 2 } } },
+        .{ .throw = .{ .src = 1, .kind = .{ .sclass_return = 2 } } },
         .{ .throw = .{ .src = 1, .kind = .@"break" } },
         .{ .ldrep = .{ .dst = 1, .depth = 2 } },
         .{ .ldrlocal = .{ .dst = 1, .ep = 2, .offset = 3 } },

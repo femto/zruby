@@ -58,6 +58,8 @@ pub const Compiler = struct {
     record_passes: bool = false,
     eval_binding: bool = false,
     in_eval: bool = false,
+    /// The main script names `TOPLEVEL_BINDING`, so it gets the script's locals.
+    main_binding: bool = false,
     top_label: []const u8 = "<main>",
     /// `-n` or `-p`: the program is wrapped in a `while gets` loop, and `$_` is
     /// a local of each frame.
@@ -130,18 +132,50 @@ pub const Compiler = struct {
     }
 
     pub fn compileMainFile(allocator: std.mem.Allocator, rt: *Runtime, io: std.Io, path: []const u8, command_line: CommandLine) !Value {
-        // Read the file source
-        const src = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        var buf: [4096]u8 = undefined;
+        var reader = file.readerStreaming(io, &buf);
+        const src = reader.interface.allocRemaining(allocator, .unlimited) catch |err| switch (err) {
+            error.ReadFailed => return reader.err.?,
+            else => |e| return e,
+        };
         defer allocator.free(src);
         const scope = rt.newScope();
         defer scope.release();
-        const iseq = scope.holdRef(try Compiler.compileStringOptions(allocator, rt, src, path, "<main>", command_line));
+        var data_line: usize = 0;
+        const iseq = scope.holdRef(try Compiler.compileStringOptions(allocator, rt, src, path, "<main>", command_line, &data_line));
+        if (data_line != 0) {
+            const fd = std.c.fcntl(file.handle, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
+            if (fd < 0) return error.ProcessFdQuotaExceeded;
+            const offset = dataOffset(src, data_line);
+            // A pipe can't seek, so it gets back what was read past `__END__`.
+            const seekable = std.c.lseek(fd, 0, std.c.SEEK.CUR) >= 0;
+            try defineData(rt, fd, path, if (seekable) offset else 0, if (seekable) "" else src[offset..], 0);
+        }
         if (std.Io.Dir.cwd().realPathFileAlloc(io, path, allocator)) |real| {
             defer allocator.free(real);
             const abs_id = try rt.intern(real);
             iseq.get().cast(RISeq).setAbsolutePathTree(abs_id);
         } else |_| {}
         return iseq.get();
+    }
+
+    /// Where the text after `__END__`, on line `data_line`, starts in `src`. Prism's own
+    /// offset is into the UTF-8 it parsed, which `src` might not be.
+    fn dataOffset(src: []const u8, data_line: usize) usize {
+        var offset: usize = 0;
+        for (0..data_line) |_| offset = (std.mem.indexOfScalarPos(u8, src, offset, '\n') orelse return src.len) + 1;
+        return offset;
+    }
+
+    fn defineData(rt: *Runtime, fd: c_int, path: []const u8, offset: usize, unread: []const u8, lineno: usize) !void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const path_s = scope.holdRef(try rt.newString(path));
+        const unread_s = scope.holdRef(try rt.newString(unread));
+        const loader = rt.lookupConstant("RubyVM::FeatureLoader").?;
+        _ = try rt.callRuby(loader, "define_data", &.{ Value.fromInt(fd), path_s.get(), Value.fromInt(@intCast(offset)), unread_s.get(), Value.fromInt(@intCast(lineno)) });
     }
 
     pub fn compileString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8) !Value {
@@ -157,14 +191,20 @@ pub const Compiler = struct {
     }
 
     pub fn compileStringWithLabel(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8) !Value {
-        return compileStringOptions(allocator, rt, code, path, top_label, .{});
+        return compileStringOptions(allocator, rt, code, path, top_label, .{}, null);
     }
 
     pub fn compileMainString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, command_line: CommandLine) !Value {
-        return compileStringOptions(allocator, rt, code, path, "<main>", command_line);
+        if (command_line.eval) return compileStringOptions(allocator, rt, code, path, "<main>", command_line, null);
+        const scope = rt.newScope();
+        defer scope.release();
+        var data_line: usize = 0;
+        const iseq = scope.holdRef(try compileStringOptions(allocator, rt, code, path, "<main>", command_line, &data_line));
+        if (data_line != 0) try defineData(rt, 0, path, 0, code[dataOffset(code, data_line)..], data_line);
+        return iseq.get();
     }
 
-    fn compileStringOptions(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8, command_line: CommandLine) !Value {
+    fn compileStringOptions(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8, command_line: CommandLine, data_line: ?*usize) !Value {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
@@ -177,6 +217,7 @@ pub const Compiler = struct {
             .top_label = top_label,
             .command_line = command_line,
             .coverage_for = rt,
+            .data_line = data_line,
         }, &message, &warnings) catch |err| {
             if (err != error.OutOfMemory) {
                 for (warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
@@ -223,6 +264,8 @@ pub const Compiler = struct {
         command_line: CommandLine = .{},
         /// Count lines and branches for this runtime's `Coverage`, if it is set up.
         coverage_for: ?*Runtime = null,
+        /// Set to the line `__END__` is on, if there is one.
+        data_line: ?*usize = null,
     };
 
     /// The `ruby -n` / `-p` / `-e` switches, which only the main program is compiled under.
@@ -230,6 +273,8 @@ pub const Compiler = struct {
         loop: bool = false,
         print: bool = false,
         eval: bool = false,
+        /// Off for everything but the main program.
+        main: bool = false,
     };
 
     pub fn compileCFG(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options) !*Function {
@@ -276,6 +321,11 @@ pub const Compiler = struct {
             return error.SyntaxError;
         }
 
+        if (opts.data_line) |line| {
+            const loc = c.pm_parser_data_loc(parser.parser).*;
+            if (loc.length != 0) line.* = @intCast(prism.lineAt(parser.parser, loc.start));
+        }
+
         var scope_node = try prism.pmNewScopeNode(root_node);
         const cc = try Compiler.init(alloc, parser, path);
         defer cc.deinit(alloc);
@@ -288,6 +338,7 @@ pub const Compiler = struct {
             try cc.startCoverage(rt, path);
             if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser), .file)) |file| try cc.addCounters(rt, file, code, root_node);
         }
+        cc.main_binding = opts.command_line.main and c.pm_parser_constant_find(parser.parser, "TOPLEVEL_BINDING", "TOPLEVEL_BINDING".len) != 0;
 
         const res = cc.compile(&scope_node, null) catch |err| {
             if (warnings_out) |out| {
@@ -2998,7 +3049,7 @@ pub const Compiler = struct {
             c.PM_CLASS_VARIABLE_READ_NODE => blk: {
                 const read: *const c.pm_class_variable_read_node_t = @ptrCast(@alignCast(value));
                 const cref = try scope.readVariable(.cref, scope.currentBlock());
-                const target = try scope.pushGetCbase(cref);
+                const target = try pushCvarBase(scope, cref, .if_defined);
                 break :blk try scope.pushDefinedNode(target, target, cc.stringFromId(read.*.name), .cvar);
             },
             c.PM_GLOBAL_VARIABLE_READ_NODE => blk: {
@@ -3472,6 +3523,7 @@ pub const Compiler = struct {
         scope.is_block = c.PM_NODE_TYPE(ast_node) == c.PM_BLOCK_NODE or scope.is_lambda or eval_body or scope.is_for or scope.is_post_execution;
         scope.is_method = c.PM_NODE_TYPE(ast_node) == c.PM_DEF_NODE;
         scope.is_singleton_class = c.PM_NODE_TYPE(ast_node) == c.PM_SINGLETON_CLASS_NODE;
+        scope.is_class_body = c.PM_NODE_TYPE(ast_node) == c.PM_CLASS_NODE or c.PM_NODE_TYPE(ast_node) == c.PM_MODULE_NODE;
         scope.qualify_owner = qualify_owner;
         scope.block_level = block_level;
         const start = prism.lineColumnAt(cc.parser, ast_node.*.location.start);
@@ -3922,6 +3974,11 @@ pub const Compiler = struct {
             try cc.spillLocals(scope);
             _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "binding_extend", &.{b});
         };
+        if (cc.main_binding and parent == null and scope.locals.len > 0) {
+            cc.main_binding = false;
+            try cc.prepareEscapeSite(scope);
+            _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "main_binding", &.{});
+        }
 
         // Now that every local exists, take each destructuring parameter apart —
         // before the optional defaults, so a default may read what it bound.
@@ -4045,8 +4102,7 @@ pub const Compiler = struct {
         }
 
         // After the body, so a shadowing class it defines is there to find.
-        const is_class_body = c.PM_NODE_TYPE(ast_node) == c.PM_CLASS_NODE or c.PM_NODE_TYPE(ast_node) == c.PM_MODULE_NODE;
-        if (is_class_body and !cc.is_builtin and !scope.currentBlock().isTerminated()) {
+        if (scope.is_class_body and !cc.is_builtin and !scope.currentBlock().isTerminated()) {
             var names: std.ArrayList([]const u8) = .empty;
             defer names.deinit(cc.allocator);
             for (cc.enclosing_ivar_decls) |decl| for (decl.builtin_names) |n| {
@@ -4756,11 +4812,21 @@ pub const Compiler = struct {
 
     fn compileGlobalVariableOrWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_global_variable_or_write_node_t) !*Insn {
         const name = self.stringFromId(node.*.name);
-        const current = try self.readGlobalNode(scope, @ptrCast(node), name);
-
         const on_true = try scope.newBlock();
         const on_false = try scope.newBlock();
         const merge = try scope.newBlock();
+
+        // Tested first because reading an unset global warns.
+        const is_plain = !std.mem.eql(u8, name, last_line_local) and !std.mem.eql(u8, name, Scope.backref_local);
+        if (is_plain) {
+            const on_defined = try scope.newBlock();
+            const self_op = try scope.readSelf();
+            const is_def = try scope.pushTest(try scope.pushDefinedNode(self_op, self_op, name, .gvar));
+            try scope.pushCond(is_def, on_defined, on_false);
+            try scope.sealBlock(on_defined);
+            scope.setCurrentBlock(on_defined);
+        }
+        const current = try self.readGlobalNode(scope, @ptrCast(node), name);
 
         const cmp = try scope.pushTest(current);
         try scope.pushCond(cmp, on_true, on_false);
@@ -6452,10 +6518,12 @@ pub const Compiler = struct {
 
         const result = try cc.compileInterpolationParts(scope, parts);
         if (result.data == .concatstring) return result;
-        return try scope.pushDup(result, .string);
+        const enc = prism.encOf(cc.parser);
+        return try scope.pushConcatString(result, try scope.pushLoadString("", enc), enc);
     }
 
     fn compileInterpolationParts(cc: *Compiler, scope: *Scope, parts: []const [*c]c.pm_node_t) !*Insn {
+        const enc = prism.encOf(cc.parser);
         var acc: ?*Insn = null;
         for (parts) |part| {
             const str = if (c.PM_NODE_TYPE(part) == c.PM_STRING_NODE)
@@ -6464,12 +6532,12 @@ pub const Compiler = struct {
                 try cc.compileObjToString(scope, try cc.compileNode(scope, part));
             // `concatstring` allocates rather than appending, so folding never
             // mutates the literal `acc` started as.
-            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str) else str;
+            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str, enc) else str;
         }
 
         // `""` parses as a plain string node, so an empty parts list only turns up
         // for shapes the parser builds oddly; an empty String is still the answer.
-        return acc orelse try scope.pushLoadString("", prism.encOf(cc.parser));
+        return acc orelse try scope.pushLoadString("", enc);
     }
 
     fn compileInterpolatedSymbolNode(self: *Compiler, scope: *Scope, node: *const c.pm_interpolated_symbol_node_t) !*Insn {
@@ -6486,7 +6554,7 @@ pub const Compiler = struct {
             else
                 try self.compileObjToString(scope, try self.compileNode(scope, part));
 
-            acc = try scope.pushCheckedConcatString(acc, str);
+            acc = try scope.pushCheckedConcatString(acc, str, null);
         }
 
         return try scope.pushIntern(acc);
@@ -6648,7 +6716,7 @@ pub const Compiler = struct {
                 try cc.compileNode(scope, part)
             else
                 try cc.compileObjToString(scope, try cc.compileNode(scope, part));
-            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str) else str;
+            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str, null) else str;
         }
         const joined = acc orelse try scope.pushLoadString("", prism.encOf(cc.parser));
         return scope.pushToRegexp(joined, options, forced_enc);
@@ -6889,13 +6957,19 @@ pub const Compiler = struct {
             // A block with no enclosing scope: nothing to return from.
             return cc.notImplemented(@ptrCast(node), "`return` in a block with no enclosing method");
 
+        if (scope.parent == null and !cc.in_eval and node.*.arguments != null) {
+            try cc.addWarning(prism.lineAt(cc.parser, node.*.base.location.start), "argument of top-level return is ignored");
+        }
+
         // The value is computed first, and inside every region still open: a raise
         // from it belongs to the enclosing `rescue`, and an `ensure` that assigns to
         // a local cannot change what was already read. A declared return type is
         // checked there too.
         const val = try cc.checkReturn(scope, target.scope, try cc.jumpValue(scope, node.*.arguments));
-        if (target.scope.is_singleton_class and !hasEnclosingReturnable(target.scope)) {
-            return try scope.pushLeave(try raiseLocalJumpError(scope, "unexpected return"));
+        if (target.scope.is_class_body or (target.scope.is_singleton_class and !hasEnclosingReturnable(target.scope))) {
+            if (target.depth == 0) return try scope.pushLeave(try raiseLocalJumpError(scope, "unexpected return"));
+            if (try cc.runPendingEnsures(scope, 0, 0)) return val;
+            return try scope.pushThrow(val, .{ .class_return = target.depth });
         }
         return cc.emitReturn(scope, target, val);
     }
@@ -6908,13 +6982,14 @@ pub const Compiler = struct {
 
         // `class << x` inside a method: the method returns, so the body hands the
         // value out for `handleClassJump` to return with.
-        const out = if (target.scope.is_singleton_class) wrap: {
-            const idx = primitive.indexOf(&primitive.table, "rb_class_return_new").?;
+        if (target.scope.is_singleton_class) {
             target.scope.has_class_return = true;
-            break :wrap try scope.pushInvokeBuiltin(idx, "rb_class_return_new", &.{val});
-        } else val;
+            if (target.depth != 0) return try scope.pushThrow(val, .{ .sclass_return = target.depth });
+            const idx = primitive.indexOf(&primitive.table, "rb_class_return_new").?;
+            return try scope.pushLeave(try scope.pushInvokeBuiltin(idx, "rb_class_return_new", &.{val}));
+        }
 
-        return if (target.depth == 0) try scope.pushLeave(out) else try scope.pushThrow(out, .{ .@"return" = target.depth });
+        return if (target.depth == 0) try scope.pushLeave(val) else try scope.pushThrow(val, .{ .@"return" = target.depth });
     }
 
     /// `val` is a jump's sentinel. The rest of an expression the jump sits in
@@ -7116,15 +7191,22 @@ pub const Compiler = struct {
         return try scope.pushGetConstant(cref, constant_name);
     }
 
+    /// The class whose `@@x` this scope sees. `.access` raises at the top level.
+    fn pushCvarBase(scope: *Scope, cref: *Insn, use: enum { access, if_defined }) !*Insn {
+        const index = comptime primitive.indexOf(&primitive.table, "rb_cvar_base").?;
+        const strict = if (use == .access) try scope.pushLoadTrue() else try scope.pushLoadFalse();
+        return try scope.pushInvokeBuiltin(index, "rb_cvar_base", &.{ cref, strict });
+    }
+
     fn compileClassVariableReadNode(self: *Compiler, scope: *Scope, node: *const c.pm_class_variable_read_node_t) !*Insn {
         const cref = try scope.readVariable(.cref, scope.currentBlock());
-        const target = try scope.pushGetCbase(cref);
+        const target = try pushCvarBase(scope, cref, .access);
         return try scope.pushClassVariableRead(target, self.stringFromId(node.*.name));
     }
 
     fn compileClassVariableWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_class_variable_write_node_t) !*Insn {
         const cref = try scope.readVariable(.cref, scope.currentBlock());
-        const target = try scope.pushGetCbase(cref);
+        const target = try pushCvarBase(scope, cref, .access);
         const value = try self.compileNode(scope, @ptrCast(node.*.value));
         _ = try scope.pushClassVariableWrite(target, self.stringFromId(node.*.name), value);
         return value;
@@ -7132,7 +7214,7 @@ pub const Compiler = struct {
 
     fn compileClassVariableOperatorWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_class_variable_operator_write_node_t) !*Insn {
         const cref = try scope.readVariable(.cref, scope.currentBlock());
-        const target = try scope.pushGetCbase(cref);
+        const target = try pushCvarBase(scope, cref, .access);
         const name = self.stringFromId(node.*.name);
         const current_value = try scope.pushClassVariableRead(target, name);
         const op = self.stringFromId(node.*.binary_operator);
@@ -7145,7 +7227,7 @@ pub const Compiler = struct {
     fn compileClassVariableOrWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_class_variable_or_write_node_t) !*Insn {
         const name = self.stringFromId(node.*.name);
         const cref = try scope.readVariable(.cref, scope.currentBlock());
-        const target = try scope.pushGetCbase(cref);
+        const target = try pushCvarBase(scope, cref, .access);
 
         const is_def = try scope.pushDefinedNode(target, target, name, .cvar);
         const on_defined = try scope.newBlock();
@@ -7183,7 +7265,7 @@ pub const Compiler = struct {
     fn compileClassVariableAndWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_class_variable_and_write_node_t) !*Insn {
         const name = self.stringFromId(node.*.name);
         const cref = try scope.readVariable(.cref, scope.currentBlock());
-        const target = try scope.pushGetCbase(cref);
+        const target = try pushCvarBase(scope, cref, .access);
         const current = try scope.pushClassVariableRead(target, name);
 
         const on_true = try scope.newBlock();
@@ -7611,7 +7693,7 @@ pub const Compiler = struct {
                 const t: *const c.pm_class_variable_target_node_t = @ptrCast(@alignCast(target));
                 const name = self.stringFromId(t.*.name);
                 const cref = try scope.readVariable(.cref, scope.currentBlock());
-                const target_cls = try scope.pushGetCbase(cref);
+                const target_cls = try pushCvarBase(scope, cref, .access);
                 _ = try scope.pushClassVariableWrite(target_cls, name, value);
             },
             c.PM_GLOBAL_VARIABLE_TARGET_NODE => {
@@ -8319,14 +8401,13 @@ test "__ENCODING__ is UTF-8 even under a legacy magic comment" {
 
 test "an interpolation allocates whatever the comment says" {
     // Ruby's `"#{x}"` is always a fresh mutable String. The single-part case is the one
-    // that needs saying so: nothing on the String path copies, so without the `dup`
+    // that needs saying so: nothing on the String path copies, so without joining `""`
     // this would hand back `s` itself — and under the comment, hand back the frozen
     // literal `s` is bound to.
     //
     // Proving the type makes that the *only* thing standing in the way: the lattice
     // folds the test, the branch, and `anytostring` out, so the copy is load-bearing on
-    // its own. Under the comment `s = "q"` needs no copy of its own, so the one `dup`
-    // left is the interpolation's.
+    // its own.
     const cfg = try compileString(testing.allocator,
         \\# frozen_string_literal: true
         \\s = "q"
@@ -8334,7 +8415,7 @@ test "an interpolation allocates whatever the comment says" {
     );
     defer cfg.deinit();
     try testing.expectEqual(0, countInsn(cfg, .anytostring));
-    try testing.expectEqual(1, countInsn(cfg, .dup));
+    try testing.expectEqual(1, countInsn(cfg, .concatstring));
 }
 
 test "an interpolated part tests for a String before it dispatches to_s" {
