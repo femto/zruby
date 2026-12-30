@@ -176,4 +176,9 @@ class TestKernelRequire < ZRuby::TestCase
     )
     assert_equal "\"ostruct\"\n", disabled
   end
+
+  def test_load_error_from_load_names_the_path
+    err = assert_raise(LoadError) { load "no/such/file_for_load_path.rb" }
+    assert_equal "no/such/file_for_load_path.rb", err.path
+  end
 end
