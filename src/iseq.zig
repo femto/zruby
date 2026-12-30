@@ -911,7 +911,7 @@ pub const RISeq = extern struct {
 
     pub inline fn callInfoAt(self: *RISeq, idx: u16) Value {
         std.debug.assert(self.call_infos.isHeapObject());
-        return self.call_infos.cast(ArrayBuffer).atUnshifted(idx);
+        return self.call_infos.cast(ArrayBuffer).get(idx);
     }
 
     pub inline fn ivarCacheTable(self: *RISeq) *RIvarCacheTable {

@@ -117,7 +117,7 @@ fn position(text: []const u8, at: usize) struct { usize, usize } {
 }
 
 /// Put a finished value into the innermost open container.
-fn add(rt: *Runtime, stack: *const RArray, value: Value, allow_duplicate: bool, err_class: anytype) Error!void {
+fn add(rt: *Runtime, stack: *RArray, value: Value, allow_duplicate: bool, err_class: anytype) Error!void {
     const top = try stack.get(-1);
     if (top.isArray()) return top.cast(RArray).push(rt, value);
     if (top.isHash()) {

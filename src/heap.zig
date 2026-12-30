@@ -87,6 +87,12 @@ pub const Heap = struct {
         self.gc.publishRef(self, obj, slot, value);
     }
 
+    /// Tell barrier verification that references moved into `slots` from elsewhere in the
+    /// same cell, which needs no write barrier.
+    pub inline fn movedWithin(self: *Heap, slots: []const Value) void {
+        self.gc.movedWithin(slots);
+    }
+
     /// Ask the collector to run `object.finalize` on `obj` once it dies.
     /// Only DataType needs this for now.
     pub fn registerFinalizer(self: *Heap, obj: Value) void {

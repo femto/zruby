@@ -69,9 +69,8 @@ fn copyToNewArray(rt: *Runtime, src_val: Value) Error!Value {
 }
 
 fn syncBarriers(rt: *Runtime, ary: *RArray) void {
-    const buf_val = ary.buf;
-    for (buf_val.cast(ArrayBuffer).slice()) |*slot| {
-        rt.heap.writeRef(buf_val, slot, slot.*);
+    for (ary.mutSlice()) |*slot| {
+        rt.heap.writeRef(ary.buf, slot, slot.*);
     }
 }
 
@@ -86,7 +85,7 @@ pub fn primitiveArySort(rt: *Runtime, ary_in: Value, blk_in: Value) Error!Value 
     if (n <= 1) return out.get();
 
     if (blk.get().isNil()) {
-        const items = out.ptr().slice();
+        const items = out.ptr().mutSlice();
         switch (detectFastKind(rt, items)) {
             .none => {},
             inline else => |kind| {
@@ -124,8 +123,8 @@ pub fn primitiveArySortBy(rt: *Runtime, keys_in: Value, vals_in: Value) Error!Va
     if (n <= 1) return out.get();
 
     const keys = scope.hold(RArray, try copyToNewArray(rt, keys_arg.get()));
-    const key_slice = keys.ptr().slice();
-    const val_slice = out.ptr().slice();
+    const key_slice = keys.ptr().mutSlice();
+    const val_slice = out.ptr().mutSlice();
     switch (detectFastKind(rt, key_slice)) {
         .none => {},
         inline else => |kind| {
@@ -677,8 +676,8 @@ fn RubyTimsort(comptime has_vals: bool) type {
         }
 
         inline fn setKey(self: *const Self, idx: usize, v: Value) void {
-            const buf_val = self.keys_h.ptr().buf;
-            self.rt.heap.writeRef(buf_val, &buf_val.cast(ArrayBuffer).slice()[idx], v);
+            const keys = self.keys_h.ptr();
+            self.rt.heap.writeRef(keys.buf, &keys.mutSlice()[idx], v);
         }
 
         inline fn valAt(self: *const Self, idx: usize) Value {
@@ -686,8 +685,8 @@ fn RubyTimsort(comptime has_vals: bool) type {
         }
 
         inline fn setVal(self: *const Self, idx: usize, v: Value) void {
-            const buf_val = self.vals_h.ptr().buf;
-            self.rt.heap.writeRef(buf_val, &buf_val.cast(ArrayBuffer).slice()[idx], v);
+            const vals = self.vals_h.ptr();
+            self.rt.heap.writeRef(vals.buf, &vals.mutSlice()[idx], v);
         }
 
         fn sort(self: *Self, n: usize) Error!void {
@@ -847,12 +846,10 @@ fn RubyTimsort(comptime has_vals: bool) type {
         fn mergeLo(self: *Self, tmp_k: *BufHandle, tmp_v: *BufHandle, base1: usize, len1_in: usize, base2: usize, len2_in: usize) Error!void {
             try self.ensureScratch(tmp_k, tmp_v, len1_in);
             const tk = tmp_k.ptr();
-            tk.start = 0;
             tk.len = 0;
             for (self.keys_h.ptr().slice()[base1 .. base1 + len1_in]) |v| tk.push(self.rt.heap, v);
             if (has_vals) {
                 const tv = tmp_v.ptr();
-                tv.start = 0;
                 tv.len = 0;
                 for (self.vals_h.ptr().slice()[base1 .. base1 + len1_in]) |v| tv.push(self.rt.heap, v);
             }
@@ -895,12 +892,10 @@ fn RubyTimsort(comptime has_vals: bool) type {
         fn mergeHi(self: *Self, tmp_k: *BufHandle, tmp_v: *BufHandle, base1: usize, len1_in: usize, base2: usize, len2_in: usize) Error!void {
             try self.ensureScratch(tmp_k, tmp_v, len2_in);
             const tk = tmp_k.ptr();
-            tk.start = 0;
             tk.len = 0;
             for (self.keys_h.ptr().slice()[base2 .. base2 + len2_in]) |v| tk.push(self.rt.heap, v);
             if (has_vals) {
                 const tv = tmp_v.ptr();
-                tv.start = 0;
                 tv.len = 0;
                 for (self.vals_h.ptr().slice()[base2 .. base2 + len2_in]) |v| tv.push(self.rt.heap, v);
             }

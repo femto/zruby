@@ -122,6 +122,8 @@ pub const Gc = struct {
         barrier(heap, obj, slot, value);
     }
 
+    pub inline fn movedWithin(_: *Gc, _: []const Value) void {}
+
     fn barrier(heap: *Heap, obj: Value, slot: *Value, value: Value) void {
         if (!value.isHeapObject()) return;
         // `src` has to be a real cell: MMTk reads the log bit out of `obj`'s side

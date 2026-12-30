@@ -149,7 +149,7 @@ pub const RPort = struct {
         if (node.isHeapObject()) {
             rt.heap.writeRef(pv, &p.head, node.cast(RArray).slice()[1]);
             if (p.head.isNil()) p.tail = Value.qnil;
-            node.cast(RArray).slice()[1] = Value.qnil;
+            node.cast(RArray).mutSlice()[1] = Value.qnil;
             return node;
         }
         return if (p.closed) Value.qfalse else null;
@@ -181,7 +181,7 @@ fn send(rt: *Runtime, port: Value, obj: Value) Error!bool {
     defer state.mutex.unlock(rt.io);
     if (p.closed or state.terminated) return false;
     if (p.tail.isHeapObject()) {
-        p.tail.cast(RArray).buf.cast(ArrayBuffer).put(rt.heap, 1, node);
+        p.tail.cast(RArray).putPresized(rt.heap, 1, node);
     } else {
         rt.heap.writeRef(pv, &p.head, node);
     }
@@ -287,9 +287,9 @@ pub fn primitiveSelect(rt: *Runtime, ports: Value, timeout_ns: Value) Error!Valu
     const i, const node = (try waitPorts(rt, .{ .many = held }, timeout_ns)) orelse return Value.qnil;
     if (node == Value.qfalse) return node;
     // The node becomes the pair.
-    const buf = node.cast(RArray).buf.cast(ArrayBuffer);
-    buf.put(rt.heap, 1, buf.get(0));
-    buf.put(rt.heap, 0, held.ptr().slice()[i]);
+    const pair = node.cast(RArray);
+    pair.putPresized(rt.heap, 1, pair.at(0));
+    pair.putPresized(rt.heap, 0, held.ptr().slice()[i]);
     return node;
 }
 
@@ -309,7 +309,7 @@ pub fn primitiveMonitor(rt: *Runtime, r: Value, port: Value) Error!Value {
         state.mutex.lockUncancelable(rt.io);
         defer state.mutex.unlock(rt.io);
         if (!state.monitors_done) {
-            node.cast(RArray).buf.cast(ArrayBuffer).put(rt.heap, 1, rv.cast(RRactor).monitors);
+            node.cast(RArray).putPresized(rt.heap, 1, rv.cast(RRactor).monitors);
             rt.heap.writeRef(rv, &rv.cast(RRactor).monitors, node);
             return Value.qnil;
         }
@@ -331,7 +331,7 @@ pub fn primitiveUnmonitor(rt: *Runtime, r: Value, port: Value) Error!Value {
             if (prev.isNil()) {
                 rt.heap.writeRef(r, &r.cast(RRactor).monitors, next);
             } else {
-                prev.cast(RArray).buf.cast(ArrayBuffer).put(rt.heap, 1, next);
+                prev.cast(RArray).putPresized(rt.heap, 1, next);
             }
         } else {
             prev = node;
@@ -1190,7 +1190,7 @@ fn relink(rt: *Runtime, sources: []const Value, copies: []const Value, staged: [
             .embedded, .spilled => r.slots(h.fieldsOwner(), h.fieldsBase()[0..rt.shared.shapes.at(h.shape().id).fieldCount()]),
         }
         switch (h.bits.layout) {
-            .array => r.slots(c.cast(RArray).buf, c.cast(RArray).slice()),
+            .array => r.slots(c.cast(RArray).buf, c.cast(RArray).mutSlice()),
             .struct_ => r.slots(c, c.cast(RStruct).values()),
             .range => {
                 r.slot(c, &c.cast(RRange).begin);

@@ -763,7 +763,7 @@ class IO
         s = if Primitive.rb_builtin_is_string(res)
           res
         else
-          cls = ::Kernel.instance_method(:class).bind_call(s)
+          cls = Primitive.rb_obj_class(s)
           "#<#{cls.name || cls.to_s}:0x#{::Kernel.sprintf('%016x', Primitive.address_of(s))}>"
         end
       end

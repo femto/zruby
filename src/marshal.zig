@@ -855,7 +855,7 @@ const Loader = struct {
     }
 
     fn storeEntry(self: *Loader, idx: usize, v: Value) Value {
-        self.rt.heap.writeRef(self.data.get().cast(RArray).buf, &self.data.ptr().slice()[idx], v);
+        self.rt.heap.writeRef(self.data.get().cast(RArray).buf, &self.data.ptr().mutSlice()[idx], v);
         return v;
     }
 

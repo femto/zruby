@@ -126,7 +126,7 @@ module Kernel
   # @frozen
   #: () -> String
   def inspect
-    cls = ::Kernel.instance_method(:class).bind_call(self)
+    cls = Primitive.rb_obj_class(self)
     cls_name = cls.name || cls.to_s
     prefix = "#<" + cls_name + ":0x" + ::Kernel.sprintf("%016x", Primitive.address_of(self))
     all_ivars = Primitive.rb_obj_ivars(self)
