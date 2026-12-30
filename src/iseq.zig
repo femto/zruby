@@ -526,6 +526,7 @@ pub const Meta = struct {
     trusted: bool = false,
     sealed: bool = false,
     lock: Lock = .none,
+    overload: bool = false,
     /// What `self` is known to be on entry, which the code no longer says once its
     /// guards are gone. `bottom` when nothing is.
     self_types: object.TypeSet = .bottom,
@@ -576,6 +577,8 @@ pub const RISeq = extern struct {
     trusted: bool,
     sealed: bool,
     lock: Lock,
+    /// An `# @overload` body, which `defineISeqMethod` attaches to an existing method.
+    overload: bool,
     leaf: Leaf,
     /// Where this code is, if `Coverage` counts calls to the methods made from it.
     method_site: ?*const MethodSite,
@@ -733,6 +736,7 @@ pub const RISeq = extern struct {
             .trusted = meta.trusted,
             .sealed = meta.sealed,
             .lock = meta.lock,
+            .overload = meta.overload,
             .self_types = meta.self_types.toBits(),
             .method_site = meta.method_site,
             .insn_len = words.len,

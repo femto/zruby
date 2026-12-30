@@ -307,6 +307,8 @@ pub const Function = struct {
     trusted: bool = false,
     sealed: bool = false,
     lock: Lock = .none,
+    /// See `RISeq.overload`.
+    overload: bool = false,
     /// What the entry guard on `self` says, kept for the ISeq: guards are dropped
     /// before lowering.
     self_types: TypeSet = .bottom,
@@ -1591,7 +1593,9 @@ pub const Function = struct {
         };
         const class_name = type_lattice.recvType(call, types, self.self_guard).className() orelse return null;
         const methods = map.get(class_name) orelse return null;
-        const callee = methods.get(call.name) orelse return null;
+        var key_buf: [128]u8 = undefined;
+        const overload = if (overloadKey(&key_buf, call.name, call.params.len)) |key| methods.get(key) else null;
+        const callee = overload orelse methods.get(call.name) orelse return null;
         if (callee == self or !takesArgs(callee.arity, call.params.len)) return null;
         // Same nesting means the same constant lookup, so the callee's `loadcref` can read ours.
         const same_cref = std.mem.eql(u8, class_name, nesting);
@@ -1760,8 +1764,15 @@ pub const Function = struct {
         try self.gatherClass(mem, null, map);
     }
 
+    /// Method bodies by name, and overloads by `overloadKey`.
     pub const FunctionTable = std.StringHashMapUnmanaged(*Function);
     pub const ClassTable = std.StringHashMapUnmanaged(*FunctionTable);
+
+    /// Where `FunctionTable` keeps the overload of `name` that takes `given` arguments.
+    /// No `def` can spell it. Null if `buf` is too short.
+    fn overloadKey(buf: []u8, name: []const u8, given: usize) ?[]const u8 {
+        return std.fmt.bufPrint(buf, "{s}/{d}", .{ name, given }) catch null;
+    }
 
     // An explicit error set: an inferred one cannot close over its own recursion.
     fn gatherClass(self: *Function, mem: std.mem.Allocator, parent: ?[]const u8, map: *ClassTable) error{OutOfMemory}!void {
@@ -1795,7 +1806,12 @@ pub const Function = struct {
                                 entry.value_ptr.* = try mem.create(FunctionTable);
                                 entry.value_ptr.*.* = .empty;
                             }
-                            try entry.value_ptr.*.put(mem, node.name, node.func);
+                            var key_buf: [128]u8 = undefined;
+                            const key = if (node.func.overload)
+                                try self.arena.allocator().dupe(u8, overloadKey(&key_buf, node.name, node.func.arity.required) orelse continue)
+                            else
+                                node.name;
+                            try entry.value_ptr.*.put(mem, key, node.func);
                         }
                     },
                     else => {},

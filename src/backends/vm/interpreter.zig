@@ -2509,7 +2509,9 @@ pub const VM = struct {
             target = self.rt.resolveZSuper(self.rt.classOf(regs[0]), mv) orelse
                 return self.rt.raiseNoMethod(regs[0], info.name);
         }
-        if (x.op == .callfinal and static_target == null and missing == null and !has_refs) bindFinal(self.rt, iseq, x, info.argc - 1, target);
+        const found = target;
+        if (static_target == null and missing == null and plainPositionals(info)) target = method_mod.overloadFor(found, info.argc - 1);
+        if (x.op == .callfinal and static_target == null and missing == null and !has_refs) bindFinal(self.rt, iseq, x, info.argc - 1, found, target);
         if (cacheable_vis) {
             target = installMethodCache(self.rt, iseq, x.ci, mc_recv_class, target, pre_serial);
             return .{ .target = target, .missing = missing, .reloaded = true };
@@ -7141,9 +7143,10 @@ const Pools = struct {
 };
 
 // Save the target iseq for this call.  Only used for "final" calls.
-fn bindFinal(rt: *Runtime, iseq: *RISeq, x: Call, given: usize, target: Value) void {
+// `target` is `found` or its overload, which has no lock or owner of its own to go by.
+fn bindFinal(rt: *Runtime, iseq: *RISeq, x: Call, given: usize, found: Value, target: Value) void {
     const k = x.k;
-    const entry = target.cast(RMethod);
+    const entry = found.cast(RMethod);
     if (entry.lock != .final) return;
     // A simple site's pair is its own, and only takes a callee its arguments fit as they lie.
     if (x.simple and !takesExactly(target, given)) return;
@@ -7184,9 +7187,13 @@ pub fn takesExactly(method: Value, given: usize) bool {
         !a.forwards and a.keywords() == 0 and !a.kw_rest;
 }
 
+/// Whether the site passes `argc - 1` positionals and nothing else but a block.
+fn plainPositionals(info: CallInfo) bool {
+    return !info.flags.has_splat and !info.flags.has_forward and !info.flags.has_kwsplat and !info.flags.has_kw;
+}
+
 fn canBeSimple(info: CallInfo) bool {
-    return !info.flags.has_block and !info.flags.is_super and !info.flags.has_splat and
-        !info.flags.has_forward and !info.flags.has_kwsplat and !info.flags.has_kw and
+    return !info.flags.has_block and !info.flags.is_super and plainPositionals(info) and
         info.argc <= lir.max_args;
 }
 
@@ -7224,7 +7231,8 @@ pub fn link(rt: *Runtime, iseq: *RISeq) void {
                 rt.resolveZSuper(class, found)) orelse continue;
             if (!method.cast(RMethod).builtin) continue;
             if (class_slot.isSymbol()) rt.heap.writeRef(iseq.consts, class_slot, class);
-            rt.heap.writeRef(iseq.consts, method_slot, method);
+            const target = if (plainPositionals(info)) method_mod.overloadFor(method, info.argc - 1) else method;
+            rt.heap.writeRef(iseq.consts, method_slot, target);
         }
         if (!iseq.trusted) {
             if (canBeSimple(info) and takesExactly(method_slot.*, info.argc - 1)) {
@@ -7333,6 +7341,7 @@ pub fn compileISeq(alloc: std.mem.Allocator, func: *Function, regs: usize) !Enco
             .trusted = func.trusted,
             .sealed = func.sealed,
             .lock = func.lock,
+            .overload = func.overload,
             .self_types = func.self_types,
             .method_site = func.method_site,
             .locals_escape = func.locals_escape,
@@ -7562,6 +7571,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
             .trusted = encoded.meta.trusted,
             .sealed = encoded.meta.sealed,
             .lock = encoded.meta.lock,
+            .overload = encoded.meta.overload,
             .self_types = encoded.meta.self_types,
             .method_site = encoded.meta.method_site,
             .locals = local_ids,

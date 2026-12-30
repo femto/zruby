@@ -631,6 +631,11 @@ fn tagLock(line: []const u8) ?Lock {
     return null;
 }
 
+/// Whether a whole comment is `# @overload`, which gives a builtin an extra body.
+pub fn isOverloadTag(comment: []const u8) bool {
+    return comment.len > 0 and comment[0] == '#' and std.mem.eql(u8, strip(comment[1..]), "@overload");
+}
+
 pub fn isColonAnnotation(text: []const u8) bool {
     return std.mem.startsWith(u8, text, "#:") and !isRdocDirective(text[1..]);
 }
