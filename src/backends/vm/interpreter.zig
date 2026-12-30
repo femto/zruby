@@ -3688,6 +3688,18 @@ pub const VM = struct {
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
+            .ldrealcls => {
+                const x: Mov = @bitCast(word);
+                const val = regs[x.src];
+                const cls = if (val.isHeapObject()) val.classOf() else Value.qnil;
+                regs[x.dst] = if (cls.isHeapObject() and !cls.isFakeClass())
+                    cls
+                else
+                    @call(.never_inline, Runtime.realClassOf, .{ self.rt, val });
+                pc += 1;
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
+            },
             .alias,
             .aset,
             .hset,
@@ -6167,6 +6179,7 @@ pub const Alias = bitpack struct(u64) { op: Op, cref: u8, new_name: u8, old_name
 
 pub const Encoded = union(Op) {
     alen: Mov,
+    ldrealcls: Mov,
     mov: Mov,
     ldrslot: Load,
     strslot: Store,
@@ -6330,6 +6343,7 @@ pub const Encoded = union(Op) {
 pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
     return switch (opOf(word)) {
         .alen => .{ .alen = @bitCast(word) },
+        .ldrealcls => .{ .ldrealcls = @bitCast(word) },
         .mov => .{ .mov = @bitCast(word) },
         .ldrslot => .{ .ldrslot = @bitCast(word) },
         .strslot => .{ .strslot = @bitCast(word) },
@@ -6674,6 +6688,7 @@ const Pools = struct {
     fn encodeInsn(p: *Pools, insn: lir.LirInsn) !u64 {
         return switch (insn) {
             .alen => |x| @bitCast(Mov{ .op = .alen, .dst = try p.reg(x.dst), .src = try p.reg(x.src) }),
+            .ldrealcls => |x| @bitCast(Mov{ .op = .ldrealcls, .dst = try p.reg(x.dst), .src = try p.reg(x.src) }),
             .mov => |x| @bitCast(Mov{ .op = .mov, .dst = try p.reg(x.dst), .src = try p.reg(x.src) }),
             .tst => |x| @bitCast(Mov{ .op = .tst, .dst = try p.reg(x.dst), .src = try p.reg(x.src) }),
             .not => |x| @bitCast(Mov{ .op = .not, .dst = try p.reg(x.dst), .src = try p.reg(x.src) }),
@@ -7852,6 +7867,7 @@ const OriginBuilder = struct {
 pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir.LirInsn {
     return switch (try decode(word)) {
         .alen => |x| .{ .alen = .{ .dst = x.dst, .src = x.src } },
+        .ldrealcls => |x| .{ .ldrealcls = .{ .dst = x.dst, .src = x.src } },
         .mov => |x| .{ .mov = .{ .dst = x.dst, .src = x.src } },
         .ldrslot => |x| .{ .ldrslot = .{ .dst = x.dst, .slot = x.slot } },
         .strslot => |x| .{ .strslot = .{ .slot = x.slot, .src = x.src } },
@@ -8558,6 +8574,7 @@ test "every instruction survives a trip through the ISeq" {
 
     const cases = [_]lir.LirInsn{
         .{ .alen = .{ .dst = 1, .src = 2 } },
+        .{ .ldrealcls = .{ .dst = 1, .src = 2 } },
         .{ .mov = .{ .dst = 1, .src = 2 } },
         .{ .ldrslot = .{ .dst = 1, .slot = 7 } },
         .{ .strslot = .{ .slot = 7, .src = 2 } },
