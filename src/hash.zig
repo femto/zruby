@@ -1814,6 +1814,7 @@ pub fn primBinCounts(rt: *Runtime, hash_arg: Value) Error!Value {
 /// `ElementKind.Base` name, with a `?` when there are nils too, and `nil` when there is
 /// nothing else.
 pub fn primElementKind(rt: *Runtime, coll: Value) Error!Value {
+    if (!coll.isHeapObject()) return rt.raiseWith(rt.eTypeError, "not a collection");
     const kind = switch (coll.header().bits.layout) {
         .array => coll.cast(RArray).elementKind(),
         .set => coll.cast(RSet).key_kind,

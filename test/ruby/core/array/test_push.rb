@@ -86,6 +86,7 @@ class TestPush < ZRuby::TestCase
       bad.each do |code|
         out = IO.popen([RbConfig.ruby, "-e", "#{setup}\np a.size\n#{code}\np :unreached"], err: [:child, :out], &:read)
         assert out.start_with?("1\n"), "#{setup}: #{out}"
+        assert_match(/expected .+, got /, out)
         refute out.include?("unreached"), "#{setup}; #{code}: #{out}"
       end
     end
