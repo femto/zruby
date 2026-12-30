@@ -190,7 +190,7 @@ pub const RThread = struct {
         const th = try castThread(rt, recv);
         if (th.done) return if (th.escaped == null) Value.qfalse else Value.qnil;
         const ts = th.state orelse return Value.qfalse;
-        return Value.fromSymbolId(try rt.intern(switch (ts.status) {
+        return rt.id2sym(try rt.intern(switch (ts.status) {
             .runnable, .running => "run",
             .blocked, .io_wait, .sleeping => "sleep",
             .finished => unreachable,
@@ -903,7 +903,7 @@ pub const RProcess = struct {
     /// A clock by number, or by Symbol. `func` is the method to name in the error.
     fn clockArg(rt: *Runtime, v: Value, comptime func: []const u8) Error!Clock {
         if (!v.isSymbol()) return .{ .id = try clockId(rt, v, func) };
-        const name = rt.id2name(v.toSymbolId());
+        const name = rt.symName(v);
         // CRuby has no Symbol for the other clocks.
         inline for (.{ "REALTIME", "MONOTONIC", "PROCESS_CPUTIME_ID", "THREAD_CPUTIME_ID" }) |known| {
             if (std.mem.eql(u8, name, "CLOCK_" ++ known)) return .{ .id = @field(std.c.clockid_t, known) };
@@ -951,7 +951,7 @@ pub const RProcess = struct {
     fn clockUnit(rt: *Runtime, v: Value) Error!Unit {
         if (v.isNil()) return .float_second;
         if (v.isSymbol()) {
-            const name = rt.id2name(v.toSymbolId());
+            const name = rt.symName(v);
             if (std.meta.stringToEnum(Unit, name)) |u| return u;
             return rt.raisef(rt.eArgumentError, "unexpected unit: {s}", .{name});
         }

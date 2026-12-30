@@ -307,8 +307,10 @@ pub fn initGlobals(rt: *Runtime) !void {
     rb_mComparable = try makeGlobal(rt, topConst(rt, "Comparable", rt.mKernel));
     rb_mEnumerable = try makeGlobal(rt, topConst(rt, "Enumerable", rt.mKernel));
     rb_mErrno = try makeGlobal(rt, rt.mErrno);
-    rb_mWaitReadable = try makeGlobal(rt, rt.cIO.cast(RClass).constGet(try rt.intern("WaitReadable")) orelse rt.mKernel);
-    rb_mWaitWritable = try makeGlobal(rt, rt.cIO.cast(RClass).constGet(try rt.intern("WaitWritable")) orelse rt.mKernel);
+    const id_wr = try rt.intern("WaitReadable");
+    rb_mWaitReadable = try makeGlobal(rt, rt.cIO.cast(RClass).constGet(id_wr) orelse rt.mKernel);
+    const id_ww = try rt.intern("WaitWritable");
+    rb_mWaitWritable = try makeGlobal(rt, rt.cIO.cast(RClass).constGet(id_ww) orelse rt.mKernel);
 
     rb_eException = try makeGlobal(rt, rt.cException);
     rb_eStandardError = try makeGlobal(rt, rt.eStandardError);
@@ -929,10 +931,12 @@ pub export fn rb_undef_method(c_klass: usize, name: [*:0]const u8) callconv(.c) 
 
 pub export fn rb_define_attr(c_klass: usize, name: [*:0]const u8, read: c_int, write: c_int) callconv(.c) void {
     const rt = getActiveRuntime();
-    const klass = toVal(rt, c_klass);
-    const sym = Value.fromSymbolId(rt.intern(std.mem.span(name)) catch |err| raiseErr(rt, err));
-    if (read != 0) _ = unwrap(rt, rt.callRuby(klass, "attr_reader", &.{sym}));
-    if (write != 0) _ = unwrap(rt, rt.callRuby(klass, "attr_writer", &.{sym}));
+    const scope = rt.newScope();
+    defer scope.release();
+    const klass = scope.holdRef(toVal(rt, c_klass));
+    const sym_id = rt.intern(std.mem.span(name)) catch |err| raiseErr(rt, err);
+    if (read != 0) _ = unwrap(rt, rt.callRuby(klass.get(), "attr_reader", &.{rt.id2sym(sym_id)}));
+    if (write != 0) _ = unwrap(rt, rt.callRuby(klass.get(), "attr_writer", &.{rt.id2sym(sym_id)}));
 }
 
 pub export fn rb_define_const(c_klass: usize, name: [*:0]const u8, c_val: usize) callconv(.c) void {
@@ -959,7 +963,7 @@ pub export fn rb_const_get(c_klass: usize, id: usize) callconv(.c) usize {
     if (rt.scopedConstGet(klass, sym_id)) |hit| {
         if (hit.value != Value.absent and !hit.deprecated) return toC(rt, hit.value);
     }
-    const sym = Value.fromSymbolId(sym_id);
+    const sym = rt.id2sym(sym_id);
     return toC(rt, unwrap(rt, rt.callRuby(klass, "const_get", &.{sym})));
 }
 
@@ -970,7 +974,7 @@ pub export fn rb_const_get_at(c_klass: usize, id: usize) callconv(.c) usize {
     if (klass.cast(RClass).constLookupEntry(sym_id)) |entry| {
         if (entry.value != Value.absent and !entry.deprecated) return toC(rt, entry.value);
     }
-    const sym = Value.fromSymbolId(sym_id);
+    const sym = rt.id2sym(sym_id);
     return toC(rt, unwrap(rt, rt.callRuby(klass, "const_get", &.{ sym, Value.qfalse })));
 }
 
@@ -1184,7 +1188,7 @@ pub export fn rb_get_kwargs(
 
     for (0..total) |i| {
         const sym_id = cIdToSymId(rt, table[i]);
-        const key = Value.fromSymbolId(sym_id);
+        const key = rt.id2sym(sym_id);
         if (h.get(rt, key) catch |err| raiseErr(rt, err)) |found_val| {
             if (values) |vals| vals[i] = toC(rt, found_val);
             extracted += 1;
@@ -1208,8 +1212,7 @@ pub export fn rb_get_kwargs(
         defer unknown.deinit(rt.mem);
         var it = h.iterator();
         outer: while (it.next() catch null) |pair| {
-            if (pair.key.isSymbol()) {
-                const k_id = pair.key.toSymbolId();
+            if (pair.key.trySymbolId()) |k_id| {
                 for (0..total) |i| {
                     if (cIdToSymId(rt, table[i]) == k_id) continue :outer;
                 }
@@ -1326,8 +1329,9 @@ fn sendWithKeywords(rt: *Runtime, recv_arg: Value, id: SymbolId, c_args: []const
     const positional = scope.holdRef(try RArray.init(rt, c_args.len - 1, rt.cArray));
     for (c_args[0 .. c_args.len - 1]) |a| positional.get().cast(RArray).pushPresized(rt.heap, toVal(rt, a));
     const kw = scope.holdRef(toVal(rt, c_args[c_args.len - 1]));
+    const send_kw_id = try rt.intern("__send_kw");
     const zruby = rt.lookupConstant("ZRuby") orelse return rt.raiseWith(rt.eRuntimeError, "ZRuby module missing");
-    return rt.dispatchWithBlock(try rt.intern("__send_kw"), zruby, &.{ recv.get(), Value.fromSymbolId(id), positional.get(), kw.get() }, blk.get());
+    return rt.dispatchWithBlock(send_kw_id, zruby, &.{ recv.get(), rt.id2sym(id), positional.get(), kw.get() }, blk.get());
 }
 
 pub export fn rb_check_funcall(c_recv: usize, mid: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
@@ -2157,7 +2161,7 @@ pub export fn rb_gv_set(name: [*:0]const u8, c_val: usize) callconv(.c) usize {
     defer scope.release();
     const held = scope.holdRef(val);
     const id = rt.intern(gname) catch |err| raiseErr(rt, err);
-    const checked = unwrap(rt, rt.primitiveGvarCheck(Value.fromSymbolId(id), held.get()));
+    const checked = unwrap(rt, rt.primitiveGvarCheck(rt.id2sym(id), held.get()));
     unwrapVoid(rt, rt.globalSet(id, checked));
     return c_val;
 }
@@ -2249,19 +2253,25 @@ pub export fn rb_id2str(id: usize) callconv(.c) usize {
 }
 
 pub export fn rb_sym2str(c_sym: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const val = toVal(rt, c_sym);
+    if (val.isSymbol()) return toC(rt, unwrap(rt, rt.symString(val)));
     return rb_id2str(rb_sym2id(c_sym));
 }
 
 pub export fn rb_id2sym(id: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     const sym_id = cIdToSymId(rt, id);
-    return Value.fromSymbolId(sym_id).raw();
+    return toC(rt, rt.id2sym(sym_id));
 }
 
 pub export fn rb_sym2id(c_sym: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const val = Value.fromRaw(c_sym);
-    if (val.isSymbol()) return symIdToCId(rt, val.toSymbolId());
+    const val = toVal(rt, c_sym);
+    if (val.isSymbol()) {
+        const id = rt.symToId(val) catch |err| raiseErr(rt, err);
+        return symIdToCId(rt, id);
+    }
     return 0;
 }
 
@@ -2760,7 +2770,8 @@ pub export fn rb_to_int(c_val: usize) callconv(.c) usize {
 
 pub export fn rb_Rational(c_num: usize, c_den: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    return toC(rt, unwrap(rt, rt.funcall(rt.mKernel, unwrapSym(rt, rt.intern("Rational")), &.{ toVal(rt, c_num), toVal(rt, c_den) })));
+    const id_rat = unwrapSym(rt, rt.intern("Rational"));
+    return toC(rt, unwrap(rt, rt.funcall(rt.mKernel, id_rat, &.{ toVal(rt, c_num), toVal(rt, c_den) })));
 }
 
 pub export fn rb_rational_new(c_num: usize, c_den: usize) callconv(.c) usize {
@@ -2795,7 +2806,8 @@ pub export fn rb_class_path(c_klass: usize) callconv(.c) usize {
 
 pub export fn rb_big_cmp(c_x: usize, c_y: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    return toC(rt, unwrap(rt, rt.funcall(toVal(rt, c_x), unwrapSym(rt, rt.intern("<=>")), &.{toVal(rt, c_y)})));
+    const id_cmp = unwrapSym(rt, rt.intern("<=>"));
+    return toC(rt, unwrap(rt, rt.funcall(toVal(rt, c_x), id_cmp, &.{toVal(rt, c_y)})));
 }
 
 pub export fn rb_big2str(c_val: usize, base: c_int) callconv(.c) usize {
@@ -2975,7 +2987,7 @@ pub export fn rb_enc_str_asciionly_p(c_str: usize) callconv(.c) c_int {
 pub export fn rb_enc_get(c_obj: usize) callconv(.c) *const anyopaque {
     const obj = readVal(c_obj);
     if (obj.isString()) return encPtrOf(obj.encodingIndex().index());
-    if (obj.isSymbol()) return encPtrOf(getActiveRuntime().symbolEncoding(obj.toSymbolId()).index());
+    if (obj.isSymbol()) return encPtrOf(getActiveRuntime().symEncoding(obj).index());
     if (REncoding.indexOf(obj)) |idx| return encPtrOf(idx);
     return encPtrOf(.ascii_8bit);
 }
@@ -3431,7 +3443,7 @@ pub export fn rb_io_extract_modeenc(
     if (opthash.isHash()) {
         syncAllDirtyStrings(rt);
         const h = opthash.cast(RHash);
-        const sym_mode = Value.fromSymbolId(rt.intern("mode") catch |err| raiseErr(rt, err));
+        const sym_mode = rt.id2sym(rt.intern("mode") catch |err| raiseErr(rt, err));
         if (h.get(rt, sym_mode) catch |err| raiseErr(rt, err)) |opt_mode| {
             if (!vmode.isNil()) {
                 raiseErr(rt, rt.raiseWith(rt.eArgumentError, "mode specified twice"));
@@ -3489,11 +3501,11 @@ pub export fn rb_io_extract_modeenc(
     if (opthash.isHash()) {
         syncAllDirtyStrings(rt);
         const h = opthash.cast(RHash);
-        const sym_binmode = Value.fromSymbolId(rt.intern("binmode") catch |err| raiseErr(rt, err));
-        const sym_textmode = Value.fromSymbolId(rt.intern("textmode") catch |err| raiseErr(rt, err));
-        const sym_encoding = Value.fromSymbolId(rt.intern("encoding") catch |err| raiseErr(rt, err));
-        const sym_ext = Value.fromSymbolId(rt.intern("external_encoding") catch |err| raiseErr(rt, err));
-        const sym_int = Value.fromSymbolId(rt.intern("internal_encoding") catch |err| raiseErr(rt, err));
+        const sym_binmode = rt.id2sym(rt.intern("binmode") catch |err| raiseErr(rt, err));
+        const sym_textmode = rt.id2sym(rt.intern("textmode") catch |err| raiseErr(rt, err));
+        const sym_encoding = rt.id2sym(rt.intern("encoding") catch |err| raiseErr(rt, err));
+        const sym_ext = rt.id2sym(rt.intern("external_encoding") catch |err| raiseErr(rt, err));
+        const sym_int = rt.id2sym(rt.intern("internal_encoding") catch |err| raiseErr(rt, err));
 
         if (h.get(rt, sym_binmode) catch |err| raiseErr(rt, err)) |bm| {
             if (!bm.isNil() and bm != Value.qtrue and bm != Value.qfalse) {
@@ -3937,9 +3949,9 @@ pub export fn rb_attr(c_klass: usize, id_val: usize, read: c_int, write: c_int, 
     const scope = rt.newScope();
     defer scope.release();
     const klass = scope.holdRef(toVal(rt, c_klass));
-    const sym = Value.fromSymbolId(cIdToSymId(rt, id_val));
-    if (read != 0) _ = unwrap(rt, rt.callRuby(klass.get(), "attr_reader", &.{sym}));
-    if (write != 0) _ = unwrap(rt, rt.callRuby(klass.get(), "attr_writer", &.{sym}));
+    const sym_id = cIdToSymId(rt, id_val);
+    if (read != 0) _ = unwrap(rt, rt.callRuby(klass.get(), "attr_reader", &.{rt.id2sym(sym_id)}));
+    if (write != 0) _ = unwrap(rt, rt.callRuby(klass.get(), "attr_writer", &.{rt.id2sym(sym_id)}));
 }
 
 pub export fn rb_f_notimplement(_: c_int, _: ?[*]const usize, _: usize) callconv(.c) usize {
@@ -4056,8 +4068,9 @@ pub export fn rb_block_call(
         if (proc) |p| Value.fromInt(@intCast(@intFromPtr(p))) else rt.vm.cextBlock(),
         toVal(rt, data2),
     }) |v| call.get().cast(RArray).pushPresized(rt.heap, v);
-    const tag = Value.fromSymbolId(unwrapIntern(rt, iter_break_tag));
-    return blockCallRaw(toC(rt, rt.mKernel), symIdToCId(rt, unwrapIntern(rt, "catch")), 1, &.{tag.raw()}, &blockCallInCatch, toC(rt, call.get()));
+    const catch_cid = symIdToCId(rt, unwrapIntern(rt, "catch"));
+    const tag_id = unwrapIntern(rt, iter_break_tag);
+    return blockCallRaw(toC(rt, rt.mKernel), catch_cid, 1, &.{toC(rt, rt.id2sym(tag_id))}, &blockCallInCatch, toC(rt, call.get()));
 }
 
 /// The body of `rb_block_call`'s `catch`: `call` is `[recv, mid, args, proc, data2]`,
@@ -4079,10 +4092,12 @@ fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: us
 /// `rb_iter_break_value`: leave the innermost `rb_block_call` with `val`.
 pub export fn rb_iter_break_value(c_val: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
-    const tag = Value.fromSymbolId(unwrapIntern(rt, iter_break_tag));
+    const tag_id = unwrapIntern(rt, iter_break_tag);
+    const tag = rt.id2sym(tag_id);
     for (rt.vm.ec.catch_tags.items) |entry| {
         if (entry.tag == tag) {
-            _ = unwrap(rt, rt.funcall(rt.mKernel, unwrapIntern(rt, "throw"), &.{ tag, toVal(rt, c_val) }));
+            const throw_id = unwrapIntern(rt, "throw");
+            _ = unwrap(rt, rt.funcall(rt.mKernel, throw_id, &.{ rt.id2sym(tag_id), toVal(rt, c_val) }));
             unreachable;
         }
     }
@@ -4100,7 +4115,7 @@ pub export fn rb_catch_obj(c_tag: usize, func: ?BlockCallFunc, data: usize) call
 
 pub export fn rb_catch(tag: [*:0]const u8, func: ?BlockCallFunc, data: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    return rb_catch_obj(Value.fromSymbolId(unwrapIntern(rt, std.mem.span(tag))).raw(), func, data);
+    return rb_catch_obj(toC(rt, rt.id2sym(unwrapIntern(rt, std.mem.span(tag)))), func, data);
 }
 
 pub export fn rb_throw_obj(c_tag: usize, c_val: usize) callconv(.c) noreturn {
@@ -4111,7 +4126,7 @@ pub export fn rb_throw_obj(c_tag: usize, c_val: usize) callconv(.c) noreturn {
 
 pub export fn rb_throw(tag: [*:0]const u8, c_val: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
-    rb_throw_obj(Value.fromSymbolId(unwrapIntern(rt, std.mem.span(tag))).raw(), c_val);
+    rb_throw_obj(toC(rt, rt.id2sym(unwrapIntern(rt, std.mem.span(tag)))), c_val);
 }
 
 pub export fn rb_hash_clear(c_hash: usize) callconv(.c) usize {
@@ -4121,7 +4136,7 @@ pub export fn rb_hash_clear(c_hash: usize) callconv(.c) usize {
 
 pub export fn rb_reg_new_str(c_src: usize, opts: c_int) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const regexp = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{Value.fromSymbolId(unwrapIntern(rt, "Regexp"))}));
+    const regexp = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{rt.id2sym(unwrapIntern(rt, "Regexp"))}));
     return toC(rt, unwrap(rt, rt.callRuby(regexp, "new", &.{ toVal(rt, c_src), Value.fromInt(opts) })));
 }
 
@@ -4193,14 +4208,14 @@ pub export fn rb_enc_str_asciicompat_p(c_str: usize) callconv(.c) c_int {
 /// `Marshal.load(port)`
 pub export fn rb_marshal_load(c_port: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const marshal = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{Value.fromSymbolId(unwrapIntern(rt, "Marshal"))}));
+    const marshal = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{rt.id2sym(unwrapIntern(rt, "Marshal"))}));
     return toC(rt, unwrap(rt, rt.callRuby(marshal, "load", &.{toVal(rt, c_port)})));
 }
 
 /// `Marshal.dump(obj)`
 pub export fn rb_marshal_dump(c_obj: usize, c_port: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const marshal = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{Value.fromSymbolId(unwrapIntern(rt, "Marshal"))}));
+    const marshal = unwrap(rt, rt.callRuby(rt.cObject, "const_get", &.{rt.id2sym(unwrapIntern(rt, "Marshal"))}));
     const port = toVal(rt, c_port);
     const args: []const Value = if (port.isNil()) &.{toVal(rt, c_obj)} else &.{ toVal(rt, c_obj), port };
     return toC(rt, unwrap(rt, rt.callRuby(marshal, "dump", args)));
@@ -4331,7 +4346,7 @@ pub export fn zruby_rstruct_set(c_st: usize, idx: c_long, c_val: usize) callconv
 pub export fn rb_check_id(namep: *usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     const name = toVal(rt, namep.*);
-    if (name.isSymbol()) return symIdToCId(rt, name.toSymbolId());
+    if (name.isSymbol()) return symIdToCId(rt, rt.symToId(name) catch |err| raiseErr(rt, err));
     if (!name.isString()) {
         const str = rb_check_string_type(namep.*);
         if (toVal(rt, str).isNil()) raiseErr(rt, rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)}));
@@ -4345,7 +4360,7 @@ pub export fn rb_check_id(namep: *usize) callconv(.c) usize {
 /// `mod.send(:remove_const, id)`
 pub export fn rb_const_remove(c_mod: usize, id: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const sym = Value.fromSymbolId(cIdToSymId(rt, id));
+    const sym = rt.id2sym(cIdToSymId(rt, id));
     return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_mod), "remove_const", &.{sym})));
 }
 
@@ -4432,7 +4447,7 @@ fn cBlockFor(rt: *Runtime, proc: ?BlockCallFunc, data2: usize) Value {
     const pair = scope.holdRef(unwrap(rt, RArray.init(rt, 2, cls.get())));
     pair.get().cast(RArray).pushPresized(rt.heap, fn_str.get());
     pair.get().cast(RArray).pushPresized(rt.heap, d2.get());
-    const m_obj = scope.holdRef(unwrap(rt, rt.callRuby(pair.get(), "method", &.{Value.fromSymbolId(unwrapIntern(rt, "call"))})));
+    const m_obj = scope.holdRef(unwrap(rt, rt.callRuby(pair.get(), "method", &.{rt.id2sym(unwrapIntern(rt, "call"))})));
     return unwrap(rt, rt.callRuby(m_obj.get(), "to_proc", &.{}));
 }
 
@@ -4635,13 +4650,13 @@ pub export fn rb_thread_current() callconv(.c) usize {
 
 pub export fn rb_thread_local_aref(c_thr: usize, id: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const sym = Value.fromSymbolId(cIdToSymId(rt, id));
+    const sym = rt.id2sym(cIdToSymId(rt, id));
     return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_thr), "[]", &.{sym})));
 }
 
 pub export fn rb_thread_local_aset(c_thr: usize, id: usize, c_val: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const sym = Value.fromSymbolId(cIdToSymId(rt, id));
+    const sym = rt.id2sym(cIdToSymId(rt, id));
     return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_thr), "[]=", &.{ sym, toVal(rt, c_val) })));
 }
 

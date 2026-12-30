@@ -56,7 +56,7 @@ const handle_t = @import("handle.zig").Ref;
 pub fn initialize(rt: *Runtime) !void {
     rt.cBinding = try rt.defineClass("Binding", rt.cObject);
     try rt.undefAllocFunc(rt.cBinding);
-    const main_file = Value.fromSymbolId(try rt.intern("<main>"));
+    const main_file = rt.id2sym(try rt.intern("<main>"));
     _ = try rt.defineConst("TOPLEVEL_BINDING", try newBinding(rt, rt.top_self, rt.top_cref, .qnil, .qnil, .qnil, main_file, Value.fromInt(0)));
 }
 
@@ -74,7 +74,7 @@ pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize, line: i64) Error!Val
     const file = if (iseq.origin_len == 0)
         Value.qnil
     else
-        Value.fromSymbolId(iseq.origin_path);
+        rt.id2sym(iseq.origin_path);
     return newBinding(rt, recv.get(), method_mod.codeCref(code.get()), block.get(), code.get(), env.get(), file, Value.fromInt(line));
 }
 
@@ -292,7 +292,7 @@ fn findLocal(rt: *Runtime, b: Value, name: SymbolId) Error!?Slot {
 
 fn localName(rt: *Runtime, name: Value) Error!SymbolId {
     const id = if (name.isSymbol())
-        name.toSymbolId()
+        try rt.symToId(name)
     else if (name.isString())
         try rt.intern(name.cast(RString).slice())
     else
@@ -363,7 +363,7 @@ pub fn primitiveLocalVariables(rt: *Runtime, b_in: Value) Error!Value {
             // Hidden locals the compiler adds aren't Ruby's to see.
             if (text.len == 0 or !(std.ascii.isLower(text[0]) or text[0] == '_' or text[0] >= 0x80)) continue;
             if (Compiler.isNumberedParam(text)) continue;
-            const sym = Value.fromSymbolId(id);
+            const sym = rt.id2sym(id);
             var seen = false;
             for (ary.get().cast(RArray).slice()) |existing| {
                 if (existing.raw() == sym.raw()) {
@@ -394,7 +394,7 @@ pub fn primitiveSourceLocation(rt: *Runtime, b_in: Value) Error!Value {
     const line_val = try field(rt, b.get(), .line);
     // `file` is `nil` when the captured frame's ISeq had no origin program.
     const path = scope.holdRef(if (!file_val.isNil())
-        try rt.newFrozenString(rt.id2name(file_val.toSymbolId()))
+        try rt.symString(file_val)
     else
         try rt.newFrozenString("<main>"));
     const ary = scope.hold(RArray, try RArray.init(rt, 2, rt.cArray));
@@ -405,7 +405,7 @@ pub fn primitiveSourceLocation(rt: *Runtime, b_in: Value) Error!Value {
 
 fn implicitParamName(rt: *Runtime, name: Value) Error!SymbolId {
     const id = if (name.isSymbol())
-        name.toSymbolId()
+        try rt.symToId(name)
     else if (name.isString())
         try rt.intern(name.cast(RString).slice())
     else
@@ -442,7 +442,7 @@ pub fn primitiveImplicitParameters(rt: *Runtime, b_in: Value) Error!Value {
         const shown: SymbolId = if (id == .@"%it")
             .it
         else if (Compiler.isNumberedParam(rt.id2name(id))) id else continue;
-        _ = try RArray.arrayPush(rt, ary.get(), Value.fromSymbolId(shown));
+        _ = try RArray.arrayPush(rt, ary.get(), rt.id2sym(shown));
     }
     return ary.get();
 }

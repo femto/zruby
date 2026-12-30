@@ -163,7 +163,7 @@ module Kernel
   # @frozen
   #: () -> self
   def dup
-    return self unless Primitive.rb_builtin_is_heap_object self
+    return self if !Primitive.rb_builtin_is_heap_object(self) || is_a?(Symbol)
     d = Primitive.rb_class_alloc self.class
     Primitive.rb_obj_init_copy d, self
     Primitive.send d, :initialize_dup, self
@@ -174,7 +174,7 @@ module Kernel
   #: (?freeze: bool?) -> self
   def clone freeze: nil
     raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
-    if !Primitive.rb_builtin_is_heap_object(self) || is_a?(Numeric)
+    if !Primitive.rb_builtin_is_heap_object(self) || is_a?(Numeric) || is_a?(Symbol)
       raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
       return self
     end

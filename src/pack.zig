@@ -206,7 +206,7 @@ fn toInteger(rt: *Runtime, v: Value) Error!Value {
     defer scope.release();
     const held = scope.holdRef(v);
     const id_to_int = try rt.intern("to_int");
-    if (try @import("object.zig").RObject.respondTo(rt, held.get(), Value.fromSymbolId(id_to_int), true)) {
+    if (try @import("object.zig").RObject.respondTo(rt, held.get(), rt.id2sym(id_to_int), true)) {
         const converted = try rt.dispatch(id_to_int, held.get(), &.{});
         if (converted.isFixnum() or converted.isBignum()) return converted;
         return rt.raisef(rt.eTypeError, "can't convert {s} into Integer ({s}#to_int gives {s})", .{
@@ -239,7 +239,7 @@ fn floatOf(rt: *Runtime, v: Value) Error!f64 {
     defer scope.release();
     const held = scope.holdRef(v);
     const id_to_f = try rt.intern("to_f");
-    if (!try @import("object.zig").RObject.respondTo(rt, held.get(), Value.fromSymbolId(id_to_f), true)) {
+    if (!try @import("object.zig").RObject.respondTo(rt, held.get(), rt.id2sym(id_to_f), true)) {
         return rt.raisef(rt.eTypeError, "can't convert {s} into Float", .{convName(rt, held.get())});
     }
     const converted = try rt.dispatch(id_to_f, held.get(), &.{});

@@ -1033,7 +1033,7 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
                     try rt.checkInterruptsBlocking();
                 } else {
                     if (out_h) |oh| try RString.setLen(rt, oh.get(), 0);
-                    if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_readable"));
+                    if (!raise_exc) return rt.id2sym(try rt.intern("wait_readable"));
                     return raiseIoConstError(rt, "EAGAINWaitReadable", "read would block");
                 }
             },
@@ -1143,7 +1143,7 @@ pub fn builtinIoWriteNonblock(rt: *Runtime, recv: Value, str: Value, exception_a
                     try parkIo(rt, cur_io, .write, "IO write failed");
                     try rt.checkInterruptsBlocking();
                 } else {
-                    if (!raise_exc) return Value.fromSymbolId(try rt.intern("wait_writable"));
+                    if (!raise_exc) return rt.id2sym(try rt.intern("wait_writable"));
                     return raiseIoConstError(rt, "EAGAINWaitWritable", "write would block");
                 }
             },
@@ -1188,7 +1188,8 @@ pub fn builtinIoPread(rt: *Runtime, recv: Value, len_arg: Value, offset_arg: Val
     const got = try preadBlocking(rt, io_h.ptr().fd, buf, offset);
     if (got == 0) {
         const RClass = @import("class.zig").RClass;
-        const eof_cls = rt.cObject.cast(RClass).constGet(try rt.intern("EOFError")) orelse rt.eIOError;
+        const id_eof = try rt.intern("EOFError");
+        const eof_cls = rt.cObject.cast(RClass).constGet(id_eof) orelse rt.eIOError;
         return rt.raiseWith(eof_cls, "end of file reached");
     }
     const slice = buf[0..got];
@@ -1820,10 +1821,10 @@ fn seekCommon(rt: *Runtime, recv: Value, amount_arg: Value, whence_arg: Value, i
         }
         break :blk @intCast(w);
     } else if (whence_arg.isSymbol()) blk: {
-        const sym = whence_arg.toSymbolId();
-        if (sym == try rt.intern("SET")) break :blk std.c.SEEK.SET;
-        if (sym == try rt.intern("CUR")) break :blk std.c.SEEK.CUR;
-        if (sym == try rt.intern("END")) break :blk std.c.SEEK.END;
+        const name = rt.symName(whence_arg);
+        if (std.mem.eql(u8, name, "SET")) break :blk std.c.SEEK.SET;
+        if (std.mem.eql(u8, name, "CUR")) break :blk std.c.SEEK.CUR;
+        if (std.mem.eql(u8, name, "END")) break :blk std.c.SEEK.END;
         return rt.raiseWith(rt.eArgumentError, "invalid whence");
     } else {
         return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(whence_arg)});
@@ -1872,7 +1873,7 @@ pub fn builtinIoAdvise(rt: *Runtime, recv: Value, advice_v: Value, offset_v: Val
         const LinuxAdvise = struct {
             extern "c" fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) c_int;
         };
-        const sym_name = rt.shared.symbols.nameOf(advice_v.toSymbolId());
+        const sym_name = rt.symName(advice_v);
         const advice: c_int = if (std.mem.eql(u8, sym_name, "normal"))
             0
         else if (std.mem.eql(u8, sym_name, "random"))
@@ -4039,33 +4040,41 @@ pub fn builtinIoApplyOpenOpts(rt: *Runtime, recv: Value, mode_arg: Value, opts_a
 
     if (!opts_h.get().isNil() and opts_h.get().isHash()) {
         const RHash = @import("hash.zig").RHash;
-        const h = opts_h.get().cast(RHash);
-        const has_bin_opt = (try h.get(rt, Value.fromSymbolId(try rt.intern("binmode")))) != null;
-        const has_txt_opt = (try h.get(rt, Value.fromSymbolId(try rt.intern("textmode")))) != null;
-        if (mode_has_bt and (has_bin_opt or has_txt_opt)) {
-            return rt.raiseWith(rt.eArgumentError, "binmode specified twice");
-        }
-        if (try h.get(rt, Value.fromSymbolId(try rt.intern("binmode")))) |v| {
+        const id_binmode = try rt.intern("binmode");
+        const id_textmode = try rt.intern("textmode");
+        const id_encoding = try rt.intern("encoding");
+        const id_ext = try rt.intern("external_encoding");
+        const id_int = try rt.intern("internal_encoding");
+        const bin_opt = try opts_h.get().cast(RHash).get(rt, rt.id2sym(id_binmode));
+        const has_bin_opt = bin_opt != null;
+        if (bin_opt) |v| {
             if (v.isTruthy()) binmode = true;
         }
-        if (try h.get(rt, Value.fromSymbolId(try rt.intern("textmode")))) |v| {
+        const txt_opt = try opts_h.get().cast(RHash).get(rt, rt.id2sym(id_textmode));
+        const has_txt_opt = txt_opt != null;
+        if (txt_opt) |v| {
             if (v.isTruthy()) textmode = true;
+        }
+        if (mode_has_bt and (has_bin_opt or has_txt_opt)) {
+            return rt.raiseWith(rt.eArgumentError, "binmode specified twice");
         }
         if (binmode and textmode) {
             return rt.raiseWith(rt.eArgumentError, "both textmode and binmode specified");
         }
-        const enc_opt = try h.get(rt, Value.fromSymbolId(try rt.intern("encoding")));
-        const ext_opt = try h.get(rt, Value.fromSymbolId(try rt.intern("external_encoding")));
-        const int_opt = try h.get(rt, Value.fromSymbolId(try rt.intern("internal_encoding")));
-        if (mode_has_enc and (enc_opt != null or ext_opt != null or int_opt != null)) {
+        const enc_opt = try opts_h.get().cast(RHash).get(rt, rt.id2sym(id_encoding));
+        const enc_h = scope.holdRef(enc_opt orelse Value.qnil);
+        const has_enc = enc_opt != null;
+        const ext_opt = try opts_h.get().cast(RHash).get(rt, rt.id2sym(id_ext));
+        const ext_h = scope.holdRef(ext_opt orelse Value.qnil);
+        const has_ext = ext_opt != null;
+        const int_opt = try opts_h.get().cast(RHash).get(rt, rt.id2sym(id_int));
+        const int_h = scope.holdRef(int_opt orelse Value.qnil);
+        if (mode_has_enc and (has_enc or has_ext or int_opt != null)) {
             return rt.raiseWith(rt.eArgumentError, "encoding specified twice");
         }
-        const ext_h = scope.holdRef(ext_opt orelse Value.qnil);
-        const int_h = scope.holdRef(int_opt orelse Value.qnil);
-        const has_ext = ext_opt != null;
         const has_int = int_opt != null;
-        if (enc_opt != null and (has_ext or has_int)) {
-            const ev = enc_opt.?;
+        if (has_enc and (has_ext or has_int)) {
+            const ev = enc_h.get();
             if (!ev.isNil()) {
                 const used = if (has_ext) "external_encoding" else "internal_encoding";
                 const enc_str = if (encoding.REncoding.indexOf(ev)) |idx|
@@ -4078,7 +4087,8 @@ pub fn builtinIoApplyOpenOpts(rt: *Runtime, recv: Value, mode_arg: Value, opts_a
                 defer rt.mem.free(msg);
                 try rt.warn(null, null, msg);
             }
-        } else if (enc_opt) |v| {
+        } else if (has_enc) {
+            const v = enc_h.get();
             if (!v.isNil()) {
                 if (encoding.REncoding.indexOf(v)) |idx| {
                     spec.ext = idx;

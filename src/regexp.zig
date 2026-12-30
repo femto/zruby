@@ -1758,7 +1758,7 @@ pub fn builtinRegSetTimeout(rt: *Runtime, re: Value, seconds: Value) Error!Value
 }
 
 fn reQuote(rt: *Runtime, _: Value, str: Value) Error!Value {
-    const s = if (str.isSymbol()) try rt.symbolString(str.toSymbolId()) else try encoding.REncoding.coerceToStr(rt, str);
+    const s = if (str.isSymbol()) try rt.symString(str) else try encoding.REncoding.coerceToStr(rt, str);
     return builtinRegQuote(rt, s);
 }
 
@@ -1826,7 +1826,7 @@ fn castMatchData(rt: *Runtime, v: Value) Error!*RMatchData {
 /// never matches — a `Symbol` converts to its name, and anything else raises.
 fn matchSubject(rt: *Runtime, arg: Value) Error!?Value {
     if (arg.isNil()) return null;
-    if (arg.isSymbol()) return try rt.newString(rt.shared.symbols.nameOf(arg.toSymbolId()));
+    if (arg.isSymbol()) return try rt.symString(arg);
     if (!arg.isString()) {
         return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(arg)});
     }
@@ -1950,7 +1950,7 @@ fn mdGroupAt(rt: *Runtime, md: *RMatchData, i: i64) Error!Value {
 /// A `String` or `Symbol` group name, as `MatchData#[]` accepts both.
 fn nameArg(rt: *Runtime, arg: Value) Error![]const u8 {
     if (arg.isString()) return arg.cast(RString).slice();
-    if (arg.isSymbol()) return rt.shared.symbols.nameOf(arg.toSymbolId());
+    if (arg.isSymbol()) return rt.symName(arg);
     return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(arg)});
 }
 
@@ -2152,7 +2152,7 @@ fn reCaseEq(rt: *Runtime, recv: Value, arg: Value) Error!Value {
     const subject = if (arg.isString())
         arg
     else if (arg.isSymbol())
-        try rt.newString(rt.shared.symbols.nameOf(arg.toSymbolId()))
+        try rt.symString(arg)
     else blk: {
         const s = try rt.callRuby(rt.cString, "try_convert", &.{arg});
         if (!s.isString()) {

@@ -108,15 +108,23 @@ pub const Value = enum(u64) {
         return self.raw() & FLONUM_MASK == FLONUM_TAG;
     }
 
-    pub inline fn isSymbol(self: Value) bool {
+    pub inline fn isStaticSymbol(self: Value) bool {
         return self.raw() & SYMBOL_MASK == SYMBOL_TAG;
     }
 
-    /// One of the four special constants (nil / true / false / undef). Symbols
-    /// share the `SPECIAL_TAG` low-3-bits space, so they are excluded by their
-    /// distinct low byte.
+    pub inline fn isDynamicSymbol(self: Value) bool {
+        return self.isHeapObject() and self.header().bits.layout == .symbol;
+    }
+
+    pub inline fn isSymbol(self: Value) bool {
+        return self.isStaticSymbol() or self.isDynamicSymbol();
+    }
+
+    /// One of the four special constants (nil / true / false / undef). Static
+    /// symbols share the `SPECIAL_TAG` low-3-bits space, so they are excluded by
+    /// their distinct low byte.
     pub inline fn isSpecial(self: Value) bool {
-        return self.raw() & TAG_MASK == SPECIAL_TAG and !self.isSymbol();
+        return self.raw() & TAG_MASK == SPECIAL_TAG and !self.isStaticSymbol();
     }
 
     pub inline fn isHash(self: Value) bool {
@@ -185,7 +193,7 @@ pub const Value = enum(u64) {
     pub inline fn atomOf(self: Value) ?Atom {
         if (self.isFixnum()) return .fixnum;
         if (self.isFlonum()) return .flonum;
-        if (self.isSymbol()) return .symbol;
+        if (self.isStaticSymbol()) return .symbol;
         if (self.isNil()) return .nil;
         if (self.isTrue()) return .true_;
         if (self.isFalse()) return .false_;
@@ -193,6 +201,7 @@ pub const Value = enum(u64) {
         return switch (self.header().bits.layout) {
             .bignum => .bignum,
             .float => .heap_float,
+            .symbol => .symbol,
             .string => .string,
             .array => .array,
             .hash => .hash,
@@ -690,12 +699,25 @@ pub const Value = enum(u64) {
     // ---- Symbol ----
 
     pub inline fn fromSymbolId(id: SymbolId) Value {
+        std.debug.assert(id.isStatic());
         return @fromBackingInt(@intCast((@as(u64, @backingInt(id)) << SPECIAL_SHIFT) | SYMBOL_TAG));
     }
 
-    pub inline fn toSymbolId(self: Value) SymbolId {
-        std.debug.assert(self.isSymbol());
+    pub inline fn staticSymbolId(self: Value) SymbolId {
+        std.debug.assert(self.isStaticSymbol());
         return @fromBackingInt(@intCast(@as(u32, @intCast(self.raw() >> SPECIAL_SHIFT))));
+    }
+
+    /// Returns the `SymbolId` of a static or already-pinned dynamic symbol without
+    /// pinning; returns `null` for an unpinned dynamic symbol or non-symbol.
+    pub inline fn trySymbolId(self: Value) ?SymbolId {
+        if (self.isStaticSymbol()) return self.staticSymbolId();
+        if (self.isDynamicSymbol()) return self.cast(@import("symbol.zig").RSymbol).pinnedId();
+        return null;
+    }
+
+    pub inline fn toSymbolId(self: Value) SymbolId {
+        return self.trySymbolId().?;
     }
 
     // packed call info (CRuby's embedded `ci`)
@@ -774,7 +796,7 @@ test "absent (0) is the null sentinel, distinct from every constant" {
 test "symbols are immediates carrying an id, and only that id" {
     // 0 included: the smallest id must still be distinguishable from `absent`, whose
     // payload is also zero — the tag is the only thing separating them.
-    for ([_]u32{ 0, 1, 42, std.math.maxInt(u32) }) |raw_id| {
+    for ([_]u32{ 0, 1, 42, (1 << 25) - 1 }) |raw_id| {
         const id: SymbolId = @fromBackingInt(@intCast(raw_id));
         const sym = Value.fromSymbolId(id);
 

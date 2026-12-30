@@ -309,7 +309,7 @@ pub const RFiber = struct {
 
     pub fn statusPrimitive(rt: *Runtime, recv: Value) Error!Value {
         const f = try castFiber(rt, recv);
-        return Value.fromSymbolId(try rt.intern(@tagName(f.status)));
+        return rt.id2sym(try rt.intern(@tagName(f.status)));
     }
 
     /// `Primitive.rb_fiber_resume(fiber, args)`, `args` an Array.

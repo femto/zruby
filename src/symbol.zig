@@ -1,6 +1,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = @import("value.zig").Value;
+const object = @import("object.zig");
+const ObjectHeader = object.ObjectHeader;
+const Runtime = @import("runtime.zig").Runtime;
 
 /// Interned symbol identifier. The named variants occupy fixed ids `0..known_names.len`
 /// in `builtin_preset`, so VM code can `switch` on or compare well-known symbols directly
@@ -287,6 +290,9 @@ pub const SymbolTable = struct {
         /// returns. Set before the id is published for a name with non-ASCII bytes,
         /// on first ask for an ASCII one, whose encoding is US-ASCII.
         str: std.atomic.Value(Value) = .init(Value.absent),
+        /// For pinned dynamic entries (`dynamic_chunks`), the rooted `RSymbol`
+        /// heap object. Absent for static entries.
+        sym: std.atomic.Value(Value) = .init(Value.absent),
     };
 
     const chunk_base: usize = 512;
@@ -343,22 +349,46 @@ pub const SymbolTable = struct {
         return self.insert(mem, try mem.dupe(u8, name), Value.absent);
     }
 
-    /// Interns `name` as a dynamic symbol unless already present (preserving static
-    /// identity when a static symbol with the same name exists).
-    pub fn internDynamic(self: *SymbolTable, mem: Allocator, name: []const u8) !SymbolId {
-        if (self.lookup(name)) |id| return id;
-        return self.insertDynamic(mem, try mem.dupe(u8, name), Value.absent);
-    }
-
     /// Adds `owned` as a static symbol, which the table takes, with `str` as its String,
     /// unless another thread added it first: then `owned` is freed and that id returned.
     pub fn insert(self: *SymbolTable, mem: Allocator, owned: []const u8, str: Value) !SymbolId {
         return self.insertKind(mem, owned, str, false);
     }
 
-    /// Adds `owned` as a dynamic symbol unless already present.
-    pub fn insertDynamic(self: *SymbolTable, mem: Allocator, owned: []const u8, str: Value) !SymbolId {
-        return self.insertKind(mem, owned, str, true);
+    /// Pins an existing heap `RSymbol` into `dynamic_chunks`, rooting it for the
+    /// lifetime of the process so `id -> sym` preserves Ruby object identity.
+    pub fn insertPinnedDynamic(self: *SymbolTable, mem: Allocator, owned: []const u8, sym_val: Value) !SymbolId {
+        errdefer mem.free(owned);
+        self.acquire();
+        defer self.lock.unlock();
+        if (self.lookup(owned)) |id| {
+            mem.free(owned);
+            return id;
+        }
+        const index = try self.reserveIndex(mem);
+        const i: usize = self.dynamic_added.raw;
+        if (i >= max_index) return error.OutOfMemory;
+        const e = try ensureEntryIn(&self.dynamic_chunks, mem, i);
+        const rsym = sym_val.cast(RSymbol);
+        e.bytes = owned;
+        e.str.store(rsym.str, .monotonic);
+        e.sym.store(sym_val, .monotonic);
+        const id = SymbolId.fromDynamicIndex(@intCast(i), .of(owned));
+        self.dynamic_added.store(@intCast(i + 1), .release);
+        put(index, owned, id);
+        rsym.pinned_id.store(@backingInt(id), .release);
+        return id;
+    }
+
+    pub fn pinnedSymOf(self: *const SymbolTable, id: SymbolId) Value {
+        std.debug.assert(id.isDynamic() and self.isInterned(id));
+        const sym = entryAtChunks(&self.dynamic_chunks, id.dynamicIndex()).sym.load(.acquire);
+        std.debug.assert(sym.isDynamicSymbol());
+        return sym;
+    }
+
+    pub fn symOf(self: *const SymbolTable, id: SymbolId) Value {
+        return if (id.isStatic()) Value.fromSymbolId(id) else self.pinnedSymOf(id);
     }
 
     fn insertKind(self: *SymbolTable, mem: Allocator, owned: []const u8, str: Value, dynamic: bool) !SymbolId {
@@ -472,7 +502,7 @@ pub const SymbolTable = struct {
         return self.staticCount() + self.dynamicCount();
     }
 
-    /// Visits each symbol's String as a root slot.
+    /// Visits each symbol's String (and pinned dynamic `RSymbol`) as a root slot.
     pub fn forEachRoot(self: *SymbolTable, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         for (&self.chunks, 0..) |*c, k| {
             const p = c.raw orelse continue;
@@ -484,6 +514,7 @@ pub const SymbolTable = struct {
             const p = c.raw orelse continue;
             for (p[0 .. chunk_base << @intCast(k)]) |*e| {
                 if (e.str.raw.isHeapObject()) visit(ctx, &e.str.raw);
+                if (e.sym.raw.isHeapObject()) visit(ctx, &e.sym.raw);
             }
         }
     }
@@ -551,6 +582,168 @@ pub const SymbolTable = struct {
 
     fn hashOf(name: []const u8) usize {
         return @truncate(std.hash.Wyhash.hash(0, name));
+    }
+};
+
+/// A garbage-collectable dynamic Symbol allocated on the Ruby heap.
+/// Static symbols remain immediate `Value`s; a dynamic symbol is created by
+/// runtime conversions (`String#to_sym`, `:"#{x}"`, `JSON.parse`, `Marshal.load`)
+/// and collected once unreachable unless pinned to a `SymbolId`.
+pub const RSymbol = struct {
+    header: ObjectHeader,
+    /// The symbol's frozen `RString`, carrying its bytes and encoding.
+    str: Value,
+    /// Lazily assigned by `Object#object_id`, like `RBignum` / `RFloat`.
+    object_id: Value = Value.absent,
+    /// Precomputed hash for `Hash` keys and `Symbol#hash`.
+    hash: u64,
+    /// Pinned `SymbolId` once promoted to a permanent ID, or `unpinned`.
+    pinned_id: std.atomic.Value(u32) = .init(unpinned),
+
+    pub const unpinned: u32 = std.math.maxInt(u32);
+
+    pub fn init(rt: *Runtime, str: Value, hash: u64) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const s = scope.holdRef(str);
+        const words = try rt.heap.allocCell(@sizeOf(RSymbol));
+        const sym: *RSymbol = @ptrCast(words.ptr);
+        sym.* = .{
+            .header = .{ .bits = .{ .layout = .symbol }, .class = rt.cSymbol },
+            .str = Value.absent,
+            .hash = hash,
+        };
+        const sym_v = Value.fromHeapPtr(sym);
+        sym_v.freeze(rt);
+        object.markShareable(sym_v);
+        object.markShareable(s.get());
+        rt.heap.writeRef(sym_v, &sym.str, s.get());
+        return sym_v;
+    }
+
+    pub inline fn pinnedId(self: *const RSymbol) ?SymbolId {
+        const raw = self.pinned_id.load(.acquire);
+        return if (raw == unpinned) null else @fromBackingInt(raw);
+    }
+
+    pub inline fn nameSlice(self: *const RSymbol) []const u8 {
+        return self.str.cast(RString).slice();
+    }
+};
+
+/// Weak open-addressed table of live dynamic `RSymbol`s, mirroring `FstringTable`.
+/// Lookups are lock-free; insertions take `Shared.dynamic_symbol_lock`.
+pub const DynamicSymbolTable = struct {
+    header: ObjectHeader,
+    cap: u32,
+    /// Slots that aren't `absent`, cleared ones included.
+    used: u32,
+    // `cap` hashes, then `cap` slots.
+
+    const min_cap = 256;
+
+    pub fn cellSize(cap: u32) usize {
+        return @sizeOf(DynamicSymbolTable) + @as(usize, cap) * (@sizeOf(u64) + @sizeOf(Value));
+    }
+
+    pub fn init(rt: *Runtime, cap: u32) !Value {
+        std.debug.assert(std.math.isPowerOfTwo(cap));
+        const words = try rt.heap.allocCell(cellSize(cap));
+        const t: *DynamicSymbolTable = @ptrCast(words.ptr);
+        t.* = .{ .header = .{ .bits = .{ .layout = .dynamic_symbol_table } }, .cap = cap, .used = 0 };
+        @memset(t.hashes(), 0);
+        @memset(t.slots(), Value.absent);
+        return Value.fromHeapPtr(t);
+    }
+
+    pub fn hashes(self: *DynamicSymbolTable) []u64 {
+        const base: [*]u64 = @ptrCast(@alignCast(@as([*]u8, @ptrCast(self)) + @sizeOf(DynamicSymbolTable)));
+        return base[0..self.cap];
+    }
+
+    pub fn slots(self: *DynamicSymbolTable) []Value {
+        const base: [*]Value = @ptrCast(@alignCast(@as([*]u8, @ptrCast(self.hashes().ptr + self.cap))));
+        return base[0..self.cap];
+    }
+
+    pub fn hashOf(bytes: []const u8) u64 {
+        return object.mix64(object.memHash(bytes));
+    }
+
+    pub fn current(rt: *Runtime) ?*DynamicSymbolTable {
+        const t = @atomicLoad(Value, &rt.shared.dynamic_symbols, .acquire);
+        return if (t.isHeapObject()) t.cast(DynamicSymbolTable) else null;
+    }
+
+    pub fn find(self: *DynamicSymbolTable, bytes: []const u8, hash: u64) ?Value {
+        const mask = self.cap - 1;
+        var i: u32 = @truncate(hash & mask);
+        var d: u32 = 0;
+        while (true) {
+            const k = @atomicLoad(Value, &self.slots()[i], .acquire);
+            if (k == Value.absent) return null;
+            if (k.isHeapObject() and self.hashes()[i] == hash and
+                std.mem.eql(u8, k.cast(RSymbol).nameSlice(), bytes)) return k;
+            d += 1;
+            i = (i + d) & mask;
+        }
+    }
+
+    fn freeSlot(self: *DynamicSymbolTable, hash: u64) u32 {
+        const mask = self.cap - 1;
+        var i: u32 = @truncate(hash & mask);
+        var d: u32 = 0;
+        while (self.slots()[i].isHeapObject()) {
+            d += 1;
+            i = (i + d) & mask;
+        }
+        return i;
+    }
+
+    pub fn liveCount(self: *DynamicSymbolTable) u32 {
+        var n: u32 = 0;
+        for (self.slots()) |*slot| {
+            n += @intFromBool(@atomicLoad(Value, slot, .acquire).isHeapObject());
+        }
+        return n;
+    }
+
+    pub fn forEachWeakRef(self: *DynamicSymbolTable, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        for (self.slots()) |*slot| {
+            if (slot.isHeapObject()) visit(ctx, slot);
+        }
+    }
+
+    /// Under `rt.shared.dynamic_symbol_lock`.
+    pub fn ensureRoom(rt: *Runtime) !void {
+        if (current(rt)) |t| {
+            if (@as(u64, t.used + 1) * 4 <= @as(u64, t.cap) * 3) return;
+        }
+        const live = if (current(rt)) |t| t.liveCount() else 0;
+        const cap = std.math.ceilPowerOfTwo(u32, @max(min_cap, (live + 1) * 2)) catch return error.OutOfMemory;
+        const fresh = try init(rt, cap);
+
+        const to = fresh.cast(DynamicSymbolTable);
+        if (current(rt)) |from| {
+            for (from.slots(), from.hashes()) |k, hash| {
+                if (!k.isHeapObject()) continue;
+                const i = to.freeSlot(hash);
+                to.hashes()[i] = hash;
+                rt.heap.writeRef(fresh, &to.slots()[i], k);
+                to.used += 1;
+            }
+        }
+        @atomicStore(Value, &rt.shared.dynamic_symbols, fresh, .release);
+    }
+
+    /// Under `rt.shared.dynamic_symbol_lock`, after `ensureRoom`.
+    pub fn putHeld(rt: *Runtime, sym: Value, hash: u64) void {
+        const table_v = rt.shared.dynamic_symbols;
+        const t = table_v.cast(DynamicSymbolTable);
+        const i = t.freeSlot(hash);
+        if (t.slots()[i] == Value.absent) t.used += 1;
+        t.hashes()[i] = hash;
+        rt.heap.publishRef(table_v, &t.slots()[i], sym);
     }
 };
 
@@ -870,19 +1063,23 @@ test "static and dynamic symbols stay separated while preserving Ruby identity" 
     try testing.expectEqual(s_lit, s_same);
     try testing.expect(s_same.toSymbolId().isStatic());
 
-    // A brand-new runtime String#to_sym or interpolated symbol produces a dynamic symbol without growing staticCount.
+    // A brand-new runtime String#to_sym or interpolated symbol produces a heap dynamic symbol
+    // without growing staticCount or pinning it into SymbolTable.dynamic_chunks.
     const s_dyn = try vm.evalString(mem, "(\"dyn_sym_test_\" + \"123\").to_sym");
-    try testing.expect(s_dyn.toSymbolId().isDynamic());
+    try testing.expect(s_dyn.isDynamicSymbol());
+    try testing.expectEqual(@as(?SymbolId, null), s_dyn.trySymbolId());
     const s_interp = try vm.evalString(mem, "n = 456; :\"interp_sym_test_#{n}\"");
-    try testing.expect(s_interp.toSymbolId().isDynamic());
+    try testing.expect(s_interp.isDynamicSymbol());
     try testing.expectEqual(static_before + 1, rt.shared.symbols.staticCount());
-    try testing.expectEqual(dyn_before + 2, rt.shared.symbols.dynamicCount());
+    try testing.expectEqual(dyn_before, rt.shared.symbols.dynamicCount());
 
-    // Later source referencing the same name preserves identity (`equal?`) with the dynamic symbol.
-    const eq = try vm.evalString(mem, "d = (\"dyn_sym_test_\" + \"123\").to_sym; e = eval(\":dyn_sym_test_123\"); [d.equal?(e), Symbol.all_symbols.include?(d), Symbol.all_symbols.include?(:static_sym_test_unique), d.to_s].inspect");
-    try testing.expectEqualStrings("[true, true, true, \"dyn_sym_test_123\"]", eq.cast(RString).slice());
+    // Later source referencing the same name pins the live dynamic symbol and preserves `equal?`.
+    // Build the eval source dynamically so it compiles at run time (not via compile-time `eval_inline`).
+    const eq = try vm.evalString(mem, "d = (\"dyn_sym_test_\" + \"123\").to_sym; e = eval(\":dyn_sym_test_\" + \"123\"); [d.equal?(e), d.object_id == e.object_id, Symbol.all_symbols.include?(d), Symbol.all_symbols.include?(:static_sym_test_unique), d.to_s].inspect");
+    try testing.expectEqualStrings("[true, true, true, true, \"dyn_sym_test_123\"]", eq.cast(RString).slice());
+    try testing.expectEqual(dyn_before + 1, rt.shared.symbols.dynamicCount());
 
-    // Dynamic symbols survive index growth and GC without growing staticCount.
+    // Unreferenced dynamic symbols are collected by GC, while held ones survive growth and GC.
     _ = try vm.evalString(mem,
         \\def make_dyn_syms count
         \\  out = []
@@ -904,7 +1101,11 @@ test "static and dynamic symbols stay separated while preserving Ruby identity" 
     );
     try testing.expectEqualStrings("[\"bulk_dyn_sym_0\", \"bulk_dyn_sym_599\", true, 600]", many.cast(RString).slice());
     try testing.expectEqual(static_after_def, rt.shared.symbols.staticCount());
-    try testing.expectEqual(dyn_before_bulk + 600, rt.shared.symbols.dynamicCount());
+    try testing.expectEqual(dyn_before_bulk, rt.shared.symbols.dynamicCount());
+
+    // Dropping references lets GC collect the dynamic symbols from DynamicSymbolTable.
+    rt.collectNow();
+    try testing.expect(DynamicSymbolTable.current(rt).?.find("bulk_dyn_sym_0", DynamicSymbolTable.hashOf("bulk_dyn_sym_0")) == null);
 
     // Dynamic symbol names work as ivar shape edges (fitting in Edge's u29 payload).
     const iv = try vm.evalString(mem,
@@ -924,7 +1125,6 @@ test "Symbol#to_proc prebuilds Shared.sym_fast at load time for literal sites on
     const RBlock = @import("method.zig").RBlock;
     const ArrayBuffer = @import("array.zig").ArrayBuffer;
     const primitive = @import("primitive.zig");
-    const Runtime = @import("runtime.zig").Runtime;
 
     // Defining (without calling) a method with literal `&:sym` and `:sym.to_proc`
     // populates `Shared.sym_fast` at load time, before any runtime `to_proc` call.
@@ -967,7 +1167,7 @@ test "Symbol#to_proc prebuilds Shared.sym_fast at load time for literal sites on
     const dir_len_before = pages.len;
 
     // A dynamic symbol skips both caches, even if later literal source mentions `&:name`.
-    const p_dyn = try vm.evalString(mem, "(\"dyn_to_proc_\" + \"99\").to_sym.to_proc");
+    const p_dyn = try vm.evalString(mem, "$keep_dyn_proc = (\"dyn_to_proc_\" + \"99\").to_sym.to_proc");
     try testing.expect(p_dyn.cast(RBlock).isSymbolProc());
     try testing.expectEqual(dir_len_before, rt.sym_proc_cache.cast(ArrayBuffer).len);
     _ = try vm.evalString(mem, "def late_dyn_site; [].map(&:dyn_to_proc_99); end");

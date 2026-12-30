@@ -972,7 +972,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                         const pat = try rt.newFrozenStringIn(strings[sc.str_or_offset], @fromBackingInt(@intCast(sc.extra1)));
                         break :blk_re try RRegexp.init(rt, pat, @bitCast(@as(u8, @truncate(sc.extra2))));
                     },
-                    6, 7 => Value.fromSymbolId(try resolveSymId(sym_lut, sc.str_or_offset)),
+                    6, 7 => rt.id2sym(try resolveSymId(sym_lut, sc.str_or_offset)),
                     8 => blk_arr: {
                         const elems_len = std.math.cast(usize, sc.val_or_len) orelse return error.CorruptBytecode;
                         const off: usize = sc.str_or_offset;
@@ -999,7 +999,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                                         }
                                         break :blk_estr s;
                                     },
-                                    6 => Value.fromSymbolId(try resolveSymId(sym_lut, se.str_or_offset)),
+                                    6 => rt.id2sym(try resolveSymId(sym_lut, se.str_or_offset)),
                                     else => return error.CorruptBytecode,
                                 };
                                 arr.get().cast(RArray).pushPresized(rt.heap, ev);
@@ -1067,7 +1067,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             const kw_refs: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.kw_names_offset));
             const dst = kw_names_ref.get().cast(ArrayBuffer);
             for (0..rec.kw_names_len) |k| {
-                dst.push(rt.heap, Value.fromSymbolId(try resolveSymId(sym_lut, kw_refs[k])));
+                dst.push(rt.heap, rt.id2sym(try resolveSymId(sym_lut, kw_refs[k])));
             }
         }
 

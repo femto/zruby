@@ -27,7 +27,9 @@ pub fn cmperr(rt: *Runtime, a: Value, b: Value) Error {
 /// How CRuby names an operand in an error: a special constant by its value, anything
 /// else by its class.
 pub fn describe(rt: *Runtime, buf: *[128]u8, b: Value) []const u8 {
-    return if (b.isHeapObject())
+    return if (b.isSymbol())
+        std.fmt.bufPrint(buf, ":{s}", .{rt.symName(b)}) catch rt.symName(b)
+    else if (b.isHeapObject())
         rt.nameOfClassOf(b)
     else if (b.isNil())
         "nil"
@@ -39,8 +41,6 @@ pub fn describe(rt: *Runtime, buf: *[128]u8, b: Value) []const u8 {
         std.fmt.bufPrint(buf, "{d}", .{b.toInt()}) catch unreachable
     else if (b.isFloat())
         RNumeric.formatFloat(buf[0..66], b.floatValue())
-    else if (b.isSymbol())
-        std.fmt.bufPrint(buf, ":{s}", .{rt.shared.symbols.nameOf(b.toSymbolId())}) catch rt.shared.symbols.nameOf(b.toSymbolId())
     else
         rt.nameOfClassOf(b);
 }

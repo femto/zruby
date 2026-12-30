@@ -69,8 +69,8 @@ fn paramValue(rt: *Runtime, gpa: Allocator, kind: []const u8, name: ?[]const u8,
     const scope = rt.newScope();
     defer scope.release();
     const out = scope.holdRef(try newArray(rt, 3));
-    try push(rt, out, Value.fromSymbolId(try rt.intern(kind)));
-    try push(rt, out, if (name) |n| Value.fromSymbolId(try rt.intern(n)) else Value.qnil);
+    try push(rt, out, rt.id2sym(try rt.intern(kind)));
+    try push(rt, out, if (name) |n| rt.id2sym(try rt.intern(n)) else Value.qnil);
     try push(rt, out, try typeValue(rt, gpa, ty));
     return out.get();
 }
@@ -107,7 +107,7 @@ fn signatureValue(rt: *Runtime, gpa: Allocator, sig: signature.Signature) Error!
     } else try push(rt, out, Value.qnil);
     try push(rt, out, try typeValue(rt, gpa, sig.returns));
     const type_params = scope.holdRef(try newArray(rt, sig.type_params.len));
-    for (sig.type_params) |t| try push(rt, type_params, Value.fromSymbolId(try rt.intern(t)));
+    for (sig.type_params) |t| try push(rt, type_params, rt.id2sym(try rt.intern(t)));
     try push(rt, out, type_params.get());
     return out.get();
 }
@@ -168,7 +168,7 @@ pub fn primitiveIvars(rt: *Runtime, obj: Value) Error!Value {
         if (!tbl.isHeapObject()) continue;
         var it = tbl.cast(IdTable).iterator();
         while (it.next()) |e| {
-            held.get().cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(e.key));
+            held.get().cast(RArray).pushPresized(rt.heap, rt.id2sym(e.key));
             held.get().cast(RArray).pushPresized(rt.heap, e.value.*);
         }
     }

@@ -273,7 +273,7 @@ pub const RMethodDef = struct {
                 },
                 .sym0 => {
                     d.leaf = .{ .kind = .constant };
-                    d.leaf_val = Value.fromSymbolId(iseq_ptr.symbolIds()[0]);
+                    rt.heap.writeRef(Value.fromHeapPtr(d), &d.leaf_val, rt.id2sym(iseq_ptr.symbolIds()[0]));
                 },
                 .self_ => d.leaf = .{ .kind = .self_ },
                 .param => d.leaf = .{ .kind = .param, .param = iseq_ptr.leaf.param },
@@ -480,13 +480,13 @@ pub const RMethod = struct {
         return Value.fromInt(recv.cast(RMethodObj).entry.cast(RMethod).body().arity().dispatchArity());
     }
 
-    fn getName(_: *Runtime, recv: Value) runtime.Error!Value {
-        return Value.fromSymbolId(recv.cast(RMethodObj).entry.cast(RMethod).name);
+    fn getName(rt: *Runtime, recv: Value) runtime.Error!Value {
+        return rt.id2sym(recv.cast(RMethodObj).entry.cast(RMethod).name);
     }
 
     /// The name the body was defined under, whatever it has been aliased to since.
-    fn getOriginalName(_: *Runtime, recv: Value) runtime.Error!Value {
-        return Value.fromSymbolId(recv.cast(RMethodObj).entry.cast(RMethod).body().original_id);
+    fn getOriginalName(rt: *Runtime, recv: Value) runtime.Error!Value {
+        return rt.id2sym(recv.cast(RMethodObj).entry.cast(RMethod).body().original_id);
     }
 
     fn getOwner(_: *Runtime, recv: Value) runtime.Error!Value {
@@ -561,7 +561,7 @@ pub const RMethod = struct {
         const obj = scope.holdRef(obj_in);
         const id_rtm = try rt.intern("respond_to_missing?");
         if (rt.findMethod(obj.get(), id_rtm) != null) {
-            const res = try rt.dispatch(id_rtm, obj.get(), &.{ Value.fromSymbolId(id), Value.fromBool(include_all) });
+            const res = try rt.dispatch(id_rtm, obj.get(), &.{ rt.id2sym(id), Value.fromBool(include_all) });
             if (res.isTruthy()) {
                 const def = scope.holdRef(try RMethodDef.initMissing(rt, id));
                 const owner = scope.holdRef(rt.realClassOf(obj.get()));
@@ -694,7 +694,7 @@ pub const RMethod = struct {
         const m = recv.cast(RMethodObj);
         const entry = m.entry.cast(RMethod);
         const body_hash = switch (entry.body().kind) {
-            .missing => object.immediateHash(entry.body().original_id.toValue().raw()),
+            .missing => object.immediateHash(@backingInt(entry.body().original_id)),
             .native => object.immediateHash(entry.body().func()),
             else => referenceHash(entry.def),
         };
@@ -753,14 +753,16 @@ pub const RMethod = struct {
         );
     }
 
-    /// `tag` and `name` are Symbols or nil, which don't move.
-    fn pushParam(rt: *Runtime, out_v: Value, tag: Value, name: ?Value) !void {
+    /// `tag` and `name` are Symbols (static or heap `RSymbol`) or nil.
+    fn pushParam(rt: *Runtime, out_v: Value, tag_v: Value, name_v: ?Value) !void {
         const scope = rt.newScope();
         defer scope.release();
         const out = scope.holdRef(out_v);
+        const tag = scope.holdRef(tag_v);
+        const name = if (name_v) |n| scope.holdRef(n) else null;
         const p = scope.holdRef(try RArray.init(rt, if (name != null) 2 else 1, rt.cArray));
-        p.get().cast(RArray).pushPresized(rt.heap, tag);
-        if (name) |n| p.get().cast(RArray).pushPresized(rt.heap, n);
+        p.get().cast(RArray).pushPresized(rt.heap, tag.get());
+        if (name) |n| p.get().cast(RArray).pushPresized(rt.heap, n.get());
         try out.get().cast(RArray).push(rt, p.get());
     }
 
@@ -772,35 +774,38 @@ pub const RMethod = struct {
         const out = scope.holdRef(out_v);
         const seq = scope.holdRef(iseq_v);
 
-        const sym_req = Value.fromSymbolId(try rt.intern(if (strict) "req" else "opt"));
-        const sym_opt = Value.fromSymbolId(try rt.intern("opt"));
-        const sym_rest = Value.fromSymbolId(try rt.intern("rest"));
-        const sym_keyreq = Value.fromSymbolId(try rt.intern("keyreq"));
-        const sym_key = Value.fromSymbolId(try rt.intern("key"));
-        const sym_keyrest = Value.fromSymbolId(try rt.intern("keyrest"));
-        const sym_nokey = Value.fromSymbolId(try rt.intern("nokey"));
-        const sym_block = Value.fromSymbolId(try rt.intern("block"));
+        const id_req = try rt.intern(if (strict) "req" else "opt");
+        const id_opt = try rt.intern("opt");
+        const id_rest = try rt.intern("rest");
+        const id_keyreq = try rt.intern("keyreq");
+        const id_key = try rt.intern("key");
+        const id_keyrest = try rt.intern("keyrest");
+        const id_nokey = try rt.intern("nokey");
+        const id_block = try rt.intern("block");
 
         const arity = seq.get().cast(RISeq).arity;
         var local_idx: usize = 0;
-        const positional = [_]struct { count: usize, tag: Value }{
-            .{ .count = arity.required, .tag = sym_req },
-            .{ .count = arity.optional, .tag = sym_opt },
-            .{ .count = @intFromBool(arity.has_rest and !arity.forwards), .tag = sym_rest },
-            .{ .count = arity.post, .tag = sym_req },
+        const positional = [_]struct { count: usize, tag: SymbolId }{
+            .{ .count = arity.required, .tag = id_req },
+            .{ .count = arity.optional, .tag = id_opt },
+            .{ .count = @intFromBool(arity.has_rest and !arity.forwards), .tag = id_rest },
+            .{ .count = arity.post, .tag = id_req },
         };
         for (positional) |group| {
             for (0..group.count) |_| {
                 const name = localName(rt, seq.get(), local_idx);
                 local_idx += 1;
-                try pushParam(rt, out.get(), group.tag, name);
+                try pushParam(rt, out.get(), rt.id2sym(group.tag), name);
             }
         }
 
         if (arity.forwards) {
-            try pushParam(rt, out.get(), sym_rest, Value.fromSymbolId(try rt.intern("*")));
-            try pushParam(rt, out.get(), sym_keyrest, Value.fromSymbolId(try rt.intern("**")));
-            try pushParam(rt, out.get(), sym_block, Value.fromSymbolId(try rt.intern("&")));
+            const id_star = try rt.intern("*");
+            const id_dstar = try rt.intern("**");
+            const id_amp = try rt.intern("&");
+            try pushParam(rt, out.get(), rt.id2sym(id_rest), rt.id2sym(id_star));
+            try pushParam(rt, out.get(), rt.id2sym(id_keyrest), rt.id2sym(id_dstar));
+            try pushParam(rt, out.get(), rt.id2sym(id_block), rt.id2sym(id_amp));
             return;
         }
 
@@ -810,17 +815,20 @@ pub const RMethod = struct {
             const name = localName(rt, seq.get(), local_idx) orelse Value.qnil;
             local_idx += 1;
             const j = std.mem.indexOfScalar(Value, seq.get().cast(RISeq).kwNameSlice(), name) orelse continue;
-            try pushParam(rt, out.get(), if (arity.kwRequiredAt(j)) sym_keyreq else sym_key, name);
+            try pushParam(rt, out.get(), rt.id2sym(if (arity.kwRequiredAt(j)) id_keyreq else id_key), name);
         }
 
         if (arity.kw_rest) {
-            try pushParam(rt, out.get(), sym_keyrest, localName(rt, seq.get(), local_idx));
+            try pushParam(rt, out.get(), rt.id2sym(id_keyrest), localName(rt, seq.get(), local_idx));
             local_idx += 1;
         } else if (arity.no_keywords) {
-            try pushParam(rt, out.get(), sym_nokey, null);
+            try pushParam(rt, out.get(), rt.id2sym(id_nokey), null);
         }
-        if (arity.no_block) try pushParam(rt, out.get(), Value.fromSymbolId(try rt.intern("noblock")), null);
-        if (arity.has_block) try pushParam(rt, out.get(), sym_block, localName(rt, seq.get(), local_idx));
+        if (arity.no_block) {
+            const id_noblock = try rt.intern("noblock");
+            try pushParam(rt, out.get(), rt.id2sym(id_noblock), null);
+        }
+        if (arity.has_block) try pushParam(rt, out.get(), rt.id2sym(id_block), localName(rt, seq.get(), local_idx));
     }
 
     /// The parameter's name, or null for one the compiler named itself.
@@ -828,7 +836,7 @@ pub const RMethod = struct {
         const ids = iseq.cast(RISeq).localIds();
         if (index >= ids.len) return null;
         if (std.mem.startsWith(u8, rt.id2name(ids[index]), "%")) return null;
-        return Value.fromSymbolId(ids[index]);
+        return rt.id2sym(ids[index]);
     }
 
     fn getParameters(rt: *Runtime, recv: Value) runtime.Error!Value {
@@ -838,8 +846,8 @@ pub const RMethod = struct {
         const held = scope.holdRef(recv);
         const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
 
-        const sym_req = Value.fromSymbolId(try rt.intern("req"));
-        const sym_rest = Value.fromSymbolId(try rt.intern("rest"));
+        const id_req = try rt.intern("req");
+        const id_rest = try rt.intern("rest");
 
         // Read after the allocations above: they move the entry.
         const def = held.get().cast(RMethodObj).entry.cast(RMethod).body();
@@ -853,15 +861,15 @@ pub const RMethod = struct {
         if (ar >= 0) {
             var i: usize = 0;
             while (i < @as(usize, @intCast(ar))) : (i += 1) {
-                try pushParam(rt, out.get(), sym_req, null);
+                try pushParam(rt, out.get(), rt.id2sym(id_req), null);
             }
         } else {
             const req_count: usize = @intCast(-ar - 1);
             var i: usize = 0;
             while (i < req_count) : (i += 1) {
-                try pushParam(rt, out.get(), sym_req, null);
+                try pushParam(rt, out.get(), rt.id2sym(id_req), null);
             }
-            try pushParam(rt, out.get(), sym_rest, null);
+            try pushParam(rt, out.get(), rt.id2sym(id_rest), null);
         }
 
         return out.get();
@@ -1081,7 +1089,7 @@ pub const RCRef = struct {
     }
 
     fn crefVisibility(rt: *Runtime, self: Value) Error!Value {
-        return Value.fromSymbolId(try rt.intern(@tagName(self.cast(RCRef).visibility)));
+        return rt.id2sym(try rt.intern(@tagName(self.cast(RCRef).visibility)));
     }
 
     /// The *lexically* enclosing scope — `class A; class B` walks B to A — not the
@@ -1398,7 +1406,7 @@ pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: 
                 .ractor = owner,
             } }, .public);
         }
-        return id.toValue();
+        return rt.id2sym(id);
     }
     if (body.get().isLayout(.bound_method)) {
         const mobj = body.get();
@@ -1418,7 +1426,7 @@ pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: 
             const m = body.get();
             try rt.defineEntry(sclass.get(), id, .{ .existing = .{ .def = m.cast(RMethodObj).entry.cast(RMethod).def } }, .public);
         }
-        return id.toValue();
+        return rt.id2sym(id);
     }
     return rt.raisef(
         rt.eTypeError,

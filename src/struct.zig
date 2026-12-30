@@ -86,7 +86,7 @@ pub fn primDefine(rt: *Runtime, klass: Value, members: Value, writers: Value) Er
     const add_writers = writers.isTruthy();
     var i: usize = 0;
     while (i < mems.get().cast(RArray).len()) : (i += 1) {
-        const id = (try mems.get().cast(RArray).get(@intCast(i))).toSymbolId();
+        const id = try rt.symToId(try mems.get().cast(RArray).get(@intCast(i)));
         try rt.defineEntry(cls.get(), id, .{ .struct_access = .{ .kind = .struct_aref, .index = @intCast(i) } }, .public);
 
         if (add_writers) {

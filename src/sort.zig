@@ -170,7 +170,7 @@ fn NativeTimsort(comptime kind: FastKind, comptime has_vals: bool) type {
                 .fixnum => a.toInt() < b.toInt(),
                 .float => a.floatValue() < b.floatValue(),
                 .string => std.mem.order(u8, a.cast(RString).slice(), b.cast(RString).slice()) == .lt,
-                .symbol => std.mem.order(u8, self.rt.id2name(a.toSymbolId()), self.rt.id2name(b.toSymbolId())) == .lt,
+                .symbol => std.mem.order(u8, self.rt.symName(a), self.rt.symName(b)) == .lt,
                 .none => unreachable,
             };
         }

@@ -173,13 +173,13 @@ pub fn builtinDirEntries(rt: *Runtime, target: Value, quiet: Value, types: Value
     for (names.items) |n| {
         if (types.isTruthy()) {
             if (std.mem.eql(u8, n.name, ".") or std.mem.eql(u8, n.name, "..")) continue;
-            const sym = Value.fromSymbolId(try rt.intern(kindName(n.kind)));
+            const sym_id = try rt.intern(kindName(n.kind));
             const inner = rt.newScope();
             defer inner.release();
             const pair = inner.holdRef(try RArray.init(rt, 2, rt.cArray));
             const str = try rt.newString(n.name);
             try pair.get().cast(RArray).push(rt, str);
-            try pair.get().cast(RArray).push(rt, sym);
+            try pair.get().cast(RArray).push(rt, rt.id2sym(sym_id));
             try out.get().cast(RArray).push(rt, pair.get());
         } else {
             const str = try rt.newString(n.name);
