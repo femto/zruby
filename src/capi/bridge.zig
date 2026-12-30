@@ -1352,7 +1352,8 @@ pub export fn rb_call_super(argc: c_int, argv: ?[*]const usize) callconv(.c) usi
     const blk = rt.vm.cextBlock();
     const m = cur_method.cast(RMethod);
     const start = rt.superStartInChain(rt.classOf(recv), cur_method) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
-    const super_entry = rt.findInstanceMethod(start, m.name) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
+    const found = rt.findInstanceMethod(start, m.name) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
+    const super_entry = unwrap(rt, rt.superCallee(rt.classOf(recv), start, found));
 
     return toC(rt, unwrap(rt, callSuperCArgs(rt, super_entry, m.name, recv, cArgs(argc, argv), blk)));
 }
@@ -3044,6 +3045,16 @@ fn unwrapEncIndex(rt: *Runtime, res: Error!encoding.Index) encoding.Index {
     return res catch |err| raiseErr(rt, err);
 }
 
+/// `ENCODING_SET`: sets `obj`'s encoding index, raising for one that names no
+/// encoding rather than leaving the old one.
+pub export fn rb_enc_set_index(c_obj: usize, idx: c_int) callconv(.c) void {
+    const rt = getActiveRuntime();
+    const obj = toVal(rt, c_obj);
+    if (obj.isFrozen()) raiseErr(rt, rt.raiseFrozen(obj));
+    if (idx < 0 or idx >= encoding.count) raiseErr(rt, rt.raisef(rt.eEncodingError, "encoding index out of bound: {d}", .{idx}));
+    _ = rb_enc_associate_index(c_obj, idx);
+}
+
 pub export fn rb_enc_associate_index(c_obj: usize, idx: c_int) callconv(.c) usize {
     const rt = getActiveRuntime();
     const obj = toVal(rt, c_obj);
@@ -4223,11 +4234,17 @@ pub export fn rb_big2ull(c_val: usize) callconv(.c) c_ulonglong {
     return rb_num2ull(c_val);
 }
 
-/// `mod <= arg`: Qtrue when `mod` is `arg` or inherits from it, Qfalse when `arg`
-/// inherits from `mod`, Qnil when they are unrelated.
+/// `mod <= arg`, without dispatching a `<=` either may override: Qtrue when `mod`
+/// is `arg` or inherits from it, Qfalse when `arg` inherits from `mod`, Qnil when
+/// they are unrelated.
 pub export fn rb_class_inherited_p(c_mod: usize, c_arg: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_mod), "<=", &.{toVal(rt, c_arg)})));
+    const mod = toVal(rt, c_mod);
+    const arg = toVal(rt, c_arg);
+    if (!arg.isClass() and !arg.isModule()) raiseErr(rt, rt.raiseWith(rt.eTypeError, "compared with non class/module"));
+    if (mod == arg or rt.inheritsFrom(mod, arg)) return Value.qtrue.raw();
+    if (rt.inheritsFrom(arg, mod)) return hp.c_qfalse;
+    return Value.qnil.raw();
 }
 
 pub export fn rb_enc_str_asciicompat_p(c_str: usize) callconv(.c) c_int {
@@ -4338,33 +4355,37 @@ pub export fn zruby_struct_define(name: ?[*:0]const u8, argc: c_int, members: [*
     defer scope.release();
     const n: usize = @intCast(argc);
     const head = scope.holdRef(if (name) |nm| unwrap(rt, rt.newString(std.mem.span(nm))) else Value.qnil);
-    var args: [65]Value = undefined;
-    var i: usize = 0;
-    if (name != null) {
-        args[0] = head.get();
-        i = 1;
-    }
+    const first: usize = @intFromBool(name != null);
+    // Freed before anything raises: raising leaves this function by longjmp.
+    const args = rt.mem.alloc(Value, first + n) catch |err| raiseErr(rt, err);
     // Symbols are immediates, so nothing below moves `head`.
-    for (members[0..n]) |m| {
-        args[i] = rt.id2sym(unwrapSym(rt, rt.intern(std.mem.span(m))));
-        i += 1;
+    for (members[0..n], args[first..]) |m, *arg| {
+        const id = rt.intern(std.mem.span(m)) catch |err| {
+            rt.mem.free(args);
+            raiseErr(rt, err);
+        };
+        arg.* = rt.id2sym(id);
     }
     if (name != null) args[0] = head.get();
-    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, rb_cStruct), "new", args[0..i])));
+    const result = rt.callRuby(toVal(rt, rb_cStruct), "new", args);
+    rt.mem.free(args);
+    return toC(rt, unwrap(rt, result));
 }
 
-/// How many members struct class `c_klass` has, for `rb_struct_new`.
+/// How many members struct class `c_klass` has, which is how many values
+/// `rb_struct_new` reads: from the class itself, not a `members` it may override.
 pub export fn zruby_struct_size(c_klass: usize) callconv(.c) c_long {
     const rt = getActiveRuntime();
-    const members = unwrap(rt, rt.callRuby(toVal(rt, c_klass), "members", &.{}));
+    const klass = toVal(rt, c_klass);
+    const members = @import("../struct.zig").membersOf(rt, klass) orelse
+        raiseErr(rt, rt.raisef(rt.eTypeError, "{s} is not a struct class", .{rt.nameOfClassOf(klass)}));
     return @intCast(members.cast(RArray).len());
 }
 
-/// `klass.new(*values)` for `rb_struct_new`.
+/// An instance of `c_klass` for `rb_struct_new`, allocated and initialized as
+/// `rb_class_new_instance` does, not through a `new` the class may override.
 pub export fn zruby_struct_new(c_klass: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
-    const rt = getActiveRuntime();
-    const new_id = unwrapSym(rt, rt.intern("new"));
-    return toC(rt, unwrap(rt, dispatchCArgs(rt, new_id, toVal(rt, c_klass), cArgs(argc, argv), .qnil)));
+    return rb_class_new_instance(argc, argv, c_klass);
 }
 
 /// `st[idx]`

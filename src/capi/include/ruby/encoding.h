@@ -105,7 +105,8 @@ int rb_enc_get_index(VALUE obj);
 #define ENCODING_GET(obj) rb_enc_get_index(obj)
 #endif
 #define ENCODING_GET_INLINED(obj) rb_enc_get_index(obj)
-#define RB_ENCODING_SET(obj, i) ((void)rb_enc_associate_index((obj), (i)))
+void rb_enc_set_index(VALUE obj, int encindex);
+#define RB_ENCODING_SET(obj, i) rb_enc_set_index((obj), (i))
 #define ENCODING_SET(obj, i) RB_ENCODING_SET((obj), (i))
 long rb_enc_strlen(const char *p, const char *e, rb_encoding *enc);
 VALUE rb_external_str_new_with_enc(const char *ptr, long len, const rb_encoding *eenc);

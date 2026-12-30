@@ -41,9 +41,9 @@ class Regexp
   # @frozen
   #: (?freeze: bool?) -> self
   def clone freeze: nil
-    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
     if ::Regexp.equal?(self.class)
-      raise ArgumentError, "can't unfreeze Regexp" if freeze == false
+      raise ArgumentError, "can't unfreeze Regexp" if false.equal?(freeze)
       return self
     end
     d = __copy
@@ -54,7 +54,7 @@ class Regexp
     else
       Primitive.send d, :initialize_clone, self, freeze: freeze
     end
-    d.freeze if freeze == true || (freeze.nil? && frozen?)
+    d.freeze if true.equal?(freeze) || (freeze.nil? && frozen?)
     d
   end
 

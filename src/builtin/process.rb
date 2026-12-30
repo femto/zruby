@@ -21,13 +21,13 @@ module Process
     # @frozen
     #: () -> Integer
     def to_i
-      @status
+      bits
     end
 
     # @frozen
     #: () -> String
     def to_s
-      out = "pid #{@pid}"
+      out = "pid #{@pid || 0}"
       if stopped?
         out << " stopped " << signal_text(stopsig)
       elsif signaled?
@@ -42,50 +42,51 @@ module Process
     # @frozen
     #: () -> String
     def inspect
-      "#<Process::Status: #{to_s}>"
+      name = Primitive.rb_obj_class(self).name
+      @pid.nil? ? "#<#{name}: uninitialized>" : "#<#{name}: #{to_s}>"
     end
 
     # @frozen
     #: () -> bool
     def coredump?
-      signaled? && (@status & 0x80) != 0
+      signaled? && (bits & 0x80) != 0
     end
 
     # @frozen
     #: () -> bool
     def exited?
-      (@status & 0x7f) == 0
+      (bits & 0x7f) == 0
     end
 
     # @frozen
     #: () -> Integer?
     def exitstatus
-      exited? ? ((@status >> 8) & 0xff) : nil
+      exited? ? ((bits >> 8) & 0xff) : nil
     end
 
     # @frozen
     #: () -> bool
     def signaled?
-      s = @status & 0x7f
+      s = bits & 0x7f
       s != 0 && s != 0x7f
     end
 
     # @frozen
     #: () -> Integer?
     def termsig
-      signaled? ? (@status & 0x7f) : nil
+      signaled? ? (bits & 0x7f) : nil
     end
 
     # @frozen
     #: () -> bool
     def stopped?
-      (@status & 0xff) == 0x7f
+      (bits & 0xff) == 0x7f
     end
 
     # @frozen
     #: () -> Integer?
     def stopsig
-      stopped? ? ((@status >> 8) & 0xff) : nil
+      stopped? ? ((bits >> 8) & 0xff) : nil
     end
 
     # @frozen
@@ -95,6 +96,12 @@ module Process
     end
 
     private
+
+    # The wait status, 0 for an uninitialized one, as Ruby reads it.
+    #: () -> Integer
+    def bits
+      @status || 0
+    end
 
     #: (Integer) -> String
     def signal_text sig

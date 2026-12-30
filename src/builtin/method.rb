@@ -389,7 +389,7 @@ class Method
   # @frozen
   #: (?freeze: bool?) -> self
   def clone freeze: nil
-    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
     d = Primitive.rb_method_dup self
     Primitive.rb_obj_init_copy d, self
     Primitive.rb_obj_clone_singleton_class d, self
@@ -398,7 +398,7 @@ class Method
     else
       Primitive.send d, :initialize_clone, self, freeze: freeze
     end
-    d.freeze if freeze == true || (freeze.nil? && frozen?)
+    d.freeze if true.equal?(freeze) || (freeze.nil? && frozen?)
     d
   end
 end
@@ -416,7 +416,7 @@ class UnboundMethod
   # @frozen
   #: (?freeze: bool?) -> self
   def clone freeze: nil
-    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
     d = Primitive.rb_method_dup self
     Primitive.rb_obj_init_copy d, self
     Primitive.rb_obj_clone_singleton_class d, self
@@ -425,7 +425,7 @@ class UnboundMethod
     else
       Primitive.send d, :initialize_clone, self, freeze: freeze
     end
-    d.freeze if freeze == true || (freeze.nil? && frozen?)
+    d.freeze if true.equal?(freeze) || (freeze.nil? && frozen?)
     d
   end
 end

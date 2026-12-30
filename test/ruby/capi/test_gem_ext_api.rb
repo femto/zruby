@@ -278,4 +278,114 @@ class TestCGemExtAPI < ZRuby::TestCase
       [false, Ractor::Error]
     OUT
   end
+
+  # The C entry points take the class's real structure, not methods it overrides.
+  def test_struct_and_class_api_ignore_overrides
+    res = run_with_extension("overrideapi", <<~C, <<~'RUBY')
+      #include <ruby.h>
+      #include <ruby/encoding.h>
+      static VALUE o_new(VALUE self, VALUE klass) { return rb_struct_new(klass, INT2FIX(1), INT2FIX(2)); }
+      static VALUE o_wide(VALUE self) {
+        VALUE k = rb_struct_define(NULL,
+          "m00","m01","m02","m03","m04","m05","m06","m07","m08","m09","m10","m11","m12","m13","m14","m15",
+          "m16","m17","m18","m19","m20","m21","m22","m23","m24","m25","m26","m27","m28","m29","m30","m31",
+          "m32","m33","m34","m35","m36","m37","m38","m39","m40","m41","m42","m43","m44","m45","m46","m47",
+          "m48","m49","m50","m51","m52","m53","m54","m55","m56","m57","m58","m59","m60","m61","m62","m63",
+          "m64","m65", NULL);
+        return rb_struct_new(k,
+          INT2FIX(0),INT2FIX(1),INT2FIX(2),INT2FIX(3),INT2FIX(4),INT2FIX(5),INT2FIX(6),INT2FIX(7),
+          INT2FIX(8),INT2FIX(9),INT2FIX(10),INT2FIX(11),INT2FIX(12),INT2FIX(13),INT2FIX(14),INT2FIX(15),
+          INT2FIX(16),INT2FIX(17),INT2FIX(18),INT2FIX(19),INT2FIX(20),INT2FIX(21),INT2FIX(22),INT2FIX(23),
+          INT2FIX(24),INT2FIX(25),INT2FIX(26),INT2FIX(27),INT2FIX(28),INT2FIX(29),INT2FIX(30),INT2FIX(31),
+          INT2FIX(32),INT2FIX(33),INT2FIX(34),INT2FIX(35),INT2FIX(36),INT2FIX(37),INT2FIX(38),INT2FIX(39),
+          INT2FIX(40),INT2FIX(41),INT2FIX(42),INT2FIX(43),INT2FIX(44),INT2FIX(45),INT2FIX(46),INT2FIX(47),
+          INT2FIX(48),INT2FIX(49),INT2FIX(50),INT2FIX(51),INT2FIX(52),INT2FIX(53),INT2FIX(54),INT2FIX(55),
+          INT2FIX(56),INT2FIX(57),INT2FIX(58),INT2FIX(59),INT2FIX(60),INT2FIX(61),INT2FIX(62),INT2FIX(63),
+          INT2FIX(64),INT2FIX(65));
+      }
+      static VALUE o_inherited(VALUE self, VALUE a, VALUE b) { return rb_class_inherited_p(a, b); }
+      static VALUE o_encset(VALUE self, VALUE s, VALUE i) { ENCODING_SET(s, NIL_P(i) ? rb_utf8_encindex() : NUM2INT(i)); return rb_enc_from_encoding(rb_enc_get(s)); }
+      void Init_overrideapi(void) {
+        VALUE m = rb_define_module("OverrideAPI");
+        rb_define_module_function(m, "new", o_new, 1);
+        rb_define_module_function(m, "wide", o_wide, 0);
+        rb_define_module_function(m, "inherited", o_inherited, 2);
+        rb_define_module_function(m, "encset", o_encset, 2);
+      }
+    C
+      Pair = Struct.new(:a, :b) do
+        def self.members = [:only]
+        def self.new(*) = :replaced
+      end
+      p OverrideAPI.new(Pair).to_a
+      w = OverrideAPI.wide
+      p [w.size, w.m00, w.m65]
+      class Sneaky; def self.<=(other) = :spoofed; end
+      p [OverrideAPI.inherited(Sneaky, Object), OverrideAPI.inherited(Object, Sneaky), (OverrideAPI.inherited(Sneaky, 1) rescue $!.class)]
+      p OverrideAPI.encset("x".b, nil)
+      p((OverrideAPI.encset(+"x", 9999) rescue $!.class))
+    RUBY
+    assert_equal <<~OUT, res
+      [1, 2]
+      [66, 0, 65]
+      [true, false, TypeError]
+      #<Encoding:UTF-8>
+      EncodingError
+    OUT
+  end
+
+  # rb_call_super from a C method in a module that sits in the ancestors twice
+  # moves on past the second copy, as a Ruby super does.
+  def test_call_super_through_a_module_twice
+    res = run_with_extension("supertwice", <<~C, <<~'RUBY')
+      #include <ruby.h>
+      static VALUE t_hi(int argc, VALUE *argv, VALUE self) {
+        long d = argc > 0 ? NUM2LONG(argv[0]) : 0;
+        if (d > 5) return ID2SYM(rb_intern("loop"));
+        VALUE next = LONG2NUM(d + 1);
+        return rb_ary_unshift(rb_call_super(1, &next), ID2SYM(rb_intern("twice")));
+      }
+      void Init_supertwice(void) {
+        VALUE m = rb_define_module("SuperTwice");
+        rb_define_method(m, "hi", t_hi, -1);
+      }
+    C
+      module SuperBase; def hi(d = 0) = [:base, d]; end
+      class Top; include SuperBase; end
+      class Bottom < Top; include SuperTwice; end
+      Top.include(SuperTwice)
+      p Bottom.new.hi
+    RUBY
+    assert_equal "[:twice, :twice, :base, 2]\n", res
+  end
+
+  # What a frozen-shareable object's C struct holds, as its mark function reports
+  # it, has to be shareable too.
+  def test_frozen_shareable_data_checks_what_it_marks
+    res = run_with_extension("markeddata", <<~C, <<~'RUBY')
+      #include <ruby.h>
+      static void holder_mark(void *p) { rb_gc_mark(*(VALUE *)p); }
+      static const rb_data_type_t holder_type = {
+        .wrap_struct_name = "holder",
+        .function = { .dmark = holder_mark, .dfree = RUBY_DEFAULT_FREE },
+        .flags = RUBY_TYPED_FROZEN_SHAREABLE,
+      };
+      static VALUE h_new(VALUE self, VALUE held) {
+        VALUE *slot;
+        VALUE obj = TypedData_Make_Struct(rb_cObject, VALUE, &holder_type, slot);
+        RB_OBJ_WRITE(obj, slot, held);
+        return obj;
+      }
+      void Init_markeddata(void) {
+        rb_define_module_function(rb_define_module("MarkedData"), "new", h_new, 1);
+      }
+    C
+      p Ractor.shareable?(MarkedData.new(+"mutable").freeze)
+      p Ractor.shareable?(MarkedData.new("frozen".freeze).freeze)
+      held = +"made shareable"
+      Ractor.make_shareable(MarkedData.new(held))
+      p held.frozen?
+    RUBY
+    assert_equal "false\ntrue\ntrue\n", res
+  end
 end

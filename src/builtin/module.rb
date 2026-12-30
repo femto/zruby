@@ -135,10 +135,11 @@ class Module
   # @frozen
   #: (*untyped) -> Array
   def attr *names
-    if names.size == 2 && (names[1] == true || names[1] == false)
-      return names[1] ? attr_accessor(names[0]) : attr_reader(names[0])
+    # The caller's `private` or `protected` applies, as it does to `attr_reader`.
+    if names.size == 2 && (true.equal?(names[1]) || false.equal?(names[1]))
+      return Primitive.rb_mod_attr(self, [names[0]], names[1], Primitive.rb_caller_cref)
     end
-    attr_reader(*names)
+    Primitive.rb_mod_attr(self, names, false, Primitive.rb_caller_cref)
   end
 
   # @frozen
@@ -203,7 +204,7 @@ class Module
   # @frozen
   #: () -> Array
   def included_modules
-    ancestors.reject { |m| m.equal?(self) || ::Class === m }
+    Primitive.rb_mod_ancestors(self).reject { |m| m.equal?(self) || ::Class.equal?(Primitive.rb_obj_class(m)) }
   end
 
   # @frozen

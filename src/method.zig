@@ -941,7 +941,8 @@ pub fn primitiveMethodDup(rt: *Runtime, m_in: Value) Error!Value {
     defer scope.release();
     const m = scope.holdRef(m_in);
     const src = m.get().cast(RMethodObj);
-    return RMethodObj.init(rt, m.get().header().class, src.recv, src.klass, src.owner, src.entry);
+    // The real class: a singleton class of `m` stays with `m`.
+    return RMethodObj.init(rt, rt.realClassOf(m.get()), src.recv, src.klass, src.owner, src.entry);
 }
 
 /// A lexical scope, in the sense constant lookup means it: the chain of `class` and

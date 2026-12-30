@@ -46,4 +46,12 @@ class TestForkHookAndStatus < ZRuby::TestCase
     assert_equal "pid #{pid} exit 3", $?.to_s
     assert_equal "#<Process::Status: pid #{pid} exit 3>", $?.inspect
   end
+
+  class MyStatus < Process::Status; end
+
+  def test_an_uninitialized_status
+    assert_equal "#<Process::Status: uninitialized>", Process::Status.allocate.inspect
+    assert_equal "#<TestForkHookAndStatus::MyStatus: uninitialized>", MyStatus.allocate.inspect
+    assert_equal "pid 0 exit 0", Process::Status.allocate.to_s
+  end
 end

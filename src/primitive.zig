@@ -550,6 +550,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_mod_dup", @import("class.zig").RClass.primitiveModDup, .top),
     Builtin.of("rb_mod_init_copy", @import("class.zig").RClass.primitiveModInitCopy, .top),
     Builtin.of("rb_mod_include_module", @import("class.zig").RClass.primitiveModIncludeModule, .top),
+    Builtin.of("rb_mod_attr", @import("class.zig").RClass.primModAttr, .initOne(.array)),
+    Builtin.of("rb_mod_ancestors", @import("class.zig").RClass.modAncestors, .initOne(.array)),
     Builtin.of("rb_mod_deprecate_constant", @import("class.zig").RClass.primitiveModDeprecateConstant, .top),
     Builtin.of("rb_autoload", @import("class.zig").RClass.primitiveAutoload, .top),
     Builtin.of("rb_autoload_path", @import("class.zig").RClass.primitiveAutoloadPath, .top),

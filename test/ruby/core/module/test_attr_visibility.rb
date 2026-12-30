@@ -39,4 +39,16 @@ class TestAttrVisibility < ZRuby::TestCase
     Opened.send(:attr_writer, :sent)
     assert_equal [:outside, :sent=], Opened.public_instance_methods(false).sort
   end
+
+  class ThroughAttr
+    private
+
+    attr :hidden
+    attr :hidden_rw, true
+  end
+
+  # `attr` is written in Ruby, so it passes its caller's scope along.
+  def test_attr_takes_the_scope_visibility
+    assert_equal [:hidden, :hidden_rw, :hidden_rw=], ThroughAttr.private_instance_methods(false).sort
+  end
 end

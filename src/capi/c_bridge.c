@@ -380,30 +380,30 @@ extern long zruby_struct_size(VALUE klass);
 extern VALUE zruby_struct_new(VALUE klass, int argc, const VALUE *argv);
 
 /* `Struct.new(name, *members)`, members as C strings ending at NULL; an anonymous
- * class when `name` is NULL. */
+ * class when `name` is NULL. The buffers are on the stack, sized to the call, so
+ * nothing leaks when Ruby raises out of it. */
 VALUE rb_struct_define(const char *name, ...) {
-    const char *members[64];
-    int argc = 0;
     va_list ap;
     va_start(ap, name);
-    const char *member;
-    while (argc < 64 && (member = va_arg(ap, const char *)) != NULL) {
-        members[argc++] = member;
-    }
+    int argc = 0;
+    while (va_arg(ap, const char *) != NULL) argc++;
+    va_end(ap);
+
+    const char *members[argc > 0 ? argc : 1];
+    va_start(ap, name);
+    for (int i = 0; i < argc; i++) members[i] = va_arg(ap, const char *);
     va_end(ap);
     return zruby_struct_define(name, argc, members);
 }
 
-/* `klass.new(*values)`, one value per member. */
+/* An instance of struct class `klass`, one value per member, built as
+ * `rb_class_new_instance` builds one. */
 VALUE rb_struct_new(VALUE klass, ...) {
     long n = zruby_struct_size(klass);
-    if (n > 64) n = 64;
-    VALUE argv[64];
+    VALUE argv[n > 0 ? n : 1];
     va_list ap;
     va_start(ap, klass);
-    for (long i = 0; i < n; i++) {
-        argv[i] = va_arg(ap, VALUE);
-    }
+    for (long i = 0; i < n; i++) argv[i] = va_arg(ap, VALUE);
     va_end(ap);
     return zruby_struct_new(klass, (int)n, argv);
 }
@@ -637,6 +637,7 @@ extern void rb_str_to_inum(void);
 extern void rb_hash(void);
 extern void rb_ary_freeze(void);
 extern void rb_hash_freeze(void);
+extern void rb_enc_set_index(void);
 extern void rb_int_positive_pow(void);
 extern void rb_big2ll(void);
 extern void rb_big2ull(void);
@@ -1528,6 +1529,7 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_hash,
     (void *)rb_ary_freeze,
     (void *)rb_hash_freeze,
+    (void *)rb_enc_set_index,
     (void *)rb_int_positive_pow,
     (void *)rb_big2ll,
     (void *)rb_big2ull,

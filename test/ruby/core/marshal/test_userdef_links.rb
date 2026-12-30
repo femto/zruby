@@ -10,7 +10,7 @@ class TestMarshalUserdefLinks < ZRuby::TestCase
     assert_equal [t, "x", t], Marshal.load(Marshal.dump([t, "x", t]))
   end
 
-  # The bytes `ruby -e 'print Marshal.dump([Time.utc(2020, 1, 2, 3, 4, 5), "UTC", _])'` writes.
+  # The bytes `ruby -e 't = Time.utc(2020, 1, 2, 3, 4, 5); print Marshal.dump([t, "UTC", t])'` writes.
   def test_loads_links_written_by_ruby
     bytes = "\x04\b[\bIu:\tTime\rC\x00\x1E\xC0\x00\x00P\x10\x06:\tzoneI\"\bUTC\x06:\x06EFI\"\bUTC\x06;\aF@\a".b
     t, zone, again = Marshal.load(bytes)

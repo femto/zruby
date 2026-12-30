@@ -1627,6 +1627,32 @@ pub const RClass = extern struct {
     /// `.ivar_get` or `.ivar_set` entry, whose whole body is the `@`-prefixed slot — so
     /// the call site touches the slot instead of entering a method.
     fn defineAttrs(rt: *Runtime, recv: Value, args: []const Value, read: bool, write: bool) Error!Value {
+        return defineAttrsWith(rt, recv, args, read, write, callerScopeVisibility(rt, recv));
+    }
+
+    /// `Primitive.rb_mod_attr(mod, names, write, cref)`: `Module#attr`, a Ruby method,
+    /// passes the scope that called it, whose `private` the attrs take.
+    pub fn primModAttr(rt: *Runtime, recv: Value, names: Value, write: Value, cref: Value) Error!Value {
+        const visibility = scopeVisibility(rt, cref, recv);
+        const scope = rt.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(recv);
+        const held = scope.holdRef(names);
+        const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
+        // One name at a time: defining allocates, which can move the Array's buffer.
+        var i: usize = 0;
+        while (i < held.get().cast(RArray).len()) : (i += 1) {
+            const one = [_]Value{held.get().cast(RArray).slice()[i]};
+            const defined = scope.holdRef(try defineAttrsWith(rt, cls.get(), &one, true, write.isTruthy(), visibility));
+            var j: usize = 0;
+            while (j < defined.get().cast(RArray).len()) : (j += 1) {
+                try out.get().cast(RArray).push(rt, defined.get().cast(RArray).slice()[j]);
+            }
+        }
+        return out.get();
+    }
+
+    fn defineAttrsWith(rt: *Runtime, recv: Value, args: []const Value, read: bool, write: bool, visibility: RMethod.Visibility) Error!Value {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
 
         // `recv` is held: interning each name allocates, which can move the class out
@@ -1635,7 +1661,6 @@ pub const RClass = extern struct {
         const scope = rt.newScope();
         defer scope.release();
         const cls = scope.holdRef(recv);
-        const visibility = callerScopeVisibility(rt, recv);
         const out = scope.holdRef(try RArray.init(rt, args.len, rt.cArray));
 
         for (args) |a| {
@@ -1672,7 +1697,11 @@ pub const RClass = extern struct {
     /// `target`, or there is no Ruby caller.
     fn callerScopeVisibility(rt: *Runtime, target: Value) RMethod.Visibility {
         if (rt.vm.ec.fp == null) return .public;
-        const cref = rt.vm.callerCref();
+        return scopeVisibility(rt, rt.vm.callerCref(), target);
+    }
+
+    /// What scope `cref` makes a method defined on `target`.
+    fn scopeVisibility(rt: *Runtime, cref: Value, target: Value) RMethod.Visibility {
         // The top-level scope is open on Object, but its self is main.
         if (!cref.isCref() or cref == rt.top_cref) return .public;
         const c = cref.cast(RCRef);

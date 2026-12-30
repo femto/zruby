@@ -1003,6 +1003,23 @@ fn pushChildren(rt: *Runtime, v: Value, stack: *std.ArrayList(Value), comptime p
             }
         },
         .match_data => try stack.appendSlice(rt.mem, &.{ v.cast(RMatchData).str, v.cast(RMatchData).regexp }),
+        // Only a frozen-shareable typed data gets here: what its C struct holds, as
+        // its mark function reports it, must be shareable too.
+        .data => {
+            const Collect = struct {
+                rt: *Runtime,
+                stack: *std.ArrayList(Value),
+                failed: bool = false,
+                fn f(c: *@This(), slot: *Value) void {
+                    c.stack.append(c.rt.mem, slot.*) catch {
+                        c.failed = true;
+                    };
+                }
+            };
+            var refs: Collect = .{ .rt = rt, .stack = stack };
+            data_mod.RData.forEachReference(v, &refs, Collect.f, false);
+            if (refs.failed) return error.OutOfMemory;
+        },
         else => {},
     }
 }
