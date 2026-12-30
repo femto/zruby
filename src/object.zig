@@ -156,6 +156,44 @@ pub const Atom = enum {
 
 pub const Atoms = std.EnumSet(Atom);
 
+/// What an Array, a Set, or a Hash's keys or values hold: a small lattice, with `empty`
+/// at the bottom and `any` at the top. It is an upper bound, so removing the only String
+/// from an `any` collection leaves it `any` until the collection is empty.
+pub const ElementKind = enum(u8) {
+    empty,
+    /// Fixnums only: a bignum is `any`.
+    integer,
+    float,
+    /// Subclasses of String too.
+    string,
+    symbol,
+    /// Mixed, or something without a kind of its own.
+    any,
+
+    pub inline fn of(v: Value) ElementKind {
+        if (v.isFixnum()) return .integer;
+        if (v.isFlonum()) return .float;
+        if (v.isStaticSymbol()) return .symbol;
+        if (!v.isHeapObject()) return .any;
+        return switch (v.header().bits.layout) {
+            .float => .float,
+            .string => .string,
+            .symbol => .symbol,
+            else => .any,
+        };
+    }
+
+    pub inline fn join(a: ElementKind, b: ElementKind) ElementKind {
+        if (a == b or b == .empty) return a;
+        return if (a == .empty) b else .any;
+    }
+
+    /// The kind of a collection of kind `self` once `v` is in it.
+    pub inline fn with(self: ElementKind, v: Value) ElementKind {
+        return if (self == .any) .any else self.join(.of(v));
+    }
+};
+
 const falsy: Atoms = .initMany(&.{ .nil, .false_ });
 
 /// What the compiler knows about a value: its representation, as atoms a guard can
@@ -463,6 +501,7 @@ pub const ObjectHeader = extern struct {
         bignum: bitpack struct(u16) { negative: u1, _rest: u15 = 0 },
         block: bitpack struct(u16) { lambda: u1 = 0, proc: u1 = 0, isolated: u1 = 0, symbol_proc: u1 = 0, _rest: u12 = 0 },
         data: bitpack struct(u16) { cext: u1 = 0, user_flags: u15 = 0 },
+        array: bitpack struct(u16) { elements: ElementKind, _rest: u8 = 0 },
     };
 
     comptime {
@@ -1588,6 +1627,11 @@ pub fn setSharedBuffer(v: Value, shared: bool) void {
 /// Its own byte, so setting a flag can't clobber a shape another Ractor is storing.
 fn flagsByte(v: Value) *u8 {
     return @ptrCast(@as([*]u8, @ptrCast(&v.header().bits)) + @bitOffsetOf(ObjectHeader.Bits, "flags") / 8);
+}
+
+/// Its own byte for the same reason as `flagsByte`.
+pub inline fn elementKindByte(header: *ObjectHeader) *ElementKind {
+    return @ptrCast(@as([*]u8, @ptrCast(&header.bits)) + @bitOffsetOf(ObjectHeader.Bits, "payload") / 8);
 }
 
 pub fn hasFinalizer(v: Value) bool {
