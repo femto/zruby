@@ -2458,7 +2458,7 @@ pub const VM = struct {
                 if (entry.cast(RMethod).body().kind == .zsuper)
                     self.rt.resolveZSuper(recv_class, entry)
                 else
-                    entry
+                    try self.rt.superCallee(recv_class, start, entry)
             else
                 null;
             break :sup found orelse mm: {

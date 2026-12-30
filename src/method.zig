@@ -377,6 +377,10 @@ pub const RMethod = struct {
     iseq: Value,
     def: Value,
     owner: Value,
+    /// The chain node a `super` found this entry through, when that is not the first
+    /// place its module sits in the receiver's ancestors; `superStartInChain` resumes
+    /// after it. nil for an ordinary entry.
+    defined_class: Value = .qnil,
     name: SymbolId,
     visibility: Visibility,
     builtin: bool, // whether or not this is a "builtin" method
