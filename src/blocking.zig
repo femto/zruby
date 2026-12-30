@@ -124,11 +124,15 @@ pub const Blocking = struct {
         return false;
     }
 
-    /// Whether a worker has picked up every job submitted.
-    pub fn allStarted(self: *Blocking) bool {
+    /// Whether every job submitted has a worker, or has to wait for a busy one.
+    pub fn settled(self: *Blocking) bool {
         _ = std.c.pthread_mutex_lock(&self.mutex);
         defer _ = std.c.pthread_mutex_unlock(&self.mutex);
-        return self.queued == 0;
+        if (self.queued == 0) return true;
+        for (self.workers[0..self.started]) |w| {
+            if (w.job == null) return false;
+        }
+        return true;
     }
 
     /// Every signal but the unblocking one: those go to the main thread, where the trap
