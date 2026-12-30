@@ -37,7 +37,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 20;
+pub const CurrentVersion = 21;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -107,7 +107,8 @@ pub const SerializedMeta = extern struct {
     ivar_cache_len: u32 = 0,
     const_cache_len: u32 = 0,
     in_eval: bool = false,
-    pad: [7]u8 = @splat(0),
+    overload: bool = false,
+    pad: [6]u8 = @splat(0),
 
     fn span(self: *const SerializedMeta) function_mod.Span {
         return .{
@@ -467,6 +468,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                 .trusted = iseq.meta.trusted,
                 .sealed = iseq.meta.sealed,
                 .lock = @backingInt(iseq.meta.lock),
+                .overload = iseq.meta.overload,
                 .locals_escape = iseq.meta.locals_escape,
                 .backref_slot = iseq.meta.backref_slot,
                 .backref_depth = iseq.meta.backref_depth,
@@ -836,6 +838,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 .trusted = m.trusted,
                 .sealed = m.sealed,
                 .lock = @fromBackingInt(@intCast(m.lock)),
+                .overload = m.overload,
                 .locals_escape = m.locals_escape,
                 .backref_slot = m.backref_slot,
                 .backref_depth = m.backref_depth,
@@ -1121,6 +1124,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             .trusted = m.trusted,
             .sealed = m.sealed,
             .lock = @fromBackingInt(@intCast(m.lock)),
+            .overload = m.overload,
             .self_types = TypeSet.fromBits(@truncate(m.self_types_bits)),
             .ivar_cache_len = m.ivar_cache_len,
             .const_cache_len = m.const_cache_len,

@@ -59,6 +59,14 @@ jobs:
           key: zig-pkg-${{ hashFiles('build.zig.zon') }}
           restore-keys: |
             zig-pkg-
+      # Zig downloads a package even when its tarball is cached, unless it's in zig-pkg
+      - name: Unpack cached Zig packages
+        run: |
+          mkdir -p zig-pkg
+          for f in "$ZIG_GLOBAL_CACHE_DIR"/p/*.tar.gz; do
+            [ -e "$f" ] || continue
+            tar -xzf "$f" -C zig-pkg
+          done
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"

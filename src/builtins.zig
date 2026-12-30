@@ -5236,3 +5236,63 @@ test "String#scan with groups returns more matches than the handle stack holds" 
         \\[r.size, r.last, "b".scan(/(a)?(b)/).first].inspect
     );
 }
+
+fn compileOverloadTest(arena: std.mem.Allocator, source: []const u8) ![]const EncodedISeq {
+    return compileFeatures(arena, &.{.{ .name = "overload", .file = "<internal:overload>", .source = source }}, &primitive.table);
+}
+
+test "@overload rejects what it can't support at compile time" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{
+        "def go(a, b = 1) = a",
+        "def go(*a) = a",
+        "def go(a:) = a",
+        "def go(a, &nil) = a",
+        "def go(...) = p(...)",
+        "def self.go(a) = a",
+        "def go(a) = super",
+        "def go(a) = [a].each { super(a) }",
+        "def go(a) = defined?(super)",
+        "# @frozen\ndef go(a) = a",
+    }) |def| {
+        const source = try std.fmt.allocPrint(arena.allocator(), "class Array\n# @overload\n{s}\nend", .{def});
+        try testing.expectError(error.SyntaxError, compileOverloadTest(arena.allocator(), source));
+    }
+}
+
+test "@overload picks a body by argument count, and needs a method that accepts it" {
+    const mem = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(mem);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    try loadEncoded(alloc, proc.vm, try compileOverloadTest(alloc,
+        \\class OverloadTest
+        \\  def go(*a) = [:main, a.size]
+        \\  # @overload
+        \\  def go(a) = :one
+        \\  # @overload
+        \\  def go(a, b, &blk) = [:two, blk&.call]
+        \\  alias also go
+        \\end
+    ));
+    const v = try proc.evalString(mem,
+        \\o = OverloadTest.new
+        \\[o.go, o.go(1), o.go(1, 2) { 3 }, o.go(1, 2, 3), o.go(*[1]), o.also(1), o.send(:go, 1)].inspect
+    );
+    try testing.expectEqualStrings("[[:main, 0], :one, [:two, 3], [:main, 3], [:main, 1], :one, [:main, 1]]", v.cast(RString).slice());
+
+    for ([_][]const u8{
+        "# @overload\ndef missing(a) = a",
+        "def fixed(a) = a\n# @overload\ndef fixed(a, b) = a",
+        "def twice(*a) = a\n# @overload\ndef twice(a) = a\n# @overload\ndef twice(b) = b",
+        "# @overload\ndef inspect() = 1",
+        "module_function\ndef mod(*a) = a\n# @overload\ndef mod(a) = a",
+    }, 0..) |body, i| {
+        const source = try std.fmt.allocPrint(alloc, "module OverloadBad{d}\n{s}\nend", .{ i, body });
+        try testing.expectError(error.RubyException, loadEncoded(alloc, proc.vm, try compileOverloadTest(alloc, source)));
+    }
+}

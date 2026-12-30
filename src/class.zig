@@ -3302,10 +3302,10 @@ test "a const_missing that parks before its super still reports its own private 
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
 
-    // The other thread's miss lands while `P.const_missing` sleeps; with the private
+    // The other thread's miss lands while `P.const_missing` is parked; with the private
     // reference shared across threads it would clear main's.
     const v = try vm.evalString(mem,
-        \\module P; X = 1; private_constant :X; def self.const_missing(n) = (sleep 0.01; super); end
+        \\module P; X = 1; private_constant :X; def self.const_missing(n) = (Thread.pass; super); end
         \\module Q; def self.const_missing(n) = super; end
         \\t = Thread.new { begin; Q::Missing; rescue NameError => e; e.message; end }
         \\m = begin; P::X; rescue NameError => e; e.message; end

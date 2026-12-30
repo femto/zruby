@@ -124,6 +124,17 @@ pub const Blocking = struct {
         return false;
     }
 
+    /// Whether every job submitted has a worker, or has to wait for a busy one.
+    pub fn settled(self: *Blocking) bool {
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
+        if (self.queued == 0) return true;
+        for (self.workers[0..self.started]) |w| {
+            if (w.job == null) return false;
+        }
+        return true;
+    }
+
     /// Every signal but the unblocking one: those go to the main thread, where the trap
     /// handlers expect to run.
     fn workerMask() std.c.sigset_t {
@@ -347,12 +358,17 @@ test "reading a FIFO before its writer writes parks instead of blocking" {
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
 
-    // Both opens finish together, and the reader gets to its `read` while the writer
-    // sleeps. A blocking fd would hang the whole process there.
+    // The writer waits for the reader to park in `read`. A blocking fd would hang the
+    // whole process there.
     const src = try std.fmt.allocPrint(mem,
-        \\r = Thread.new {{ File.open({0s}, "r") {{ |f| f.read }} }}
-        \\sleep 0.05
-        \\w = Thread.new {{ File.open({0s}, "w") {{ |f| sleep 0.05; f.write "late" }} }}
+        \\reading = false
+        \\r = Thread.new {{ File.open({0s}, "r") {{ |f| reading = true; f.read }} }}
+        \\w = Thread.new do
+        \\  File.open({0s}, "w") do |f|
+        \\    Thread.pass until reading && r.stop?
+        \\    f.write "late"
+        \\  end
+        \\end
         \\v = r.value
         \\w.join
         \\v
@@ -399,14 +415,14 @@ test "Thread#kill and #raise reach a thread blocked in File.open" {
     defer vm.deinit(mem);
 
     // A FIFO with no writer never opens, so the thread stays in `open` until it's
-    // interrupted; the sleep lets it get there first.
+    // interrupted.
     const src = try std.fmt.allocPrint(mem,
         \\t = Thread.new {{ File.open({0s}, "r") {{ |f| f.read }} }}
-        \\sleep 0.05
+        \\RubyVM::TestSupport.settle
         \\t.kill
         \\t.join
         \\u = Thread.new {{ File.open({0s}, "r") {{ |f| f.read }} rescue $!.message }}
-        \\sleep 0.05
+        \\RubyVM::TestSupport.settle
         \\u.raise "boom"
         \\[t.alive?, u.value].inspect
     , .{fifo});
@@ -430,7 +446,7 @@ test "teardown gets back a worker still blocked in open" {
 
     const src = try std.fmt.allocPrint(mem,
         \\Thread.new {{ File.open({0s}, "r") {{ |f| f.read }} }}
-        \\sleep 0.05
+        \\RubyVM::TestSupport.settle
         \\"main done"
     , .{fifo});
     defer mem.free(src);
