@@ -930,6 +930,16 @@ pub const RMethodObj = struct {
     }
 };
 
+/// `Primitive.rb_method_dup(m)`: a new Method or UnboundMethod over the same
+/// receiver and entry, with no ivars or singleton class yet.
+pub fn primitiveMethodDup(rt: *Runtime, m_in: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const m = scope.holdRef(m_in);
+    const src = m.get().cast(RMethodObj);
+    return RMethodObj.init(rt, m.get().header().class, src.recv, src.klass, src.owner, src.entry);
+}
+
 /// A lexical scope, in the sense constant lookup means it: the chain of `class` and
 /// `module` bodies a piece of code is written *inside*. CRuby's `rb_cref_t`, with the
 /// same three fields.

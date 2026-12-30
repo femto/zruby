@@ -27,6 +27,46 @@ class Regexp
     re
   end
 
+  # A plain Regexp is always frozen, so like an Integer it is its own copy.
+  # @frozen
+  #: () -> self
+  def dup
+    return self if ::Regexp.equal?(self.class)
+    d = __copy
+    Primitive.rb_obj_init_copy d, self
+    Primitive.send d, :initialize_dup, self
+    d
+  end
+
+  # @frozen
+  #: (?freeze: bool?) -> self
+  def clone freeze: nil
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    if ::Regexp.equal?(self.class)
+      raise ArgumentError, "can't unfreeze Regexp" if freeze == false
+      return self
+    end
+    d = __copy
+    Primitive.rb_obj_init_copy d, self
+    Primitive.rb_obj_clone_singleton_class d, self
+    if freeze.nil?
+      Primitive.send d, :initialize_clone, self
+    else
+      Primitive.send d, :initialize_clone, self, freeze: freeze
+    end
+    d.freeze if freeze == true || (freeze.nil? && frozen?)
+    d
+  end
+
+  # The same pattern, options and timeout in a new Regexp of this one's class.
+  #: () -> Regexp
+  private def __copy
+    d = Primitive.rb_reg_new(self, nil, nil, self.class)
+    t = Primitive.rb_reg_timeout(self)
+    Primitive.rb_reg_set_timeout(d, t) unless t.nil?
+    d
+  end
+
   # @frozen
   #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
   def self.compile(...)
