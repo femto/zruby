@@ -1627,7 +1627,18 @@ pub const RClass = extern struct {
     /// `.ivar_get` or `.ivar_set` entry, whose whole body is the `@`-prefixed slot — so
     /// the call site touches the slot instead of entering a method.
     fn defineAttrs(rt: *Runtime, recv: Value, args: []const Value, read: bool, write: bool) Error!Value {
-        return defineAttrsWith(rt, recv, args, read, write, callerScopeVisibility(rt, recv));
+        if (recv.isFrozen()) return rt.raiseFrozen(recv);
+        const visibility = callerScopeVisibility(rt, recv);
+
+        // `recv` is held: interning each name allocates, which can move the class out
+        // from under this by-value copy. The arguments live in the caller's register
+        // file, which the collector walks, so they need no hold.
+        const scope = rt.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(recv);
+        const out = scope.holdRef(try RArray.init(rt, args.len, rt.cArray));
+        for (args) |a| try defineAttr(rt, cls, out, a, read, write, visibility);
+        return out.get();
     }
 
     /// `Primitive.rb_mod_attr(mod, names, write, cref)`: `Module#attr`, a Ruby method,
@@ -1638,58 +1649,43 @@ pub const RClass = extern struct {
         defer scope.release();
         const cls = scope.holdRef(recv);
         const held = scope.holdRef(names);
+        if (recv.isFrozen()) return rt.raiseFrozen(recv);
         const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
-        // One name at a time: defining allocates, which can move the Array's buffer.
+        // Defining allocates, which can move the Array's buffer.
         var i: usize = 0;
         while (i < held.get().cast(RArray).len()) : (i += 1) {
-            const one = [_]Value{held.get().cast(RArray).slice()[i]};
-            const defined = scope.holdRef(try defineAttrsWith(rt, cls.get(), &one, true, write.isTruthy(), visibility));
-            var j: usize = 0;
-            while (j < defined.get().cast(RArray).len()) : (j += 1) {
-                try out.get().cast(RArray).push(rt, defined.get().cast(RArray).slice()[j]);
-            }
+            try defineAttr(rt, cls, out, held.get().cast(RArray).slice()[i], true, write.isTruthy(), visibility);
         }
         return out.get();
     }
 
-    fn defineAttrsWith(rt: *Runtime, recv: Value, args: []const Value, read: bool, write: bool, visibility: RMethod.Visibility) Error!Value {
-        if (recv.isFrozen()) return rt.raiseFrozen(recv);
-
-        // `recv` is held: interning each name allocates, which can move the class out
-        // from under this by-value copy. The arguments live in the caller's register
-        // file, which the collector walks, so they need no hold.
-        const scope = rt.newScope();
-        defer scope.release();
-        const cls = scope.holdRef(recv);
-        const out = scope.holdRef(try RArray.init(rt, args.len, rt.cArray));
-
-        for (args) |a| {
-            const id = try rt.nameArgToId(a);
-            const name = rt.id2name(id);
-            if (!isAttrName(name)) {
-                return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
-            }
-
-            // One buffer holds `@x=`, because `id2name` points into the symbol table and
-            // the first `intern` below can move it. `@x` and `x=` are slices of it.
-            var buf: [256]u8 = undefined;
-            if (name.len + 2 > buf.len) return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
-            buf[0] = '@';
-            @memcpy(buf[1..][0..name.len], name);
-            buf[name.len + 1] = '=';
-            const ivar = try rt.intern(buf[0 .. name.len + 1]);
-
-            if (read) {
-                try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, visibility);
-                try out.get().cast(RArray).push(rt, rt.id2sym(id));
-            }
-            if (write) {
-                const setter = try rt.intern(buf[1 .. name.len + 2]);
-                try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, visibility);
-                try out.get().cast(RArray).push(rt, rt.id2sym(setter));
-            }
+    /// Defines `name`'s accessors on `cls` and pushes their names onto `out`.
+    fn defineAttr(rt: *Runtime, cls: handle.Ref, out: handle.Ref, name_arg: Value, read: bool, write: bool, visibility: RMethod.Visibility) Error!void {
+        const id = try rt.nameArgToId(name_arg);
+        const name = rt.id2name(id);
+        if (!isAttrName(name)) {
+            return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
         }
-        return out.get();
+
+        // One buffer holds `@x=`, because `id2name` points into the symbol table and
+        // the first `intern` below can move it. `@x` and `x=` are slices of it.
+        var buf: [256]u8 = undefined;
+        if (name.len + 2 > buf.len) return rt.raisef(rt.eNameError, "invalid attribute name '{s}'", .{name});
+        buf[0] = '@';
+        @memcpy(buf[1..][0..name.len], name);
+        buf[name.len + 1] = '=';
+        const name_len = name.len;
+        const ivar = try rt.intern(buf[0 .. name_len + 1]);
+
+        if (read) {
+            try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, visibility);
+            try out.get().cast(RArray).push(rt, rt.id2sym(id));
+        }
+        if (write) {
+            const setter = try rt.intern(buf[1 .. name_len + 2]);
+            try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, visibility);
+            try out.get().cast(RArray).push(rt, rt.id2sym(setter));
+        }
     }
 
     /// What a `private` or `protected` in the calling scope makes a method defined

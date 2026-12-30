@@ -269,12 +269,17 @@ class TestCGemExtAPI < ZRuby::TestCase
       u = ShareableData.shareable
       u.instance_variable_set(:@x, +"mutable")
       p Ractor.shareable?(u.freeze)
+      v = ShareableData.shareable
+      v.instance_variable_set(:@x, 1)
+      v.instance_variable_set(:@y, "frozen".freeze)
+      p [Ractor.make_shareable(v).equal?(v), Ractor.shareable?(v)]
       p [Ractor.shareable?(ShareableData.plain.freeze), (Ractor.make_shareable(ShareableData.plain) rescue $!.class)]
     RUBY
     assert_equal <<~OUT, res
       [false, true]
       [true, true]
       false
+      [true, true]
       [false, Ractor::Error]
     OUT
   end

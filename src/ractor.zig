@@ -1004,7 +1004,7 @@ fn pushChildren(rt: *Runtime, v: Value, stack: *std.ArrayList(Value), comptime p
         },
         .match_data => try stack.appendSlice(rt.mem, &.{ v.cast(RMatchData).str, v.cast(RMatchData).regexp }),
         // Only a frozen-shareable typed data gets here: what its C struct holds, as
-        // its mark function reports it, must be shareable too.
+        // its mark function reports it, must be shareable too. Its ivars are above.
         .data => {
             const Collect = struct {
                 rt: *Runtime,
@@ -1021,7 +1021,7 @@ fn pushChildren(rt: *Runtime, v: Value, stack: *std.ArrayList(Value), comptime p
                 v: Value,
                 refs: *Collect,
                 pub fn run(w: @This()) void {
-                    data_mod.RData.forEachReference(w.v, w.refs, Collect.f, false);
+                    data_mod.RData.forEachPayloadReference(w.v, w.refs, Collect.f);
                 }
             };
             @import("capi/bridge.zig").markingOutsideGc(Walk{ .v = v, .refs = &refs });

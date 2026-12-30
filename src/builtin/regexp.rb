@@ -42,10 +42,7 @@ class Regexp
   #: (?freeze: bool?) -> self
   def clone freeze: nil
     raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
-    if ::Regexp.equal?(self.class)
-      raise ArgumentError, "can't unfreeze Regexp" if false.equal?(freeze)
-      return self
-    end
+    return self if ::Regexp.equal?(self.class)
     d = __copy
     Primitive.rb_obj_init_copy d, self
     Primitive.rb_obj_clone_singleton_class d, self

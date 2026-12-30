@@ -8,7 +8,7 @@ class TestRegexpDup < ZRuby::TestCase
     re = /a(b)/i
     assert_same re, re.dup
     assert_same re, re.clone
-    assert_raise(ArgumentError) { re.clone(freeze: false) }
+    assert_same re, re.clone(freeze: false)
   end
 
   def test_a_subclass_instance_is_copied

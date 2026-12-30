@@ -31,6 +31,20 @@ class TestForkHookAndStatus < ZRuby::TestCase
     r&.close
   end
 
+  def test_fork_raises_outside_the_main_ractor
+    main = Process.pid
+    names = [:fork, :_fork].map do |name|
+      Ractor.new(name) do |m|
+        Process.send(m)
+      rescue Ractor::IsolationError => e
+        e.class.name
+      end.value
+    end
+    # A child, if there was one, must not go on to run the other tests.
+    exit!(1) if Process.pid != main
+    assert_equal ["Ractor::IsolationError"] * 2, names
+  end
+
   def test_status_of_a_killed_child
     pid = fork { sleep 10 }
     Process.kill(:KILL, pid)

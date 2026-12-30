@@ -235,7 +235,6 @@ module Process
   # @frozen
   #: () ?{ () -> void } -> Integer?
   def self.fork &block
-    raise Ractor::IsolationError, "can not fork from non-main Ractors" unless Ractor.main?
     # The child has a copy of what is buffered, and must not write it again.
     $stdout.flush
     $stderr.flush
@@ -264,6 +263,7 @@ module Process
   # calls this, and a library may override it to run code around every fork.
   #: () -> Integer
   def self._fork
+    raise Ractor::IsolationError, "can not fork from non-main Ractors" unless Ractor.main?
     Primitive.rb_process_fork
   end
 

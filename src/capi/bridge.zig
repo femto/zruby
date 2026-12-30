@@ -1369,13 +1369,13 @@ pub export fn rb_call_super(argc: c_int, argv: ?[*]const usize) callconv(.c) usi
         raiseErr(rt, rt.raiseSuperOutsideMethod());
     }
     const recv = rt.vm.cextSelf();
-    const blk = rt.vm.cextBlock();
-    const m = cur_method.cast(RMethod);
-    const start = rt.superStartInChain(rt.classOf(recv), cur_method) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
-    const found = rt.findInstanceMethod(start, m.name) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
+    const name = cur_method.cast(RMethod).name;
+    const start = rt.superStartInChain(rt.classOf(recv), cur_method) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, name));
+    const found = rt.findInstanceMethod(start, name) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, name));
     const super_entry = unwrap(rt, rt.superCallee(rt.classOf(recv), start, found));
 
-    return toC(rt, unwrap(rt, callSuperCArgs(rt, super_entry, m.name, recv, cArgs(argc, argv), blk)));
+    // `superCallee` may allocate, so self and the block are read from the frame after it.
+    return toC(rt, unwrap(rt, callSuperCArgs(rt, super_entry, name, rt.vm.cextSelf(), cArgs(argc, argv), rt.vm.cextBlock())));
 }
 
 pub export fn rb_call_super_kw(argc: c_int, argv: ?[*]const usize, _: c_int) callconv(.c) usize {
@@ -4372,25 +4372,20 @@ pub export fn ruby_malloc_size_overflow(x: usize, y: usize) callconv(.c) noretur
 /// varargs; an anonymous class when `name` is null.
 pub export fn zruby_struct_define(name: ?[*:0]const u8, argc: c_int, members: [*]const [*:0]const u8) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const scope = rt.newScope();
-    defer scope.release();
-    const n: usize = @intCast(argc);
-    const head = scope.holdRef(if (name) |nm| unwrap(rt, rt.newString(std.mem.span(nm))) else Value.qnil);
+    return toC(rt, unwrap(rt, defineStruct(rt, name, members[0..@intCast(argc)])));
+}
+
+fn defineStruct(rt: *Runtime, name: ?[*:0]const u8, members: []const [*:0]const u8) Error!Value {
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
     const first: usize = @intFromBool(name != null);
-    // Freed before anything raises: raising leaves this function by longjmp.
-    const args = rt.mem.alloc(Value, first + n) catch |err| raiseErr(rt, err);
-    // Symbols are immediates, so nothing below moves `head`.
-    for (members[0..n], args[first..]) |m, *arg| {
-        const id = rt.intern(std.mem.span(m)) catch |err| {
-            rt.mem.free(args);
-            raiseErr(rt, err);
-        };
-        arg.* = rt.id2sym(id);
-    }
-    if (name != null) args[0] = head.get();
-    const result = rt.callRuby(toVal(rt, rb_cStruct), "new", args);
-    rt.mem.free(args);
-    return toC(rt, unwrap(rt, result));
+    // On the VM stack, where the collector updates them: interning can allocate, and
+    // a dynamic symbol can move.
+    const args = try stageArgs(rt, first + members.len);
+    @memset(args, .qnil);
+    if (name) |n| args[0] = try rt.newString(std.mem.span(n));
+    for (members, args[first..]) |m, *arg| arg.* = rt.id2sym(try rt.intern(std.mem.span(m)));
+    return rt.callRuby(toVal(rt, rb_cStruct), "new", args);
 }
 
 /// How many members struct class `c_klass` has, which is how many values
