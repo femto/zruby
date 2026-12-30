@@ -116,6 +116,34 @@ class TestTracePointEvents < ZRuby::TestCase
     assert_equal %w[x ABC], seen
   end
 
+  def yields = yield
+  def returns_from_a_block = yields { return 1 }
+  def breaks = yields { break 2 }
+  def throws = catch(:done) { throw :done, 3 }
+  define_method(:defined_by_a_block) { yields { return 4 } }
+
+  def values_returned
+    seen = []
+    TracePoint.new(:return, :b_return) { |t| seen << [t.event, t.return_value] }.enable(target_thread: Thread.current) { yield }
+    seen[0..-2]
+  end
+
+  # A `return` gives its value to what it returns from, and a `break` to its block.
+  def test_return_values_of_what_is_left_early
+    assert_equal [[:b_return, nil], [:return, nil], [:return, 1]], values_returned { returns_from_a_block }[0..2]
+    assert_equal [[:b_return, 2], [:return, nil], [:return, 2]], values_returned { breaks }[0..2]
+    assert_equal [[:b_return, nil], [:return, 3]], values_returned { throws }[0..1]
+    assert_equal [[:b_return, nil], [:return, nil], [:b_return, 4], [:return, 4]], values_returned { defined_by_a_block }[0..3]
+  end
+
+  def test_return_values_of_a_lambda
+    [-> { return 1 }, -> { break 1 }, -> { next 1 }, -> { begin; return 1; ensure; empty; end }].each do |code|
+      assert_equal [:b_return, 1], values_returned { code.call }.find { |event,| event == :b_return }
+    end
+    nested = -> { yields { return 1 } }
+    assert_equal [[:b_return, nil], [:return, nil], [:b_return, 1]], values_returned { nested.call }[0..2]
+  end
+
   def test_what_an_event_knows
     seen = nil
     TracePoint.new(:c_call) { |t| seen = [t.self, t.defined_class, t.method_id, t.callee_id] }.enable { [1].push(2) }

@@ -765,7 +765,8 @@ pub const VM = struct {
     /// and `unwind` finishes the leave at `target`.
     ///
     /// `message` holds the value, `path` the target, `backtrace` the `errinfo` to put
-    /// back once it lands.
+    /// back once it lands. For a `break` out of a block, `backtrace_locations` is the
+    /// block's frame, which only `TracePoint` asks for.
     pub fn throwLeave(self: *VM, target: usize, result: Value) Error {
         const exc = RException.init(self.rt, self.rt.cThrowData, result) catch |err| return err;
         const t = exc.cast(RException);
@@ -1051,7 +1052,7 @@ pub const VM = struct {
             const from = self.callSite(fp) orelse return;
             if (self.isBuiltinFrame(from.fp)) return;
             if (pc == 0) try self.traceEvent(.c_call, from, fp, .qnil);
-            if (leaving) try self.traceLeave(fp, pc, true);
+            if (leaving) try self.traceLeave(fp, pc, null);
             return;
         }
         if (pc == 0) {
@@ -1061,7 +1062,7 @@ pub const VM = struct {
             if (kinds.block) try self.traceEvent(.b_call, .{ .fp = fp, .pc = pc }, fp, .qnil);
         }
         if (self.rt.trace_events & trace.Event.line.bit() != 0) try self.traceLine(fp, pc);
-        if (leaving) try self.traceLeave(fp, pc, true);
+        if (leaving) try self.traceLeave(fp, pc, null);
     }
 
     /// A native method's frame at `nfp`, called at `pc` in the one at `fp`, begins or ends.
@@ -1113,13 +1114,23 @@ pub const VM = struct {
         } };
     }
 
-    /// The frame at `fp` is ending, with the value its `leave` at `pc` names or, `normally`
-    /// false, because something unwinds it.
-    fn traceLeave(self: *VM, fp: usize, pc: usize, normally: bool) RtError!void {
+    /// The value the frame at `fp` returns while something unwinds it: a `return` or
+    /// `throw` gives one to the frame it lands in, and a `break` to the block it leaves.
+    fn thrownTo(self: *VM, fp: usize) Value {
+        const target = self.throwTarget() orelse return .qnil;
+        const t = self.ec.errinfo.cast(RException);
+        const receiver: usize = if (t.backtrace_locations.isFixnum()) @intCast(t.backtrace_locations.toInt()) else target;
+        return if (fp == receiver) t.message else .qnil;
+    }
+
+    /// The frame at `fp` is ending, with the value its `leave` at `pc` names or, if
+    /// something unwinds it, with `thrown`.
+    fn traceLeave(self: *VM, fp: usize, pc: usize, thrown: ?Value) RtError!void {
+        const normally = thrown == null;
         const scope = self.rt.newScope();
         defer scope.release();
         if (!normally and self.isBuiltinFrame(fp) and !self.reportsBuiltin(fp)) return;
-        const value = scope.holdRef(if (normally) self.ec.regs[@as(Leave, @bitCast(self.frameIseq(fp).insns()[pc])).src] else .qnil);
+        const value = scope.holdRef(if (normally) self.ec.regs[@as(Leave, @bitCast(self.frameIseq(fp).insns()[pc])).src] else thrown.?);
         // The `popframe` before a `leave` dropped the frame's slots, which `binding` reads.
         const sp = self.ec.sp;
         defer self.ec.sp = sp;
@@ -1187,7 +1198,7 @@ pub const VM = struct {
         while (fp != until) {
             // `raise` itself is over by the time it has raised.
             if (!self.isRaise(fp)) self.traceRaise(fp, pc);
-            self.traceLeave(fp, pc, false) catch {};
+            self.traceLeave(fp, pc, self.thrownTo(fp)) catch {};
             if (fp == last) break;
             pc = self.frameCall(fp).pc - 1;
             fp = @intCast(self.ec.stack[fp + frame_prev_fp].toInt());
@@ -3514,7 +3525,11 @@ pub const VM = struct {
         }
 
         if (self.crossesHandler(fp, pc, target, entry_sp) or self.rt.trace_events != 0) {
-            return self.throwLeave(target, result);
+            const err = self.throwLeave(target, result);
+            if (x.is_break and target != fp and err == error.RubyException) {
+                self.ec.errinfo.cast(RException).backtrace_locations = Value.fromInt(@intCast(fp));
+            }
+            return err;
         }
         if (target == entry_sp) return .{ .leave_entry = result };
         return .{ .resume_frame = self.leaveFrameState(target, result) };
