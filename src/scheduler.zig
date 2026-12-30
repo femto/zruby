@@ -14,6 +14,8 @@ pub const Wants = reactor_mod.Wants;
 const blocking_mod = @import("blocking.zig");
 const Blocking = blocking_mod.Blocking;
 pub const Job = blocking_mod.Job;
+const RArray = @import("array.zig").RArray;
+const RHash = @import("hash.zig").RHash;
 const Value = @import("value.zig").Value;
 const runtime = @import("runtime.zig");
 const Error = runtime.Error;
@@ -650,7 +652,11 @@ pub const Scheduler = struct {
     /// A thread killed or sent an exception before it first ran never starts its body.
     fn runBody(rt: *Runtime, ts: *ThreadState) Error!Value {
         try rt.checkThreadInterrupt(false);
-        return rt.callRuby(ts.body, "call", &.{});
+        const call = try rt.intern("call");
+        if (ts.kwargs.cast(RHash).size() == 0) return rt.dispatch(call, ts.body, ts.args.cast(RArray).slice());
+        const send_kw = try rt.intern("__send_kw");
+        const zruby = rt.lookupConstant("ZRuby").?;
+        return rt.dispatch(send_kw, zruby, &.{ ts.body, rt.id2sym(call), ts.args, ts.kwargs });
     }
 
     fn reap(self: *Scheduler, t: *ThreadState) void {
