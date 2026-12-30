@@ -180,4 +180,59 @@ class TestCGemExtAPI < ZRuby::TestCase
       true
     OUT
   end
+
+  # What msgpack's extension adds on top.
+  def test_msgpack_ext_api
+    res = run_with_extension("msgpackapi", <<~C, <<~'RUBY')
+      #include <ruby.h>
+      #include <ruby/encoding.h>
+      static VALUE g_ascii(VALUE self, VALUE s) { return ENC_CODERANGE_ASCIIONLY(s) ? Qtrue : Qfalse; }
+      static VALUE g_enc(VALUE self, VALUE s) { ENCODING_SET(s, rb_utf8_encindex()); return INT2FIX(ENCODING_GET_INLINED(s) == rb_utf8_encindex()); }
+      static VALUE g_hfreeze(VALUE self, VALUE h) { return rb_hash_freeze(h); }
+      static VALUE g_big(VALUE self, VALUE s, VALUE u) {
+        return rb_ary_new_from_args(2, rb_str_new_cstr(rb_big2ll(s) == -9223372036854775807LL - 1 ? "min" : "?"),
+                                    rb_str_new_cstr(rb_big2ull(u) == 18446744073709551615ULL ? "max" : "?"));
+      }
+      static VALUE g_inherited(VALUE self, VALUE a, VALUE b) { return rb_class_inherited_p(a, b); }
+      static VALUE g_struct(VALUE self) {
+        VALUE k = rb_struct_define(NULL, "type", "payload", NULL);
+        return rb_ary_new_from_args(2, rb_funcall(k, rb_intern("members"), 0), rb_struct_new(k, INT2FIX(1), rb_str_new_cstr("x")));
+      }
+      static VALUE g_named(VALUE self) { return rb_struct_define("MsgpackAPIPair", "a", "b", NULL); }
+      RUBY_EXTERN VALUE rb_int_positive_pow(long x, unsigned long y);
+      static VALUE g_pow(VALUE self) { return rb_ary_new_from_args(2, rb_int_positive_pow(10, 3), rb_int_positive_pow(10, 30)); }
+      void Init_msgpackapi(void) {
+        VALUE m = rb_define_module("MsgpackAPI");
+        rb_define_module_function(m, "ascii", g_ascii, 1);
+        rb_define_module_function(m, "enc", g_enc, 1);
+        rb_define_module_function(m, "hfreeze", g_hfreeze, 1);
+        rb_define_module_function(m, "big", g_big, 2);
+        rb_define_module_function(m, "inherited", g_inherited, 2);
+        rb_define_module_function(m, "struct", g_struct, 0);
+        rb_define_module_function(m, "named", g_named, 0);
+        rb_define_module_function(m, "pow", g_pow, 0);
+      }
+    C
+      p [MsgpackAPI.ascii("abc"), MsgpackAPI.ascii("h\u00e9")]
+      p MsgpackAPI.enc("x".b)
+      p MsgpackAPI.hfreeze({ a: 1 }).frozen?
+      p MsgpackAPI.big(-2**63, 2**64 - 1)
+      p [MsgpackAPI.inherited(Integer, Numeric), MsgpackAPI.inherited(Numeric, Integer), MsgpackAPI.inherited(Integer, String)]
+      members, st = MsgpackAPI.struct
+      p [members, st.type, st.payload]
+      pair = MsgpackAPI.named
+      p [pair, pair.members]
+      p MsgpackAPI.pow
+    RUBY
+    assert_equal <<~OUT, res
+      [true, false]
+      1
+      true
+      ["min", "max"]
+      [true, false, nil]
+      [[:type, :payload], 1, "x"]
+      [Struct::MsgpackAPIPair, [:a, :b]]
+      [1000, 1000000000000000000000000000000]
+    OUT
+  end
 end

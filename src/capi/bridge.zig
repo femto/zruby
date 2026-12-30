@@ -4202,6 +4202,34 @@ pub export fn rb_ary_freeze(c_ary: usize) callconv(.c) usize {
     return rb_obj_freeze(c_ary);
 }
 
+/// `x ** y` for a non-negative `y`, which date's extension declares for itself.
+pub export fn rb_int_positive_pow(x: c_long, y: c_ulong) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    // Both as C values first: building one may allocate, and a C value survives that.
+    const c_base = rb_int2inum(x);
+    const c_exp = rb_uint2inum(y);
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_base), "**", &.{toVal(rt, c_exp)})));
+}
+
+pub export fn rb_hash_freeze(c_hash: usize) callconv(.c) usize {
+    return rb_obj_freeze(c_hash);
+}
+
+pub export fn rb_big2ll(c_val: usize) callconv(.c) c_longlong {
+    return rb_num2ll(c_val);
+}
+
+pub export fn rb_big2ull(c_val: usize) callconv(.c) c_ulonglong {
+    return rb_num2ull(c_val);
+}
+
+/// `mod <= arg`: Qtrue when `mod` is `arg` or inherits from it, Qfalse when `arg`
+/// inherits from `mod`, Qnil when they are unrelated.
+pub export fn rb_class_inherited_p(c_mod: usize, c_arg: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_mod), "<=", &.{toVal(rt, c_arg)})));
+}
+
 pub export fn rb_enc_str_asciicompat_p(c_str: usize) callconv(.c) c_int {
     return rb_enc_asciicompat(rb_enc_get(c_str));
 }
@@ -4300,6 +4328,43 @@ pub export fn ruby_stack_check() callconv(.c) c_int {
 pub export fn ruby_malloc_size_overflow(x: usize, y: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
     raiseErr(rt, rt.raisef(rt.eArgumentError, "malloc: possible integer overflow ({d}*{d})", .{ x, y }));
+}
+
+/// `Struct.new(name, *members)` for `rb_struct_define`, which gathers the C
+/// varargs; an anonymous class when `name` is null.
+pub export fn zruby_struct_define(name: ?[*:0]const u8, argc: c_int, members: [*]const [*:0]const u8) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const n: usize = @intCast(argc);
+    const head = scope.holdRef(if (name) |nm| unwrap(rt, rt.newString(std.mem.span(nm))) else Value.qnil);
+    var args: [65]Value = undefined;
+    var i: usize = 0;
+    if (name != null) {
+        args[0] = head.get();
+        i = 1;
+    }
+    // Symbols are immediates, so nothing below moves `head`.
+    for (members[0..n]) |m| {
+        args[i] = rt.id2sym(unwrapSym(rt, rt.intern(std.mem.span(m))));
+        i += 1;
+    }
+    if (name != null) args[0] = head.get();
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, rb_cStruct), "new", args[0..i])));
+}
+
+/// How many members struct class `c_klass` has, for `rb_struct_new`.
+pub export fn zruby_struct_size(c_klass: usize) callconv(.c) c_long {
+    const rt = getActiveRuntime();
+    const members = unwrap(rt, rt.callRuby(toVal(rt, c_klass), "members", &.{}));
+    return @intCast(members.cast(RArray).len());
+}
+
+/// `klass.new(*values)` for `rb_struct_new`.
+pub export fn zruby_struct_new(c_klass: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const new_id = unwrapSym(rt, rt.intern("new"));
+    return toC(rt, unwrap(rt, dispatchCArgs(rt, new_id, toVal(rt, c_klass), cArgs(argc, argv), .qnil)));
 }
 
 /// `st[idx]`
