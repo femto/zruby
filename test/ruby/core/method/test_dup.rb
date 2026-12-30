@@ -13,7 +13,7 @@ class TestMethodDup < ZRuby::TestCase
     assert_instance_of UnboundMethod, u.clone
   end
 
-  # Like any dup, a Method's doesn't carry its singleton methods; a clone does.
+  # A Method's dup, like any dup, doesn't carry its singleton methods; a clone does.
   def test_singleton_methods
     m = method(:puts)
     def m.extra = 1

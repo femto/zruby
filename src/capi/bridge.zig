@@ -3052,6 +3052,7 @@ pub export fn rb_enc_set_index(c_obj: usize, idx: c_int) callconv(.c) void {
     const obj = toVal(rt, c_obj);
     if (obj.isFrozen()) raiseErr(rt, rt.raiseFrozen(obj));
     if (idx < 0 or idx >= encoding.count) raiseErr(rt, rt.raisef(rt.eEncodingError, "encoding index out of bound: {d}", .{idx}));
+    if (!obj.isString()) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "cannot set encoding on non-encoding capable object"));
     _ = rb_enc_associate_index(c_obj, idx);
 }
 

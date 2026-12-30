@@ -21,7 +21,7 @@ module Process
     # @frozen
     #: () -> Integer
     def to_i
-      bits
+      (@status || 0)
     end
 
     # @frozen
@@ -49,44 +49,44 @@ module Process
     # @frozen
     #: () -> bool
     def coredump?
-      signaled? && (bits & 0x80) != 0
+      signaled? && ((@status || 0) & 0x80) != 0
     end
 
     # @frozen
     #: () -> bool
     def exited?
-      (bits & 0x7f) == 0
+      ((@status || 0) & 0x7f) == 0
     end
 
     # @frozen
     #: () -> Integer?
     def exitstatus
-      exited? ? ((bits >> 8) & 0xff) : nil
+      exited? ? (((@status || 0) >> 8) & 0xff) : nil
     end
 
     # @frozen
     #: () -> bool
     def signaled?
-      s = bits & 0x7f
+      s = (@status || 0) & 0x7f
       s != 0 && s != 0x7f
     end
 
     # @frozen
     #: () -> Integer?
     def termsig
-      signaled? ? (bits & 0x7f) : nil
+      signaled? ? ((@status || 0) & 0x7f) : nil
     end
 
     # @frozen
     #: () -> bool
     def stopped?
-      (bits & 0xff) == 0x7f
+      ((@status || 0) & 0xff) == 0x7f
     end
 
     # @frozen
     #: () -> Integer?
     def stopsig
-      stopped? ? ((bits >> 8) & 0xff) : nil
+      stopped? ? (((@status || 0) >> 8) & 0xff) : nil
     end
 
     # @frozen
@@ -96,12 +96,6 @@ module Process
     end
 
     private
-
-    # The wait status, 0 for an uninitialized one, as Ruby reads it.
-    #: () -> Integer
-    def bits
-      @status || 0
-    end
 
     #: (Integer) -> String
     def signal_text sig

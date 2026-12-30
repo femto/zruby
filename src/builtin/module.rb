@@ -137,6 +137,7 @@ class Module
   def attr *names
     # The caller's `private` or `protected` applies, as it does to `attr_reader`.
     if names.size == 2 && (true.equal?(names[1]) || false.equal?(names[1]))
+      warn("optional boolean argument is obsoleted", uplevel: 1, category: :deprecated) if Warning[:deprecated]
       return Primitive.rb_mod_attr(self, [names[0]], names[1], Primitive.rb_caller_cref)
     end
     Primitive.rb_mod_attr(self, names, false, Primitive.rb_caller_cref)

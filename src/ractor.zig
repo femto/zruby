@@ -1017,6 +1017,8 @@ fn pushChildren(rt: *Runtime, v: Value, stack: *std.ArrayList(Value), comptime p
                 }
             };
             var refs: Collect = .{ .rt = rt, .stack = stack };
+            rt.shared.c_handles.lockForMarking();
+            defer rt.shared.c_handles.unlockForMarking();
             data_mod.RData.forEachReference(v, &refs, Collect.f, false);
             if (refs.failed) return error.OutOfMemory;
         },
