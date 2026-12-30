@@ -1301,7 +1301,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const n = try self.intern(name);
 
-        if (under.get().cast(RClass).constGet(n)) |constant| {
+        if (try self.ownConst(under.get(), n)) |constant| {
             if (constant.isClass()) {
                 if (constant.superclassOf() == sup.get()) {
                     return constant;
@@ -1339,7 +1339,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const n = try self.intern(name);
 
-        if (under.get().cast(RClass).constGet(n)) |constant| {
+        if (try self.ownConst(under.get(), n)) |constant| {
             if (!constant.isModule()) {
                 return self.raisef(self.eTypeError, "{s} is not a module", .{name});
             }
@@ -2218,9 +2218,12 @@ pub const Runtime = struct {
                 if (feature == file.key) return .over;
                 continue;
             }
-            if (!load.isFeature(self, name, file.key.cast(RString).slice())) continue;
-            const list = self.autoloadList(file.key) orelse return .over;
-            return .{ .loading = list };
+            const list = self.autoloadList(file.key);
+            // `$LOAD_PATH` or the working directory may have changed since the autoload
+            // started, so its own feature is matched by name.
+            const same = if (list) |l| std.mem.eql(u8, l.cast(RArray).at(0).cast(RString).slice(), feature.cast(RString).slice()) else false;
+            if (!same and !load.isFeature(self, name, file.key.cast(RString).slice())) continue;
+            return if (list) |l| .{ .loading = l } else .over;
         }
         if (feature.isString() and load.isLoaded(self, name)) return .over;
         return .pending;

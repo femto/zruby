@@ -685,14 +685,12 @@ fn resolve(rt: *Runtime, candidate: []const u8, suffix: Suffix) Error!Value {
 /// name that resolves but cannot be loaded — a directory, or a file this process
 /// cannot open — is not a hit, and the search moves on to the next candidate.
 fn canonicalize(rt: *Runtime, path: []const u8) Error!?Value {
-    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    if (path.len >= pathbuf.len) return null;
-    @memcpy(pathbuf[0..path.len], path);
-    pathbuf[path.len] = 0;
-    if (!loadable(@ptrCast(&pathbuf))) return null;
-
     var out: [std.fs.max_path_bytes * 2]u8 = undefined;
-    return try rt.newString(expand(path, &out) orelse return null);
+    // Expanded before the check: after a symlink, `..` can mean another directory.
+    const expanded = expand(path, &out) orelse return null;
+    var path_z: [std.fs.max_path_bytes]u8 = undefined;
+    if (!loadable(std.fmt.bufPrintSentinel(&path_z, "{s}", .{expanded}, 0) catch return null)) return null;
+    return try rt.newString(expanded);
 }
 
 /// `path` without `.` and `..`, from the working directory if it's relative.

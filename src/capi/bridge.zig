@@ -3947,15 +3947,17 @@ pub export fn rb_path_to_class(c_path: usize) callconv(.c) usize {
 pub export fn rb_path2class(path_ptr: [*:0]const u8) callconv(.c) usize {
     const rt = getActiveRuntime();
     const path = std.mem.span(path_ptr);
-    var cur = rt.cObject;
+    const scope = rt.newScope();
+    defer scope.release();
+    const cur = scope.holdRef(rt.cObject);
     var it = std.mem.splitSequence(u8, path, "::");
     while (it.next()) |seg| {
         if (seg.len == 0) continue;
         const id = rt.intern(seg) catch |err| raiseErr(rt, err);
-        cur = cur.cast(RClass).constGet(id) orelse
-            raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path}));
+        cur.set(unwrapOpt(rt, rt.ownConst(cur.get(), id)) orelse
+            raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path})));
     }
-    return toC(rt, cur);
+    return toC(rt, cur.get());
 }
 
 pub export fn rb_require(fname_ptr: [*:0]const u8) callconv(.c) usize {

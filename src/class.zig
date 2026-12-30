@@ -978,7 +978,7 @@ pub const RClass = extern struct {
     /// Where `list`, one of `AUTOLOADING`'s, has a constant's value. Its location is next.
     pub fn heldConst(rt: *const Runtime, list: Value, owner: Value, id: SymbolId) ?usize {
         const items = list.cast(RArray).slice();
-        var i: usize = 0;
+        var i: usize = 1;
         while (i < items.len) : (i += 4) {
             if (items[i] == owner and items[i + 1] == rt.id2sym(id)) return i + 2;
         }
@@ -1014,7 +1014,7 @@ pub const RClass = extern struct {
         const scope = rt.newScope();
         defer scope.release();
         const list = scope.hold(RArray, list_in);
-        var i: usize = 0;
+        var i: usize = 1;
         while (i < list.ptr().slice().len) : (i += 4) {
             const owner = scope.hold(RClass, list.ptr().slice()[i]);
             const id = list.ptr().slice()[i + 1].toSymbolId();

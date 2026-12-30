@@ -8,7 +8,8 @@ module RubyVM
     # The Queue that threads waiting for a file sleep on, closed when it's done.
     WAITING = {}
     # For each file that an autoload is loading, the constants it has assigned so far,
-    # which only the thread loading it can see: module, name, value and location for each.
+    # which only the thread loading it can see: the autoload's feature, then module, name,
+    # value and location for each.
     AUTOLOADING = {}
     # The loaded feature that each real path was loaded as.
     REAL_PATHS = {}
@@ -151,7 +152,8 @@ module RubyVM
         return false
       end
       # This may be another try, after waiting for a thread whose load failed.
-      AUTOLOADING[path] = [] if path == Primitive.rb_getiv(Thread.current, :__autoload_path__)
+      autoload = Primitive.rb_getiv(Thread.current, :__autoload__)
+      AUTOLOADING[path] = [autoload[1]] if autoload && path == autoload[0]
       true
     end
 
@@ -163,12 +165,12 @@ module RubyVM
       path = find_feature_or_file(feature)
       return false if path && held_by?(path, Thread.current)
       # Tells `acquire` to keep the file's constants to this thread.
-      outer = Primitive.rb_getiv(Thread.current, :__autoload_path__)
-      Primitive.rb_setiv(Thread.current, :__autoload_path__, path)
+      outer = Primitive.rb_getiv(Thread.current, :__autoload__)
+      Primitive.rb_setiv(Thread.current, :__autoload__, [path, feature])
       begin
         Primitive.send(TOPLEVEL_BINDING.receiver, :require, feature)
       ensure
-        Primitive.rb_setiv(Thread.current, :__autoload_path__, outer)
+        Primitive.rb_setiv(Thread.current, :__autoload__, outer)
       end
       path ||= LAZY_BUILTINS[feature]
       path.nil? || !held_by?(path, Thread.current)

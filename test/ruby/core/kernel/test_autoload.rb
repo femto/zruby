@@ -169,6 +169,21 @@ class TestAutoload < ZRuby::TestCase
     assert_equal "AlOuter::Inner", AlOuter::Inner.name
   end
 
+  def test_a_file_that_removes_itself_from_the_load_path
+    write "al_path.rb", "module AlPath; end\n$LOAD_PATH.delete #{@dir.dump}\nAlPath::FULL = AlPath.name\n"
+    autoload_top "al_path", :AlPath
+    assert_equal "AlPath", AlPath::FULL
+  end
+
+  def test_a_relative_load_path_entry_and_a_file_that_changes_directory
+    write "rel/al_chdir.rb", "module AlChdir; end\nDir.chdir '/'\nAlChdir::FULL = AlChdir.name\n"
+    Dir.chdir(@dir) do
+      $LOAD_PATH[0] = "rel"
+      autoload_top "al_chdir", :AlChdir
+      assert_equal "AlChdir", AlChdir::FULL
+    end
+  end
+
   def test_a_file_that_does_not_define_the_constant
     write "al_none.rb", "nil\n"
     autoload_top "al_none", :AlNone
@@ -240,6 +255,16 @@ class TestAutoload < ZRuby::TestCase
     assert_equal [link], LOG
     assert $LOADED_FEATURES.include?(link)
     refute require("rq_real")
+  end
+
+  def test_dot_dot_after_a_symlink_is_removed_by_name
+    write "releases/3/empty.rb", ""
+    write "releases/rq_physical.rb", ""
+    path = write("rq_lexical.rb", "TestAutoload::LOG << __FILE__\n")
+    File.symlink "releases/3", "#{@dir}/current"
+    assert require("#{@dir}/current/../rq_lexical")
+    assert_equal [path], LOG
+    assert_raise(LoadError) { require "#{@dir}/current/../rq_physical" }
   end
 
   def test_home_is_expanded
