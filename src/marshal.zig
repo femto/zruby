@@ -1235,7 +1235,6 @@ const Loader = struct {
             TYPE_USERDEF => {
                 const path = try self.readUnique();
                 const klass = scope.holdRef(try self.path2classOnly(path));
-                const idx = try self.prepareEntry();
                 const bytes = try self.readSizedBytesAlloc();
                 defer self.rt.mem.free(bytes);
                 const data_str = scope.holdRef(try RString.initIn(self.rt, bytes, self.rt.cString, .ascii_8bit));
@@ -1251,7 +1250,9 @@ const Loader = struct {
                     return self.rt.raisef(self.rt.eTypeError, "class {s} needs to have method '_load'", .{path});
                 }
                 const v = scope.holdRef(try self.rt.dispatch(id_load, klass.get(), &.{data_str.get()}));
-                _ = self.storeEntry(idx, v.get());
+                // Numbered after its ivars, the order `dump` writes them in: a Time's
+                // `zone` string comes before the Time.
+                _ = try self.registerEntry(v.get());
                 if (!extmod.get().isNil()) try self.extendWithModules(v.get(), extmod);
                 return self.leave(v.get(), false);
             },
