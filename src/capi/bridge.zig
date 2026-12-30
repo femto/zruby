@@ -3701,8 +3701,9 @@ pub export fn zruby_io_get_open_file(c_io: usize) callconv(.c) *RIO.CRbIoT {
     const rio = requireOpenIO(rt, c_io);
     const fptr = rio.c_fptr orelse blk: {
         const p = std.heap.c_allocator.create(RIO.CRbIoT) catch raiseErr(rt, error.OutOfMemory);
-        if (!rio.autoclose) rt.heap.registerFinalizer(toVal(rt, c_io));
-        const r2 = toVal(rt, c_io).cast(RIO);
+        const v = toVal(rt, c_io);
+        const r2 = v.cast(RIO);
+        r2.ensureFinalizer(rt, v);
         r2.c_fptr = p;
         break :blk p;
     };

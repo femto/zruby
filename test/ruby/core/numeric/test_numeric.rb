@@ -56,6 +56,30 @@ class TestNumeric < ZRuby::TestCase
     assert_equal [2.5, 0], 2.5.polar
   end
 
+  class Operator
+    %i[< <= > >=].each { |op| define_method(op) { |other| op } }
+  end
+
+  class Coerced
+    def coerce(other) = [Operator.new, self]
+  end
+
+  # The coerced receiver's answer comes back as is, not just whether it was true
+  def test_comparison_sends_the_same_operator_after_coerce
+    c = Coerced.new
+    [1, 2**70, 1.5].each do |n|
+      assert_equal %i[< <= > >=], [n < c, n <= c, n > c, n >= c], n.inspect
+    end
+  end
+
+  def test_integer_ge_and_le_with_bignums_and_floats
+    big = 2**70
+    assert_equal [true, true, false, true], [big >= big, big >= 1, 1 >= big, big >= 1.5]
+    assert_equal [true, false, true, false], [big <= big, big <= 1, 1 <= big, big <= 1.5]
+    assert_equal [true, true, false], [1 >= 1.0, 1 <= 1.0, 1 >= 1.5]
+    assert_equal [false] * 4, [1 >= Float::NAN, 1 <= Float::NAN, big >= Float::NAN, big <= Float::NAN]
+  end
+
   def test_complex_does_not_inherit_real_only_methods
     c = Complex(1, 2)
     %i[% div divmod floor ceil modulo remainder round step truncate i positive? negative? < >].each do |m|

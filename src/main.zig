@@ -47,6 +47,7 @@ const main_parsers = .{
 /// Only a Debug build boots exactly what the tests boot (`primitive.test_builtins`),
 /// so only its dump is the list `src/builtin_symbols.txt` should hold.
 const dump_symbols = @import("builtin").mode == .debug;
+const write_buffer = @import("write_buffer.zig");
 
 const main_params = clap.parseParamsComptime(
     \\-h, --help    Display this help and exit
@@ -1075,6 +1076,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
                 var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
                 efw.interface.print("zruby: No such file or directory -- {s} (LoadError)\n", .{label}) catch {};
                 efw.interface.flush() catch {};
+                // For what `-r` ran.
+                write_buffer.finish(vm.runtime());
                 std.process.exit(1);
             },
             else => |other| return other,
@@ -1092,6 +1095,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     }
 
     if (e.raised) e.print(e.rt.?, failure.get());
+    write_buffer.finish(vm.runtime());
     if (!handlers_ok and !e.reported) e.status = 1;
     // Last, since it serves until Ctrl-C ends the process.
     if (profile and res.args.open != 0) try openProfile(io, gpa, profiler);

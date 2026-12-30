@@ -154,6 +154,9 @@ pub const RMethodDef = struct {
     method_type: Value = Value.absent,
     /// Where the body was originally defined, so aliases keep its owner in backtraces.
     original_owner: Value = Value.qnil,
+    /// An Array of `RMethod`s, the `# @overload` bodies `overloadFor` picks from, or
+    /// absent. None is in a method table. Replaced whole, never changed in place.
+    overloads: Value = Value.absent,
     /// Cached return value for `.constant` leaf methods; traced when a heap object.
     leaf_val: Value = Value.absent,
     /// Inline shape cache (`IvarCache.EntryMeta`) for `.ivar_get` (`attr_reader`).
@@ -345,6 +348,16 @@ pub const RMethodDef = struct {
         };
     }
 };
+
+/// The body of `method` for a call passing exactly `given` plain positionals.
+pub fn overloadFor(method: Value, given: usize) Value {
+    const overloads = @atomicLoad(Value, &method.cast(RMethod).body().overloads, .acquire);
+    if (!overloads.isHeapObject()) return method;
+    for (overloads.cast(RArray).slice()) |m| {
+        if (m.cast(RMethod).body().arity().required == given) return m;
+    }
+    return method;
+}
 
 pub const RMethod = struct {
     pub const Visibility = enum {

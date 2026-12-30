@@ -1486,6 +1486,7 @@ pub const Compiler = struct {
     }
 
     fn compileSuperNode(self: *Compiler, scope: *Scope, node: *const c.pm_super_node_t) !*Insn {
+        try self.checkSuperAllowed(scope, @ptrCast(node));
         var flags: ir.CallFlags = .{};
         var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
@@ -1694,7 +1695,15 @@ pub const Compiler = struct {
         return scope.readVariable(.fwd_block, scope.currentBlock());
     }
 
+    /// `super` finds its place by the running method's def, which an overload doesn't
+    /// share with the method it overloads.
+    fn checkSuperAllowed(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) !void {
+        const method, _ = methodOf(scope);
+        if (method.overload) return cc.syntaxError(node, "an @overload can't use super");
+    }
+
     fn compileForwardingSuperNode(cc: *Compiler, scope: *Scope, node: *const c.pm_forwarding_super_node_t) !*Insn {
+        try cc.checkSuperAllowed(scope, @ptrCast(node));
         // The method whose parameters a bare `super` passes on: this scope's own, or
         // the `def` around the block it sits in, read through the env.
         const method, const depth = methodOf(scope);
@@ -3038,6 +3047,7 @@ pub const Compiler = struct {
             },
             // A block passed to `super` makes it an expression.
             c.PM_SUPER_NODE, c.PM_FORWARDING_SUPER_NODE => blk: {
+                try cc.checkSuperAllowed(scope, value);
                 const block: ?*const c.pm_node_t = if (value.*.type == c.PM_SUPER_NODE) b: {
                     const sup: *const c.pm_super_node_t = @ptrCast(@alignCast(value));
                     const b = sup.*.block orelse break :b null;
@@ -3940,6 +3950,7 @@ pub const Compiler = struct {
             const opt_kw_names = try scope.arena.allocator().alloc([]const u8, opt_kws.len);
             for (opt_kws, opt_kw_names) |ok, *name| name.* = cc.stringFromId(ok.node.*.name);
             const declared = try cc.declaredTypes(scope, @ptrCast(@alignCast(ast_node)), opt_kw_names);
+            if (cc.is_builtin) try cc.readOverloadTag(scope, @ptrCast(@alignCast(ast_node)));
             if (cc.enclosing_final and scope.self_class != null) scope.lock = .final;
             // Before the body, whose own calls on `self` are what most often reach it.
             if (scope.lock == .final) if (scope.self_class) |class| {
@@ -4099,6 +4110,22 @@ pub const Compiler = struct {
         scope.return_check = declared.ret;
         scope.builtin_type_names = declared.builtin_names;
         return declared;
+    }
+
+    /// `# @overload`: an extra body for calls passing exactly this many arguments.
+    fn readOverloadTag(cc: *Compiler, scope: *Scope, def: *const c.pm_def_node_t) !void {
+        const node: *const c.pm_node_t = @ptrCast(def);
+        var it = prism.leadingComments(cc.parser, node);
+        while (it.next()) |cm| {
+            if (rbs.isOverloadTag(cm.text)) break;
+        } else return;
+
+        if (def.*.receiver != null) return cc.syntaxError(node, "an @overload can't be a singleton method");
+        const a = scope.arity;
+        if (a.optional != 0 or a.post != 0 or a.has_rest or a.forwards or a.keywords() != 0 or a.kw_rest or a.no_keywords or a.no_block)
+            return cc.syntaxError(node, "an @overload can only take required positional parameters and a block");
+        if (scope.lock != .none) return cc.syntaxError(node, "an @overload has the lock of the method it overloads");
+        scope.overload = true;
     }
 
     fn checkParams(cc: *Compiler, scope: *Scope, params: []const rbs.Param) !void {

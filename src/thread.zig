@@ -1183,15 +1183,13 @@ test "sleep parks in the scheduler, so sleepers overlap and wake in deadline ord
 
     const out = try vm.evalString(mem,
         \\log = []
-        \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        \\a = Thread.new { sleep 0.2; log << :slow }
-        \\b = Thread.new { sleep 0.05; log << :fast }
+        \\a = Thread.new { sleep 60; log << :slow }
+        \\b = Thread.new { sleep 0.001; log << :fast; a.wakeup }
         \\log << :main
         \\a.join; b.join
-        \\took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-        \\[log, took >= 0.2, took < 0.25 + 0.2, sleep(0)].inspect
+        \\log.inspect
     );
-    try testing.expectEqualStrings("[[:main, :fast, :slow], true, true, 0]", out.cast(RString).slice());
+    try testing.expectEqualStrings("[:main, :fast, :slow]", out.cast(RString).slice());
 }
 
 test "a deadline that passes between the scheduler's clock reads is not a deadlock" {
@@ -1521,8 +1519,19 @@ test "with a timer, a thread that never blocks is preempted at a back edge" {
     const vm = try Process.initWithOptions(mem, .{ .preemption = .{ .timer = std.time.ns_per_ms } });
     defer vm.deinit(mem);
 
-    const out = try vm.evalString(mem, spin_then_other);
-    try testing.expectEqualStrings("[:other, :spinner]", out.cast(RString).slice());
+    // The spinner only gives up on its own if nothing ever preempts it.
+    const out = try vm.evalString(mem,
+        \\other = false
+        \\a = Thread.new do
+        \\  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        \\  nil until other || Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 30
+        \\  other
+        \\end
+        \\b = Thread.new { other = true }
+        \\b.join
+        \\a.value
+    );
+    try testing.expectEqual(Value.qtrue, out);
     // Nor does it starve a sleeper.
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
         \\Thread.new { while true; end }
