@@ -1635,6 +1635,7 @@ pub const RClass = extern struct {
         const scope = rt.newScope();
         defer scope.release();
         const cls = scope.holdRef(recv);
+        const visibility = callerScopeVisibility(rt, recv);
         const out = scope.holdRef(try RArray.init(rt, args.len, rt.cArray));
 
         for (args) |a| {
@@ -1654,16 +1655,28 @@ pub const RClass = extern struct {
             const ivar = try rt.intern(buf[0 .. name.len + 1]);
 
             if (read) {
-                try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, .public);
+                try rt.defineEntry(cls.get(), id, .{ .ivar_access = .{ .kind = .ivar_get, .ivar = ivar } }, visibility);
                 try out.get().cast(RArray).push(rt, rt.id2sym(id));
             }
             if (write) {
                 const setter = try rt.intern(buf[1 .. name.len + 2]);
-                try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, .public);
+                try rt.defineEntry(cls.get(), setter, .{ .ivar_access = .{ .kind = .ivar_set, .ivar = ivar } }, visibility);
                 try out.get().cast(RArray).push(rt, rt.id2sym(setter));
             }
         }
         return out.get();
+    }
+
+    /// What a `private` or `protected` in the calling scope makes a method defined
+    /// on `target`, as it does a `def` there. Public when that scope isn't open on
+    /// `target`, or there is no Ruby caller.
+    fn callerScopeVisibility(rt: *Runtime, target: Value) RMethod.Visibility {
+        if (rt.vm.ec.fp == null) return .public;
+        const cref = rt.vm.callerCref();
+        // The top-level scope is open on Object, but its self is main.
+        if (!cref.isCref() or cref == rt.top_cref) return .public;
+        const c = cref.cast(RCRef);
+        return if (c.isOpenOn(target)) c.visibility else .public;
     }
 
     fn modAttrReader(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
