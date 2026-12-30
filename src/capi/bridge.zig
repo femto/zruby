@@ -3956,6 +3956,9 @@ pub export fn rb_path2class(path_ptr: [*:0]const u8) callconv(.c) usize {
         const id = rt.intern(seg) catch |err| raiseErr(rt, err);
         cur.set(unwrapOpt(rt, rt.ownConst(cur.get(), id)) orelse
             raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path})));
+        if (!cur.get().isClass() and !cur.get().isModule()) {
+            raiseErr(rt, rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{path}));
+        }
     }
     return toC(rt, cur.get());
 }

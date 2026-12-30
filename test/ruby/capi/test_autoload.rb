@@ -36,4 +36,20 @@ class TestCAPIAutoload < ZRuby::TestCase
     RUBY
     assert_equal "[1, 1, 2, CAuto::Error]", res
   end
+
+  def test_a_path_through_something_that_is_not_a_class
+    res = run_with_extension("finds", <<~C, <<~RUBY)
+      #include <ruby.h>
+      static VALUE finds_call(VALUE self, VALUE path) { return rb_path2class(StringValueCStr(path)); }
+      void Init_finds(void) { rb_define_singleton_method(rb_define_module("Finds"), "call", finds_call, 1); }
+    C
+      NUMBER = 1
+      %w[NUMBER NUMBER::Klass Process::Status].each do |path|
+        puts Finds.call(path)
+      rescue TypeError => e
+        puts e.message
+      end
+    RUBY
+    assert_equal "NUMBER does not refer to class/module\nNUMBER::Klass does not refer to class/module\nProcess::Status", res.chomp
+  end
 end
