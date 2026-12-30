@@ -508,6 +508,11 @@ File.open("log.txt") do |file|
 end
 ```
 
+### `ripper` is built on Prism
+
+`require "ripper"` gives you Prism's translation layer instead of a second parser.
+`Ripper.sexp` and the tokens from `Ripper.lex` match CRuby's, but the lexer state on whitespace and comment tokens can be different, and so can the messages for syntax errors.
+
 ### Zlib output differs slightly
 
 ZRuby's `zlib` is built on Zig's deflate implementation instead of C zlib.

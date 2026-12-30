@@ -72,6 +72,16 @@ class TestEmbeddedBundler < ZRuby::TestCase
     end
   end
 
+  def test_ripper_loads_without_prism_in_the_bundle
+    with_bundle do |app, bundle|
+      write File.join(app, "Gemfile"), "source \"https://rubygems.org\"\n"
+
+      bundle.("install", "--local")
+      code = "require 'ripper'; p Ripper.sexp('1'), Ripper::Lexer.new('a').tokenize"
+      assert_equal "[:program, [[:@int, \"1\", [1, 0]]]]\n[\"a\"]\n", bundle.("exec", RbConfig.ruby, "-e", code)
+    end
+  end
+
   def test_templates
     with_bundle do |app, bundle|
       bundle.("init")
