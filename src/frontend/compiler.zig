@@ -6491,10 +6491,12 @@ pub const Compiler = struct {
 
         const result = try cc.compileInterpolationParts(scope, parts);
         if (result.data == .concatstring) return result;
-        return try scope.pushDup(result, .string);
+        const enc = prism.encOf(cc.parser);
+        return try scope.pushConcatString(result, try scope.pushLoadString("", enc), enc);
     }
 
     fn compileInterpolationParts(cc: *Compiler, scope: *Scope, parts: []const [*c]c.pm_node_t) !*Insn {
+        const enc = prism.encOf(cc.parser);
         var acc: ?*Insn = null;
         for (parts) |part| {
             const str = if (c.PM_NODE_TYPE(part) == c.PM_STRING_NODE)
@@ -6503,12 +6505,12 @@ pub const Compiler = struct {
                 try cc.compileObjToString(scope, try cc.compileNode(scope, part));
             // `concatstring` allocates rather than appending, so folding never
             // mutates the literal `acc` started as.
-            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str) else str;
+            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str, enc) else str;
         }
 
         // `""` parses as a plain string node, so an empty parts list only turns up
         // for shapes the parser builds oddly; an empty String is still the answer.
-        return acc orelse try scope.pushLoadString("", prism.encOf(cc.parser));
+        return acc orelse try scope.pushLoadString("", enc);
     }
 
     fn compileInterpolatedSymbolNode(self: *Compiler, scope: *Scope, node: *const c.pm_interpolated_symbol_node_t) !*Insn {
@@ -6525,7 +6527,7 @@ pub const Compiler = struct {
             else
                 try self.compileObjToString(scope, try self.compileNode(scope, part));
 
-            acc = try scope.pushCheckedConcatString(acc, str);
+            acc = try scope.pushCheckedConcatString(acc, str, null);
         }
 
         return try scope.pushIntern(acc);
@@ -6687,7 +6689,7 @@ pub const Compiler = struct {
                 try cc.compileNode(scope, part)
             else
                 try cc.compileObjToString(scope, try cc.compileNode(scope, part));
-            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str) else str;
+            acc = if (acc) |a| try scope.pushCheckedConcatString(a, str, null) else str;
         }
         const joined = acc orelse try scope.pushLoadString("", prism.encOf(cc.parser));
         return scope.pushToRegexp(joined, options, forced_enc);

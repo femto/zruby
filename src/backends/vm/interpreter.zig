@@ -3319,7 +3319,7 @@ pub const VM = struct {
             .concatstring => {
                 const x: ConcatString = @bitCast(word);
                 self.ec.sp = sp;
-                regs[x.dst] = try RString.concat(self.rt, regs[x.lhs], regs[x.rhs]);
+                regs[x.dst] = try RString.concat(self.rt, regs[x.lhs], regs[x.rhs], if (x.ascii_enc == 0) null else @fromBackingInt(@intCast(x.ascii_enc - 1)));
             },
             .strconst => {
                 const x: SetConstant = @bitCast(word);
@@ -6020,7 +6020,7 @@ pub const LoadImm = bitpack struct(u64) {
 /// Three registers: `str` is the `to_s` result being checked, `recv` the object it
 /// came from, needed only for the fallback.
 pub const AnyToString = bitpack struct(u64) { op: Op, dst: u8, recv: u8, str: u8, _pad: u32 = 0 };
-pub const ConcatString = bitpack struct(u64) { op: Op, dst: u8, lhs: u8, rhs: u8, _pad: u32 = 0 };
+pub const ConcatString = bitpack struct(u64) { op: Op, dst: u8, lhs: u8, rhs: u8, ascii_enc: u8 = 0, _pad: u24 = 0 };
 pub const Eql = bitpack struct(u64) { op: Op, dst: u8, lhs: u8, rhs: u8, _pad: u32 = 0 };
 
 pub const ToRegexp = bitpack struct(u64) { op: Op, dst: u8, src: u8, options: regexp.Options, enc: u8 = 0, _pad: u24 = 0 };
@@ -6774,6 +6774,7 @@ const Pools = struct {
                 .dst = try p.reg(x.dst),
                 .lhs = try p.reg(x.lhs),
                 .rhs = try p.reg(x.rhs),
+                .ascii_enc = if (x.ascii_enc) |e| @as(u8, @backingInt(e)) + 1 else 0,
             }),
             .dup => |x| @bitCast(Dup{ .op = .dup, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .layout = x.layout }),
             .toregexp => |x| @bitCast(ToRegexp{ .op = .toregexp, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .options = x.options, .enc = if (x.enc) |e| @as(u8, @backingInt(e)) + 1 else 0 }),
@@ -7827,7 +7828,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .dup => |x| .{ .dup = .{ .dst = x.dst, .src = x.src, .layout = x.layout } },
         .toregexp => |x| .{ .toregexp = .{ .dst = x.dst, .src = x.src, .options = x.options, .enc = if (x.enc == 0) null else @fromBackingInt(@intCast(x.enc - 1)) } },
         .anytostring => |x| .{ .anytostring = .{ .dst = x.dst, .recv = x.recv, .str = x.str } },
-        .concatstring => |x| .{ .concatstring = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs } },
+        .concatstring => |x| .{ .concatstring = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs, .ascii_enc = if (x.ascii_enc == 0) null else @fromBackingInt(@intCast(x.ascii_enc - 1)) } },
         .ldrsym => |x| .{ .ldrsym = .{ .dst = x.dst, .name = try symbolAt(rt, iseq, x.sym) } },
         .ldrconst => |x| .{ .ldrconst = .{
             .dst = x.dst,
@@ -8546,7 +8547,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .dup = .{ .dst = 1, .src = 2, .layout = .array } },
         .{ .toregexp = .{ .dst = 1, .src = 2, .options = .{ .extended = true } } },
         .{ .anytostring = .{ .dst = 1, .recv = 2, .str = 3 } },
-        .{ .concatstring = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .concatstring = .{ .dst = 1, .lhs = 2, .rhs = 3, .ascii_enc = .utf_8 } },
         .{ .ldrsym = .{ .dst = 1, .name = "sym_name" } },
         .{ .ldrconst = .{ .dst = 1, .owner = 2, .name = "Const" } },
         .{ .defined = .{ .dst = 1, .on = 2, .caller = 3, .what = "Thing", .kind = .cvar } },

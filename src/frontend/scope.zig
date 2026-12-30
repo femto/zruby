@@ -1113,8 +1113,8 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .anytostring = .{ .recv = recv, .str = str } });
     }
 
-    pub fn pushConcatString(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {
-        return try self.pushInsn(.{ .concatstring = .{ .lhs = lhs, .rhs = rhs } });
+    pub fn pushConcatString(self: *Scope, lhs: *Insn, rhs: *Insn, ascii_enc: ?encoding.Enc) !*Insn {
+        return try self.pushInsn(.{ .concatstring = .{ .lhs = lhs, .rhs = rhs, .ascii_enc = ascii_enc } });
     }
 
     pub fn pushCheckEnc(self: *Scope, in: *Insn, other: *Insn) !*Insn {
@@ -1122,8 +1122,8 @@ pub const Scope = struct {
     }
 
     /// `concatstring` behind the `checkenc` it needs.
-    pub fn pushCheckedConcatString(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {
-        return try self.pushConcatString(try self.pushCheckEnc(lhs, rhs), rhs);
+    pub fn pushCheckedConcatString(self: *Scope, lhs: *Insn, rhs: *Insn, ascii_enc: ?encoding.Enc) !*Insn {
+        return try self.pushConcatString(try self.pushCheckEnc(lhs, rhs), rhs, ascii_enc);
     }
 
     pub fn pushEql(self: *Scope, lhs: *Insn, rhs: *Insn) !*Insn {

@@ -232,7 +232,7 @@ pub const LirInsn = union(enum) {
     dup: struct { dst: Reg, src: Reg, layout: object.Layout },
     toregexp: struct { dst: Reg, src: Reg, options: regexp.Options, enc: ?encoding.Enc = null },
     anytostring: struct { dst: Reg, recv: Reg, str: Reg },
-    concatstring: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    concatstring: struct { dst: Reg, lhs: Reg, rhs: Reg, ascii_enc: ?encoding.Enc = null },
     ldrsym: struct { dst: Reg, name: []const u8 },
     ldrconst: struct { dst: Reg, owner: Reg, name: []const u8 },
     defined: struct { dst: Reg, on: Reg, caller: Reg, what: []const u8, kind: ir.DefinedKind },
@@ -1186,6 +1186,7 @@ const LirAssembler = struct {
                 .dst = site.write(insn),
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
+                .ascii_enc = x.ascii_enc,
             } }),
             .gte => |x| if (!fusion.fusesBranch(insn)) try self.append(mem, insn, .{ .gte = .{
                 .dst = site.write(insn),

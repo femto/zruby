@@ -665,6 +665,8 @@ pub const Instruction = union(InstructionName) {
     concatstring: struct {
         lhs: *Insn,
         rhs: *Insn,
+        /// The encoding of an ASCII-only result, or null to go by the operands'.
+        ascii_enc: ?encoding.Enc = null,
     },
 
     loadsym: struct {
