@@ -2052,7 +2052,7 @@ pub const Runtime = struct {
         if (value == Value.absent) switch (self.autoloadState(owner, id)) {
             .pending => {},
             .over => return null,
-            .loading => |list| value = (RClass.heldConst(self, list, owner, id) orelse return null)[0],
+            .loading => |list| value = list.cast(RArray).at(RClass.heldConst(self, list, owner, id) orelse return null),
         };
         return .{ .owner = owner, .value = value, .private = entry.private, .deprecated = entry.deprecated };
     }
@@ -2696,7 +2696,7 @@ pub const Runtime = struct {
         const held = scope.holdRef(mod_in);
         const at = try self.constLocationHere(setter);
         if (self.autoloadedHere(held.get(), id)) |list|
-            RClass.setHeldLocation(self, list, held.get(), id, at)
+            try RClass.setHeldLocation(self, list, held.get(), id, at)
         else
             try held.get().cast(RClass).setConstLocation(self, id, at);
         const mod = held.get();

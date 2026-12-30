@@ -975,12 +975,12 @@ pub const RClass = extern struct {
         return null;
     }
 
-    /// The value and location of a constant that `list`, one of `AUTOLOADING`'s, has.
-    pub fn heldConst(rt: *const Runtime, list: Value, owner: Value, id: SymbolId) ?*[2]Value {
+    /// Where `list`, one of `AUTOLOADING`'s, has a constant's value. Its location is next.
+    pub fn heldConst(rt: *const Runtime, list: Value, owner: Value, id: SymbolId) ?usize {
         const items = list.cast(RArray).slice();
         var i: usize = 0;
         while (i < items.len) : (i += 4) {
-            if (items[i] == owner and items[i + 1] == rt.id2sym(id)) return items[i + 2 ..][0..2];
+            if (items[i] == owner and items[i + 1] == rt.id2sym(id)) return i + 2;
         }
         return null;
     }
@@ -993,21 +993,19 @@ pub const RClass = extern struct {
         const owner = scope.holdRef(owner_in);
         const val = scope.holdRef(value);
         try nameAfterConst(rt, owner.get(), id, val.get());
-        if (heldConst(rt, list.get(), owner.get(), id)) |slot| {
-            rt.heap.writeRef(list.get(), &slot[0], val.get());
+        if (heldConst(rt, list.get(), owner.get(), id)) |at| {
+            _ = try list.ptr().put(rt, Value.fromInt(@intCast(at)), val.get());
             return;
         }
         // Room for all four first, so that a reader never sees some of them.
-        const at = list.ptr().slice().len;
+        const at = list.ptr().len();
         for (0..4) |_| try list.ptr().push(rt, .qnil);
-        for ([_]Value{ owner.get(), rt.id2sym(id), val.get() }, 0..) |v, i| {
-            rt.heap.writeRef(list.get(), &list.ptr().slice()[at + i], v);
-        }
+        for ([_]Value{ owner.get(), rt.id2sym(id), val.get() }, 0..) |v, i| list.ptr().putPresized(rt.heap, at + i, v);
     }
 
-    pub fn setHeldLocation(rt: *Runtime, list: Value, owner: Value, id: SymbolId, location: ?ConstLocation) void {
-        const slot = heldConst(rt, list, owner, id) orelse return;
-        rt.heap.writeRef(list, &slot[1], if (location) |l| l.toValue() else .qnil);
+    pub fn setHeldLocation(rt: *Runtime, list: Value, owner: Value, id: SymbolId, location: ?ConstLocation) Error!void {
+        const at = heldConst(rt, list, owner, id) orelse return;
+        _ = try list.cast(RArray).put(rt, Value.fromInt(@intCast(at + 1)), if (location) |l| l.toValue() else .qnil);
     }
 
     /// `Primitive.rb_autoload_publish(list)`: the file is done, so every thread may see
@@ -2243,8 +2241,9 @@ pub const RClass = extern struct {
             else => constNodeFor(rt, mod, id, reach) orelse tableOwnerOf(mod, id),
         } orelse return Value.qnil;
         const loc = if (rt.autoloadedHere(node, id)) |list| held: {
-            const slot = heldConst(rt, list, node, id) orelse break :held node.cast(RClass).constLocation(id);
-            break :held if (slot[1].isNil()) null else ConstLocation.fromValue(slot[1]);
+            const at = heldConst(rt, list, node, id) orelse break :held node.cast(RClass).constLocation(id);
+            const location = list.cast(RArray).at(at + 1);
+            break :held if (location.isNil()) null else ConstLocation.fromValue(location);
         } else node.cast(RClass).constLocation(id);
         const scope = rt.newScope();
         defer scope.release();
