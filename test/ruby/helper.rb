@@ -13,6 +13,11 @@
 # A passing file prints nothing. A failing one reports each failure on stderr and
 # exits 1. `-n NAME` or `-n /PATTERN/` runs only the matching tests, and fails when
 # none match.
+#
+# Under `-Dgc-stress`, only the tests run stressed. Loading a file and the libraries
+# it requires takes minutes when every allocation collects.
+stress = GC.stress
+GC.stress = false
 
 module ZRuby
   # Not a StandardError, so a test's own `rescue => e` doesn't swallow a failure.
@@ -217,4 +222,9 @@ module ZRuby
   end
 end
 
-at_exit { exit(ZRuby::Runner.run(ARGV)) if $!.nil? }
+at_exit do
+  if $!.nil?
+    GC.stress = stress
+    exit(ZRuby::Runner.run(ARGV))
+  end
+end
