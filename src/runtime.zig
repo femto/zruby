@@ -3781,6 +3781,29 @@ pub const Runtime = struct {
         return self.dispatchEntryWithBlock(mv, id, recv, args, blk);
     }
 
+    /// Calls `recv.id(*ary, &blk)`.
+    pub fn dispatchArray(self: *Runtime, id: SymbolId, recv: Value, ary: Value, blk: Value) Error!Value {
+        const sp = self.ec().sp;
+        defer self.ec().sp = sp;
+        return self.dispatchWithBlock(id, recv, try self.stageArray(ary), blk);
+    }
+
+    /// Room for `n` arguments on the VM stack, where the collector finds them and updates
+    /// them. The caller fills them before allocating, and restores `sp`.
+    pub fn stageArgs(self: *Runtime, n: usize) Error![]Value {
+        const context = self.ec();
+        if (n > context.stack.len - context.sp) return self.raiseWith(self.eSystemStackError, "stack level too deep");
+        defer context.sp += n;
+        return context.stack[context.sp..][0..n];
+    }
+
+    pub fn stageArray(self: *Runtime, ary: Value) Error![]Value {
+        const items = ary.cast(RArray).slice();
+        const args = try self.stageArgs(items.len);
+        @memcpy(args, items);
+        return args;
+    }
+
     pub fn dispatchEntry(self: *Runtime, entry: Value, id: SymbolId, recv: Value, args: []const Value) Error!Value {
         return self.dispatchEntryWithBlock(entry, id, recv, args, .qnil);
     }

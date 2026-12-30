@@ -204,7 +204,7 @@ pub const REncoding = struct {
     }
 
     fn localeCharmap(rt: *Runtime, _: Value) Error!Value {
-        return rt.newString(rt.locale_charmap_str.cast(RString).slice());
+        return RString.initFrom(rt, rt.locale_charmap_str, rt.cString);
     }
 
     fn defaultExternal(rt: *Runtime, _: Value) Error!Value {

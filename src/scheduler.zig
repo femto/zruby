@@ -653,7 +653,7 @@ pub const Scheduler = struct {
     fn runBody(rt: *Runtime, ts: *ThreadState) Error!Value {
         try rt.checkThreadInterrupt(false);
         const call = try rt.intern("call");
-        if (ts.kwargs.cast(RHash).size() == 0) return rt.dispatch(call, ts.body, ts.args.cast(RArray).slice());
+        if (ts.kwargs.cast(RHash).size() == 0) return rt.dispatchArray(call, ts.body, ts.args, .qnil);
         const send_kw = try rt.intern("__send_kw");
         const zruby = rt.lookupConstant("ZRuby").?;
         return rt.dispatch(send_kw, zruby, &.{ ts.body, rt.id2sym(call), ts.args, ts.kwargs });
