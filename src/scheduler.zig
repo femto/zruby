@@ -612,33 +612,10 @@ pub const Scheduler = struct {
         // A non-main thread that called `Process.fork` became the child's main thread.
         // Its block returning ends the child process rather than reaping `sched.main`.
         if (ts == sched.main) {
-            const RException = @import("exception.zig").RException;
-            var status: u8 = 0;
-            const escaped = ts.rthread.cast(RThread).escaped;
-            if (escaped) |e| {
-                if (e == error.RubyException) {
-                    const exc = ts.rthread.cast(RThread).exception;
-                    rt.ec().errinfo = exc;
-                    const err = rt.unwrapFatal(exc);
-                    if (RException.systemExitStatus(rt, err)) |st| {
-                        status = st;
-                    } else {
-                        status = 1;
-                    }
-                } else {
-                    status = 1;
-                }
-            }
-            const ChildExit = struct {
-                fn report(r: *Runtime, raised: Value, data: Value) Error!Value {
-                    const st_ptr: *u8 = @ptrFromInt(data.raw());
-                    const err = r.unwrapFatal(raised);
-                    st_ptr.* = RException.systemExitStatus(r, err) orelse 1;
-                    return Value.qnil;
-                }
-            };
-            _ = rt.runEndProcs(ChildExit.report, Value.fromRaw(@intFromPtr(&status)));
-            std.process.exit(status);
+            const thread = ts.rthread.cast(RThread);
+            const raised = thread.escaped != null;
+            if (raised) rt.ec().errinfo = thread.exception;
+            @import("exit.zig").endChild(rt, if (raised) .raised else .returned);
         }
         ts.rthread.cast(RThread).done = true;
         ts.setStatus(.finished);
