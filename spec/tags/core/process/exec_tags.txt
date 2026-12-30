@@ -1,0 +1,1 @@
+unstable(a GC can close the file before the exec, as nothing uses its local any more):Process.exec with an options Hash with Integer option keys lets the process after exec have specified file descriptor despite close_on_exec
