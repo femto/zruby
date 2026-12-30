@@ -2570,23 +2570,21 @@ test "sockets are always O_NONBLOCK and Thread#kill interrupts a blocked accept"
 
 test "Thread#raise and #kill reach a thread in a slow getaddrinfo, and teardown doesn't wait for it" {
     // mDNSResponder takes about five seconds to give up on a `.local` name nobody has.
+    // `slow` started first, so it's still going if the other two didn't wait for theirs.
     if (!builtin.os.tag.isDarwin()) return error.SkipZigTest;
     const mem = testing.allocator;
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
 
     const v = try vm.evalString(mem,
-        \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        \\t = Thread.new { Addrinfo.getaddrinfo("zruby-no-such-host-1.local", 80) rescue $!.message }
-        \\sleep 0.1
+        \\slow = Thread.new { Addrinfo.getaddrinfo("zruby-no-such-host-1.local", 80) }
+        \\t = Thread.new { Addrinfo.getaddrinfo("zruby-no-such-host-2.local", 80) rescue $!.message }
+        \\u = Thread.new { Addrinfo.getaddrinfo("zruby-no-such-host-3.local", 80) }
+        \\RubyVM::TestSupport.settle
         \\t.raise "boom"
-        \\u = Thread.new { Addrinfo.getaddrinfo("zruby-no-such-host-2.local", 80) }
-        \\sleep 0.1
         \\u.kill
         \\u.join
-        \\Thread.new { Addrinfo.getaddrinfo("zruby-no-such-host-3.local", 80) }
-        \\sleep 0.1
-        \\[t.value, u.alive?, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 < 2].inspect
+        \\[t.value, u.alive?, slow.alive?].inspect
     );
     try testing.expectEqualStrings("[\"boom\", false, true]", v.cast(RString).slice());
 }

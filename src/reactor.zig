@@ -724,7 +724,7 @@ test "reactor IO#close and IO#reopen while parked do not leave dangling thread p
         \\  r.close
         \\  res << t.value
         \\  w.close
-        \\  sleep 0.001
+        \\  RubyVM::TestSupport.settle
         \\end
         \\# autoclose=false keeps the OS fd open after IO#close
         \\r, w = IO.pipe
@@ -741,7 +741,7 @@ test "reactor IO#close and IO#reopen while parked do not leave dangling thread p
         \\r.close
         \\res << t.value
         \\w.write("x")
-        \\sleep 0.001
+        \\RubyVM::TestSupport.settle
         \\IO.for_fd(fd).close
         \\w.close
         \\# IO#reopen replaces the fd while a reader is parked on it
@@ -752,7 +752,7 @@ test "reactor IO#close and IO#reopen while parked do not leave dangling thread p
         \\Thread.pass until t.stop?
         \\r1.reopen(r2)
         \\res << (t.value == "z" ? :closed : :bad)
-        \\sleep 0.001
+        \\RubyVM::TestSupport.settle
         \\[r1, w1, r2, w2].each(&:close)
         \\res.all?(:closed)
     );

@@ -5030,7 +5030,7 @@ test "IO#read with a length parks until the bytes arrive" {
         \\Thread.pass
         \\status = t.status
         \\w.write "ab"
-        \\sleep 0.01
+        \\RubyVM::TestSupport.settle
         \\still = t.alive?
         \\w.write "cd"
         \\[status, still, t.value].inspect
