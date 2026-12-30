@@ -36,13 +36,13 @@
 //!   32 +---------------------------------+   32 +---------------------------------+
 //!      | ifnone (Value)                  |      | entries_start (usize)           |
 //!   40 +----------------+---+---+---+---+   40 +---------------------------------+
-//!      | iter_lev (u32) |id |dp |kk |vk |      | entries_bound (usize)           |
+//!      | iter_lev (u32) |id |dp |kk | 0 |      | entries_bound (usize)           |
 //!   48 +----------------+---+---+---+---+   48 +---------------------------------+
 //!                                              | entry_size, key_off, record_off |
 //!   id = by_identity (bool)                    |   (u16 each)                    |
 //!   dp = has_default_proc (bool)            54 +---------------------------------+
 //!   kk = key_kind (ElementKind)                | entry_power, bin_power,         |
-//!   vk = value_kind (ElementKind)              |   size_ind (u8 each)            |
+//!                                              |   size_ind (u8 each)            |
 //!                                           57 +---------------------------------+
 //!                                              | key_ref, record_ref (bool)      |
 //!                                           59 +---------------------------------+
@@ -317,10 +317,9 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
         ifnone: Value = Value.qnil,
         by_identity: bool = false,
         has_default_proc: bool = false,
-        /// What the entries hold. Kept up to date only for tables Ruby can see.
+        /// What the keys, or a Set's members, are. Kept up to date only for tables Ruby
+        /// can see.
         key_kind: ElementKind = .empty,
-        /// `Hash` only; the default isn't counted.
-        value_kind: ElementKind = .empty,
         /// `Set` only: how many `Set#each` walks are live. Atomic because a frozen set
         /// is shareable, so two Ractors can walk it at once.
         iter_lev: u32 = 0,
@@ -442,6 +441,9 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
         inline fn checkEntry(self: *const Self, rt: *Runtime, key: K, value: V) Error!void {
             if (comptime !dispatches or is_set) return;
             if (self.header.shape().id == .root) return;
+            if (rt.shared.shapes.boundAtoms(self.header.shape().id, 2)) |atoms| {
+                if (object.TypeSet.atomIn(key, atoms[0]) and object.TypeSet.atomIn(value, atoms[1])) return;
+            }
             return self.checkEntryTyped(rt, key, value);
         }
 
@@ -449,6 +451,9 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
         pub fn checkValue(self: *const Self, rt: *Runtime, value: V) Error!void {
             if (comptime !dispatches or is_set) return;
             if (self.header.shape().id == .root) return;
+            if (rt.shared.shapes.boundAtoms(self.header.shape().id, 2)) |atoms| {
+                if (object.TypeSet.atomIn(value, atoms[1])) return;
+            }
             return self.checkEntryTyped(rt, null, value);
         }
 
@@ -491,24 +496,8 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             self.key_kind = self.key_kind.with(key);
         }
 
-        inline fn noteValue(self: *Self, value: V) void {
-            if (comptime !dispatches or is_set) return;
-            self.value_kind = self.value_kind.with(value);
-        }
-
-        inline fn resetKindsIfEmpty(self: *Self) void {
-            if (self.size() == 0) self.resetKinds();
-        }
-
-        inline fn resetKinds(self: *Self) void {
-            self.key_kind = .empty;
-            self.value_kind = .empty;
-        }
-
-        /// For a table that was just given exactly `src`'s entries.
-        fn copyKinds(self: *Self, src: *const Self) void {
-            self.key_kind = src.key_kind;
-            self.value_kind = src.value_kind;
+        inline fn resetKindIfEmpty(self: *Self) void {
+            if (self.size() == 0) self.key_kind = .empty;
         }
 
         /// Binds this Hash, fresh and of `src`'s class, with what `src` is bound with.
@@ -524,7 +513,6 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             const e = &entries(t)[index];
             if (e.isDeleted()) return false;
             storeSlot(V, rt, Value.fromHeapPtr(t), &e.record, val);
-            self.noteValue(val);
             return true;
         }
 
@@ -550,7 +538,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             clearSlot(V, &e.record);
             t.num_entries -= 1;
             t.updateRangeForDeleted(index);
-            self.resetKindsIfEmpty();
+            self.resetKindIfEmpty();
             return true;
         }
 
@@ -731,7 +719,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
         /// empty — st.c's `st_shift`, which is what backs `Hash#shift`.
         pub fn shift(self: *Self) ?Pair {
             const pair = tableShift(self.table.cast(StHash));
-            self.resetKindsIfEmpty();
+            self.resetKindIfEmpty();
             return pair;
         }
 
@@ -757,7 +745,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             // under you", and it has.
             fresh.cast(StHash).rebuilds_num = h.ptr().table.cast(StHash).rebuilds_num + 1;
             rt.heap.writeRef(h.get(), &h.ptr().table, fresh);
-            h.ptr().resetKinds();
+            h.ptr().key_kind = .empty;
         }
 
         /// Number of live entries.
@@ -790,7 +778,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             const new = out.ptr().table.cast(StHash);
             rebuildWith(new, old, old.entries_start, old.entries_bound);
             new.num_entries = old.num_entries;
-            out.ptr().copyKinds(from.ptr());
+            out.ptr().key_kind = from.ptr().key_kind;
             // The stored hashes are identity hashes when this is set.
             if (comptime dispatches) out.ptr().by_identity = from.ptr().by_identity;
             return out.get();
@@ -812,7 +800,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
                 dest.ptr().has_default_proc = orig.ptr().has_default_proc;
             }
             rt.heap.writeRef(dest.get(), &dest.ptr().table, fresh.get());
-            dest.ptr().copyKinds(orig.ptr());
+            dest.ptr().key_kind = orig.ptr().key_kind;
             if (comptime !is_set) {
                 rt.heap.writeRef(dest.get(), &dest.ptr().ifnone, orig.ptr().ifnone);
             }
@@ -1291,9 +1279,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
                         p.t.entries_bound = ei + 1; // publish only after the fields are written
                         setBin(p.bins, p.t.size_ind, reuse orelse ind, ei + entry_base);
                         p.t.num_entries += 1;
-                        const self = p.self();
-                        self.noteKey(k_to_store);
-                        self.noteValue(valOf(value));
+                        p.self().noteKey(k_to_store);
                         return;
                     } else if (bin == deleted_bin) {
                         if (reuse == null) reuse = ind;
@@ -1305,7 +1291,6 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
                                     // Rebind in place. Re-derived, so this is the live cell.
                                     const table = Value.fromHeapPtr(p.t);
                                     storeSlot(V, rt, table, &p.es[ei].record, valOf(value));
-                                    p.self().noteValue(valOf(value));
                                     return;
                                 },
                                 .ne => {},
@@ -1347,7 +1332,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
                                     clearSlot(V, &e.record);
                                     p.t.num_entries -= 1;
                                     p.t.updateRangeForDeleted(ei);
-                                    p.self().resetKindsIfEmpty();
+                                    p.self().resetKindIfEmpty();
                                     return record;
                                 },
                                 .ne => {},
@@ -1618,7 +1603,7 @@ pub fn primHashRehash(rt: *Runtime, recv: Value) Error!Value {
     const fresh = try StHash.init(rt, getPower2(n), RHash.meta);
     fresh.cast(StHash).rebuilds_num = held.ptr().table.cast(StHash).rebuilds_num + 1;
     rt.heap.writeRef(held.get(), &held.ptr().table, fresh);
-    held.ptr().resetKinds();
+    held.ptr().key_kind = .empty;
 
     var i: usize = 0;
     while (i < pairs.ptr().len()) : (i += 2) {
@@ -1825,22 +1810,22 @@ pub fn primBinCounts(rt: *Runtime, hash_arg: Value) Error!Value {
     return arr;
 }
 
-/// `[elements]` for an Array or Set and `[keys, values]` for a Hash, as `ElementKind` names.
-pub fn primElementKinds(rt: *Runtime, coll: Value) Error!Value {
-    const kinds: [2]ElementKind, const n: usize = switch (coll.header().bits.layout) {
-        .array => .{ .{ coll.cast(RArray).elementKind(), .empty }, 1 },
-        .set => .{ .{ coll.cast(RSet).key_kind, .empty }, 1 },
-        .hash => .{ .{ coll.cast(RHash).key_kind, coll.cast(RHash).value_kind }, 2 },
+/// The kind of an Array's or Set's elements or a Hash's keys, as a Symbol: the
+/// `ElementKind.Base` name, with a `?` when there are nils too, and `nil` when there is
+/// nothing else.
+pub fn primElementKind(rt: *Runtime, coll: Value) Error!Value {
+    const kind = switch (coll.header().bits.layout) {
+        .array => coll.cast(RArray).elementKind(),
+        .set => coll.cast(RSet).key_kind,
+        .hash => coll.cast(RHash).key_kind,
         else => return rt.raiseWith(rt.eTypeError, "not a collection"),
     };
-    const scope = rt.newScope();
-    defer scope.release();
-    const out = scope.hold(RArray, try RArray.init(rt, n, rt.cArray));
-    for (kinds[0..n]) |kind| {
-        const id = try rt.intern(@tagName(kind));
-        out.ptr().pushPresized(rt.heap, rt.id2sym(id));
-    }
-    return out.get();
+    var buf: [16]u8 = undefined;
+    const name = if (kind.nil and kind.base == .empty)
+        "nil"
+    else
+        std.fmt.bufPrint(&buf, "{s}{s}", .{ @tagName(kind.base), if (kind.nil) "?" else "" }) catch unreachable;
+    return rt.id2sym(try rt.intern(name));
 }
 
 /// The bin hash `ObjectKeyOps` computes on its fast path for `key`, as the Integer that
@@ -3811,29 +3796,34 @@ test "a collection tracks the kind of its elements" {
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
 
-    _ = try vm.evalString(mem, "def kinds(c) = RubyVM::TestSupport.element_kinds(c)");
+    _ = try vm.evalString(mem, "def kind(c) = RubyVM::TestSupport.element_kind(c)");
     const cases = [_][2][]const u8{
         // The lattice.
-        .{ "[[], [1, 2], [1.5, 1e300], ['a', 'b'], [:a, :b]].map { |a| kinds(a)[0] }", "[:empty, :integer, :float, :string, :symbol]" },
-        .{ "[[1, 1.5], [nil], [2**70], [[]]].map { |a| kinds(a)[0] }", "[:any, :any, :any, :any]" },
+        .{ "[[], [1, 2], [1.5, 1e300], ['a', 'b'], [:a, :b]].map { |a| kind(a) }", "[:empty, :u8, :float, :string, :symbol]" },
+        .{ "[[1, 1.5], [true], [2**70], [[]]].map { |a| kind(a) }", "[:any, :any, :any, :any]" },
+        .{ "[[nil], [1, nil], [nil, 'a'], [1, nil, 'a'], Array.new(2)].map { |a| kind(a) }", "[:nil, :u8?, :string?, :any?, :nil]" },
+        .{ "a = Array.new(2); a[0] = 1; a[1] = 300; b = [nil]; b.pop; [kind(a), kind(b)]", "[:i16?, :empty]" },
+        .{ "[[0, 255], [-1], [256], [-2**15, 1], [2**15], [-2**31, 1], [2**31], [2**61, 1]].map { |a| kind(a) }", "[:u8, :i16, :i16, :i16, :i32, :i32, :fixnum, :fixnum]" },
+        .{ "a = [70_000]; a << 1; b = [1]; b << -1 << 70_000; c = [1].concat([300]); d = [2**40]; d << 1.5; [a, b, c, d].map { |x| kind(x) }", "[:i32, :i32, :i16, :any]" },
         // Array writes.
-        .{ "a = []; r = [kinds(a)]; a << 1; r << kinds(a); a << 'x'; r << kinds(a)", "[[:empty], [:integer], [:any]]" },
-        .{ "a = [1]; a[0] = 'x'; b = []; b[0] = 1; c = [1]; c[2] = 1; [a, b, c].map { |x| kinds(x)[0] }", "[:any, :integer, :any]" },
-        .{ "a = [1]; a.unshift(2); b = [1]; b.unshift(:a); [a, b].map { |x| kinds(x)[0] }", "[:integer, :any]" },
-        .{ "a = [1, 2]; a[0, 1] = [3]; b = [1, 2]; b[0, 1] = ['a']; c = [1, 2]; c[0, 2] = ['a']; [a, b, c].map { |x| kinds(x)[0] }", "[:integer, :any, :string]" },
-        .{ "a = [1]; a.concat([2]); b = [1]; b.concat(['a']); [a, b, [1] + [2], [1] + ['a'], [] + ['a'], [*a, 3]].map { |x| kinds(x)[0] }", "[:integer, :any, :integer, :any, :string, :integer]" },
+        .{ "a = []; r = [kind(a)]; a << 1; r << kind(a); a << 'x'; r << kind(a)", "[:empty, :u8, :any]" },
+        .{ "a = [1]; a[0] = 'x'; b = []; b[0] = 1; c = [1]; c[2] = 1; [a, b, c].map { |x| kind(x) }", "[:any, :u8, :u8?]" },
+        .{ "a = [1]; a.unshift(2); b = [1]; b.unshift(:a); [a, b].map { |x| kind(x) }", "[:u8, :any]" },
+        .{ "a = [1, 2]; a[0, 1] = [3]; b = [1, 2]; b[0, 1] = ['a']; c = [1, 2]; c[0, 2] = ['a']; [a, b, c].map { |x| kind(x) }", "[:u8, :any, :string]" },
+        .{ "a = [1]; a.concat([2]); b = [1]; b.concat(['a']); [a, b, [1] + [2], [1] + ['a'], [] + ['a'], [*a, 3]].map { |x| kind(x) }", "[:u8, :any, :u8, :any, :string, :u8]" },
         // Copies, including one that shares its buffer.
-        .{ "a = Array.new(100) { |i| i }; b = a.dup; b << 'x'; [a, a.dup, a[1, 90], b].map { |x| kinds(x)[0] }", "[:integer, :integer, :integer, :any]" },
+        .{ "a = Array.new(100) { |i| i }; b = a.dup; b << 'x'; [a, a.dup, a[1, 90], b].map { |x| kind(x) }", "[:u8, :u8, :u8, :any]" },
         // Emptying.
-        .{ "a = [1, 'a']; a.pop; r = [kinds(a)]; a.pop; r << kinds(a); a << 'x'; r << kinds(a)", "[[:any], [:empty], [:string]]" },
-        .{ "a = [1]; a.shift; b = [1]; b.clear; c = [1]; c.delete(1); d = Array.new(100, 1).dup; d.shift(100); [a, b, c, d].map { |x| kinds(x)[0] }", "[:empty, :empty, :empty, :empty]" },
-        // Hash keys and values.
-        .{ "h = {}; r = [kinds(h)]; h[:a] = 1; r << kinds(h); h[:a] = 'x'; r << kinds(h); h['b'] = 1; r << kinds(h)", "[[:empty, :empty], [:symbol, :integer], [:symbol, :any], [:any, :any]]" },
-        .{ "h = {a: 1}; [h.dup, h.merge({b: 2}), h.merge({'b' => 2}), h.transform_values(&:to_s)].map { |x| kinds(x) }", "[[:symbol, :integer], [:symbol, :integer], [:any, :integer], [:symbol, :string]]" },
-        .{ "a = {a: 1}; a.delete(:a); b = {a: 1}; b.shift; c = {a: 1}; c.clear; d = {a: 1}; d.delete_if { true }; [a, b, c, d].map { |x| kinds(x) }.uniq", "[[:empty, :empty]]" },
-        .{ "h = Hash.new('none'); h[:a] = 1; h[:zz]; h.rehash; kinds(h)", "[:symbol, :integer]" },
+        .{ "a = [1, 'a']; a.pop; r = [kind(a)]; a.pop; r << kind(a); a << 'x'; r << kind(a)", "[:any, :empty, :string]" },
+        .{ "a = [1]; a.shift; b = [1]; b.clear; c = [1]; c.delete(1); d = Array.new(100, 1).dup; d.shift(100); [a, b, c, d].map { |x| kind(x) }", "[:empty, :empty, :empty, :empty]" },
+        // Hash keys.
+        .{ "h = {}; r = [kind(h)]; h[:a] = 1; r << kind(h); h[:a] = 'x'; r << kind(h); h['b'] = 1; r << kind(h)", "[:empty, :symbol, :symbol, :any]" },
+        .{ "h = {a: 1}; [h.dup, h.merge({b: 2}), h.merge({'b' => 2}), h.transform_values(&:to_s), h.invert].map { |x| kind(x) }", "[:symbol, :symbol, :any, :symbol, :u8]" },
+        .{ "a = {a: 1}; a.delete(:a); b = {a: 1}; b.shift; c = {a: 1}; c.clear; d = {a: 1}; d.delete_if { true }; [a, b, c, d].map { |x| kind(x) }.uniq", "[:empty]" },
+        .{ "h = Hash.new('none'); h[:a] = 1; h[:zz]; h.rehash; kind(h)", ":symbol" },
+        .{ "h = {a: 1}; h[nil] = 1; kind(h)", ":symbol?" },
         // Set.
-        .{ "s = Set.new; r = [kinds(s)]; s << 1; r << kinds(s); r << kinds(s.dup); s << 'a'; r << kinds(s); s.delete(1); s.delete('a'); r << kinds(s)", "[[:empty], [:integer], [:integer], [:any], [:empty]]" },
+        .{ "s = Set.new; r = [kind(s)]; s << 1; r << kind(s); r << kind(s.dup); s << 'a'; r << kind(s); s.delete(1); s.delete('a'); r << kind(s)", "[:empty, :u8, :u8, :any, :empty]" },
     };
     for (cases) |case| {
         const src = try std.fmt.allocPrint(mem, "({s}).inspect", .{case[0]});

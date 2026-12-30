@@ -659,7 +659,7 @@ pub const RArray = struct {
 
     /// Every write of an element has to go through this or `noteKind`.
     inline fn noteElement(self: *RArray, v: Value) void {
-        self.setKind(self.elementKind().with(v));
+        if (!self.elementKind().holds(v)) self.setKind(self.elementKind().widened(v));
     }
 
     inline fn noteKind(self: *RArray, kind: ElementKind) void {
@@ -726,8 +726,17 @@ pub const RArray = struct {
     /// A fatal `TypeError` when `v` isn't of the type this Array is bound with.
     /// Allocates only to raise.
     inline fn checkElement(self: *const RArray, rt: *Runtime, v: Value) Error!void {
-        if (self.header.shape().id == .root) return;
+        if (self.takes(rt, v)) return;
         return self.checkElementTyped(rt, v);
+    }
+
+    /// Whether `v` is quickly known to fit the type this Array is bound with, if any.
+    /// False only means that `checkElementTyped` has to decide.
+    pub inline fn takes(self: *const RArray, rt: *const Runtime, v: Value) bool {
+        const id = self.header.shape().id;
+        if (id == .root or self.elementKind().provesType(v)) return true;
+        const atoms = rt.shared.shapes.boundAtoms(id, 1) orelse return false;
+        return object.TypeSet.atomIn(v, atoms[0]);
     }
 
     /// Off the root shape: bound, or unbound with ivars or declarations of its own.

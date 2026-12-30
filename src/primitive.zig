@@ -681,7 +681,7 @@ pub const test_table = [_]Builtin{
     Builtin.of("rb_test_colliding_keys", hash.primCollidingKeys, .top),
     Builtin.of("rb_test_home_bin", hash.primHomeBin, .top),
     Builtin.of("rb_test_bin_counts", hash.primBinCounts, .top),
-    Builtin.of("rb_test_element_kinds", hash.primElementKinds, .top),
+    Builtin.of("rb_test_element_kind", hash.primElementKind, .top),
     Builtin.of("rb_test_hash_shortcut", hash.primHashShortcut, .top),
     Builtin.of("rb_test_settle", @import("thread.zig").RThread.settlePrimitive, .top),
     Builtin.of("rb_shape_word_of", shape.primShapeWordOf, .top),

@@ -156,41 +156,115 @@ pub const Atom = enum {
 
 pub const Atoms = std.EnumSet(Atom);
 
-/// What an Array, a Set, or a Hash's keys or values hold: a small lattice, with `empty`
-/// at the bottom and `any` at the top. It is an upper bound, so removing the only String
-/// from an `any` collection leaves it `any` until the collection is empty.
-pub const ElementKind = enum(u8) {
-    empty,
-    /// Fixnums only: a bignum is `any`.
-    integer,
-    float,
-    /// Subclasses of String too.
-    string,
-    symbol,
-    /// Mixed, or something without a kind of its own.
-    any,
+/// What an Array, a Set, or a Hash's keys hold: a small lattice, plus whether
+/// nil is in there too. It is an upper bound, so removing the only String from an `any`
+/// collection leaves it `any` until the collection is empty.
+pub const ElementKind = bitpack struct(u8) {
+    /// Of the elements that aren't nil.
+    base: Base = .empty,
+    nil: bool = false,
+
+    pub const Base = enum(u7) {
+        empty,
+        /// Integers, by the narrowest of these that holds them all. Each one's range
+        /// contains the ones before it, so where two meet is the later. A bignum is `any`.
+        u8,
+        i16,
+        i32,
+        fixnum,
+        float,
+        /// Subclasses of String too.
+        string,
+        symbol,
+        /// Mixed, or something without a kind of its own.
+        any,
+
+        /// `v` isn't nil.
+        inline fn of(v: Value) Base {
+            if (v.isFixnum()) return ofInt(v.toInt());
+            if (v.isFlonum()) return .float;
+            if (v.isStaticSymbol()) return .symbol;
+            if (!v.isHeapObject()) return .any;
+            return switch (v.header().bits.layout) {
+                .float => .float,
+                .string => .string,
+                .symbol => .symbol,
+                else => .any,
+            };
+        }
+
+        inline fn ofInt(n: i64) Base {
+            if (std.math.cast(u8, n) != null) return .u8;
+            if (std.math.cast(i16, n) != null) return .i16;
+            return if (std.math.cast(i32, n) != null) .i32 else .fixnum;
+        }
+
+        pub inline fn isInt(self: Base) bool {
+            return switch (self) {
+                .u8, .i16, .i32, .fixnum => true,
+                .empty, .float, .string, .symbol, .any => false,
+            };
+        }
+
+        inline fn join(a: Base, b: Base) Base {
+            if (a == b or b == .empty) return a;
+            if (a == .empty) return b;
+            return if (a.isInt() and b.isInt()) @fromBackingInt(@max(@backingInt(a), @backingInt(b))) else .any;
+        }
+    };
+
+    /// No elements at all. A collection of nothing but nils has the `nil` bit.
+    pub const empty: ElementKind = .{};
 
     pub inline fn of(v: Value) ElementKind {
-        if (v.isFixnum()) return .integer;
-        if (v.isFlonum()) return .float;
-        if (v.isStaticSymbol()) return .symbol;
-        if (!v.isHeapObject()) return .any;
-        return switch (v.header().bits.layout) {
-            .float => .float,
-            .string => .string,
-            .symbol => .symbol,
-            else => .any,
-        };
+        return if (v.isNil()) .{ .nil = true } else .{ .base = .of(v) };
     }
 
     pub inline fn join(a: ElementKind, b: ElementKind) ElementKind {
-        if (a == b or b == .empty) return a;
-        return if (a == .empty) b else .any;
+        return .{ .base = a.base.join(b.base), .nil = a.nil or b.nil };
     }
 
     /// The kind of a collection of kind `self` once `v` is in it.
     pub inline fn with(self: ElementKind, v: Value) ElementKind {
-        return if (self == .any) .any else self.join(.of(v));
+        return if (self.holds(v)) self else self.widened(v);
+    }
+
+    pub noinline fn widened(self: ElementKind, v: Value) ElementKind {
+        return self.join(.of(v));
+    }
+
+    /// Whether a collection of kind `self` is still that kind once `v` is in it.
+    pub inline fn holds(self: ElementKind, v: Value) bool {
+        if (v.isFixnum()) {
+            const r = fixnum_ranges[@backingInt(self.base)];
+            return v.raw() +% r.bias <= r.last;
+        }
+        if (v.isNil()) return self.nil;
+        return self.base == .any or self.base == Base.of(v);
+    }
+
+    /// The Fixnums each kind holds, as tagged words: adding `bias` to one in range gives
+    /// at most `last`. A tagged word is odd, so a `last` of 0 holds none.
+    const fixnum_ranges = blk: {
+        const Range = struct { bias: u64 = 0, last: u64 = 0 };
+        var out: [@typeInfo(Base).@"enum".field_names.len]Range = @splat(.{});
+        out[@backingInt(Base.u8)] = .{ .last = (1 << 9) - 1 };
+        out[@backingInt(Base.i16)] = .{ .bias = 1 << 16, .last = (1 << 17) - 1 };
+        out[@backingInt(Base.i32)] = .{ .bias = 1 << 32, .last = (1 << 33) - 1 };
+        out[@backingInt(Base.fixnum)] = .{ .last = std.math.maxInt(u64) };
+        out[@backingInt(Base.any)] = .{ .last = std.math.maxInt(u64) };
+        break :blk out;
+    };
+
+    /// Whether a declared type that let in what a collection of kind `self` holds has to
+    /// let in `v`. Never for a String: `Array[MyString]` doesn't take every String.
+    pub inline fn provesType(self: ElementKind, v: Value) bool {
+        if (v.isNil()) return self.nil;
+        return switch (self.base) {
+            .u8, .i16, .i32, .fixnum => v.isFixnum(),
+            .float, .symbol => self.base == Base.of(v),
+            .empty, .string, .any => false,
+        };
     }
 };
 

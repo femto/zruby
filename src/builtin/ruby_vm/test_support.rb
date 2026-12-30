@@ -25,9 +25,9 @@ module RubyVM
     end
 
     # @frozen
-    #: (Array[untyped] | Hash | Set) -> Array[Symbol]
-    def self.element_kinds(collection)
-      Primitive.rb_test_element_kinds(collection)
+    #: (Array[untyped] | Hash | Set) -> Symbol
+    def self.element_kind(collection)
+      Primitive.rb_test_element_kind(collection)
     end
 
     # @frozen
