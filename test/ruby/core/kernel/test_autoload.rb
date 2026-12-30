@@ -38,6 +38,15 @@ class TestAutoload < ZRuby::TestCase
     names.each { |name| Object.autoload(name, feature) }
   end
 
+  def test_a_constant_named_at_run_time
+    name = ["Named", "At", "Run", "Time"].join.to_sym
+    path = write("named_at_run_time.rb", "Object.const_set([\"Named\", \"At\", \"Run\", \"Time\"].join, 1)\n")
+    autoload_top("named_at_run_time", name)
+    assert_equal ["named_at_run_time", true], [Object.autoload?(name), Object.const_defined?(name)]
+    assert_equal [1, path], [Object.const_get(name), Object.const_source_location(name)[0]]
+    assert_nil Object.autoload?(name)
+  end
+
   # Runs `source` as Ruby, stopping in the middle where it says `pause`.
   def start(feature, source, name)
     reached, go = Thread::Queue.new, Thread::Queue.new
