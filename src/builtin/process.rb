@@ -27,13 +27,28 @@ module Process
     # @frozen
     #: () -> String
     def to_s
-      "#<Process::Status: pid #{@pid} exit #{@status >> 8}>"
+      out = "pid #{@pid}"
+      if stopped?
+        out << " stopped " << signal_text(stopsig)
+      elsif signaled?
+        out << " " << signal_text(termsig)
+      elsif exited?
+        out << " exit #{exitstatus}"
+      end
+      out << " (core dumped)" if coredump?
+      out
     end
 
     # @frozen
     #: () -> String
     def inspect
-      to_s
+      "#<Process::Status: #{to_s}>"
+    end
+
+    # @frozen
+    #: () -> bool
+    def coredump?
+      signaled? && (@status & 0x80) != 0
     end
 
     # @frozen
@@ -77,6 +92,14 @@ module Process
     #: () -> bool?
     def success?
       exited? ? exitstatus == 0 : nil
+    end
+
+    private
+
+    #: (Integer) -> String
+    def signal_text sig
+      name = Signal.signame(sig)
+      name ? "SIG#{name} (signal #{sig})" : "signal #{sig}"
     end
   end
 
@@ -215,7 +238,9 @@ module Process
     # The child has a copy of what is buffered, and must not write it again.
     $stdout.flush
     $stderr.flush
-    pid = Primitive.rb_process_fork
+    # Through `_fork`, so a library that prepends its own (to reconnect after a fork,
+    # say) sees every fork.
+    pid = Process._fork
     if pid == 0
       if block
         begin
@@ -232,6 +257,13 @@ module Process
     else
       pid
     end
+  end
+
+  # Forks the process: the child's pid in the parent, 0 in the child. `fork`
+  # calls this, and a library may override it to run code around every fork.
+  #: () -> Integer
+  def self._fork
+    Primitive.rb_process_fork
   end
 
   # @frozen
