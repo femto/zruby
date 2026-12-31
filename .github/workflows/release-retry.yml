@@ -38,6 +38,7 @@ jobs:
           elif [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
             echo "Giving up after $attempt attempts."
           else
-            # The version job isn't run again, so this is still the same commit and version.
+            # Once the version job has passed it isn't run again, so every build keeps its
+            # commit and version. If it's what failed, nothing was built and it can pick anew.
             gh run rerun "$id" --failed
           fi
