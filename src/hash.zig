@@ -1691,6 +1691,7 @@ pub fn primHomeBin(rt: *Runtime, hash_arg: Value, key: Value) Error!Value {
 }
 
 pub fn primHashEntryBound(rt: *Runtime, hash_arg: Value) Error!Value {
+    if (hash_arg.isLayout(.set)) return Value.fromInt(@intCast(hash_arg.cast(RSet).entryBound()));
     const h = try expectHash(rt, hash_arg);
     return Value.fromInt(@intCast(h.cast(RHash).entryBound()));
 }
@@ -1711,11 +1712,20 @@ pub fn primSetCompareByIdentity(rt: *Runtime, set_arg: Value) Error!Value {
 }
 
 pub fn primHashRebuilds(rt: *Runtime, hash_arg: Value) Error!Value {
+    if (hash_arg.isLayout(.set)) return Value.fromInt(@intCast(hash_arg.cast(RSet).rebuilds()));
     const h = try expectHash(rt, hash_arg);
     return Value.fromInt(@intCast(h.cast(RHash).rebuilds()));
 }
 
 pub fn primHashEntryNext(rt: *Runtime, hash_arg: Value, index: Value, bound: Value, rebuilds: Value) Error!Value {
+    if (hash_arg.isLayout(.set)) {
+        const at = hash_arg.cast(RSet).nextLiveEntry(
+            try walkState(rt, index),
+            try walkState(rt, bound),
+            try walkState(rt, rebuilds),
+        ) catch return RHash.raiseModified(rt);
+        return if (at) |i| Value.fromInt(@intCast(i)) else Value.qnil;
+    }
     const h = try expectHash(rt, hash_arg);
     const at = h.cast(RHash).nextLiveEntry(
         try walkState(rt, index),
@@ -1726,6 +1736,11 @@ pub fn primHashEntryNext(rt: *Runtime, hash_arg: Value, index: Value, bound: Val
 }
 
 pub fn primHashEntryKey(rt: *Runtime, hash_arg: Value, index: Value) Error!Value {
+    if (hash_arg.isLayout(.set)) {
+        const i = try walkState(rt, index);
+        return (hash_arg.cast(RSet).entryAt(i) orelse
+            return rt.raisef(rt.eRuntimeError, "set entry {d} is not live", .{i})).key;
+    }
     return (try liveEntry(rt, hash_arg, index)).key;
 }
 

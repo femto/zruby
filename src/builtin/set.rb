@@ -77,16 +77,18 @@ class Set
     self
   end
 
-  # `to_a` snapshots in insertion order, so this yields in insertion order too and a
-  # `delete` from inside the block cannot disturb the walk.
   # @frozen
   #: () ?{ (untyped) -> void } -> self
   def each
     return to_enum(:each) { size } unless block_given?
     Primitive.rb_set_iter_lev(self, 1)
     begin
-      to_a.each do |item|
-        yield item
+      bound = Primitive.rb_hash_entry_bound(self)
+      rebuilds = Primitive.rb_hash_rebuilds(self)
+      i = 0
+      while (at = Primitive.rb_hash_entry_next(self, i, bound, rebuilds))
+        i = at.saturating_succ
+        yield Primitive.rb_hash_entry_key(self, at)
       end
     ensure
       Primitive.rb_set_iter_lev(self, -1)
