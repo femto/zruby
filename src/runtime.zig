@@ -330,6 +330,11 @@ pub const Runtime = struct {
     cProc: Value = Value.absent,
     cBinding: Value = Value.absent,
     cSourceRange: Value = Value.absent,
+    /// `RubyVM::FeatureLoader`'s tables of the same names.
+    loading: Value = .qnil,
+    autoloading: Value = .qnil,
+    load_path: Value = .qnil,
+    loaded_features: Value = .qnil,
     cRange: Value = Value.absent,
     cRefinement: Value = Value.absent,
     cRegexp: Value = Value.absent,
@@ -521,6 +526,9 @@ pub const Runtime = struct {
         self.ractor_locals = .absent;
         self.top_self = .absent;
         self.profiler = null;
+        // Files are loaded on the main Ractor.
+        self.loading = .qnil;
+        self.autoloading = .qnil;
     }
 
     /// Its own standard IO on the same fds, and the parent's settings. `parent` is
@@ -1293,7 +1301,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const n = try self.intern(name);
 
-        if (under.get().cast(RClass).constGet(n)) |constant| {
+        if (try self.ownConst(under.get(), n)) |constant| {
             if (constant.isClass()) {
                 if (constant.superclassOf() == sup.get()) {
                     return constant;
@@ -1331,7 +1339,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const n = try self.intern(name);
 
-        if (under.get().cast(RClass).constGet(n)) |constant| {
+        if (try self.ownConst(under.get(), n)) |constant| {
             if (!constant.isModule()) {
                 return self.raisef(self.eTypeError, "{s} is not a module", .{name});
             }
@@ -1596,6 +1604,9 @@ pub const Runtime = struct {
     }
 
     pub fn constSet(self: *Runtime, class: Value, id: SymbolId, val: Value) !void {
+        if (class.cast(RClass).isAutoload(id) and val != Value.absent) if (self.autoloadedHere(class, id)) |list| {
+            return RClass.holdConst(self, list, class, id, val);
+        };
         try class.cast(RClass).constSet(self, id, val);
     }
 
@@ -2035,9 +2046,15 @@ pub const Runtime = struct {
     /// `owner` registered.
     pub const ConstHit = struct { owner: Value, value: Value, private: bool = false, deprecated: bool = false };
 
-    fn constHitIn(owner: Value, id: SymbolId) ?ConstHit {
+    pub fn constHitIn(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
         const entry = owner.cast(RClass).constLookupEntry(id) orelse return null;
-        return .{ .owner = owner, .value = entry.value, .private = entry.private, .deprecated = entry.deprecated };
+        var value = entry.value;
+        if (value == Value.absent) switch (self.autoloadState(owner, id)) {
+            .pending => {},
+            .over => return null,
+            .loading => |list| value = list.cast(RArray).at(RClass.heldConst(self, list, owner, id) orelse return null),
+        };
+        return .{ .owner = owner, .value = value, .private = entry.private, .deprecated = entry.deprecated };
     }
 
     pub fn crefConstGet(self: *const Runtime, cref: Value, id: SymbolId) ?ConstHit {
@@ -2048,7 +2065,7 @@ pub const Runtime = struct {
         var scope: ?*RCRef = innermost;
         while (scope) |s| : (scope = s.outer()) {
             if (s.outer() == null and s.crefClass() == self.cObject) break;
-            if (constHitIn(s.crefClass(), id)) |hit| return hit;
+            if (self.constHitIn(s.crefClass(), id)) |hit| return hit;
         }
 
         const klass = innermost.crefClass();
@@ -2071,14 +2088,13 @@ pub const Runtime = struct {
 
     /// `id` in `owner` or any of its ancestors, `Object` included.
     pub fn ancestorConstGet(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
-        _ = self;
-        if (constHitIn(owner.resolveIClass(), id)) |hit| return hit;
+        if (self.constHitIn(owner.resolveIClass(), id)) |hit| return hit;
 
         // `.super`, not `superclassOf`: that one skips iclasses, which would walk
         // straight past every module `owner` includes.
         var klass = owner.cast(RClass).getSuper();
         while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
-            if (constHitIn(klass.resolveIClass(), id)) |hit| return hit;
+            if (self.constHitIn(klass.resolveIClass(), id)) |hit| return hit;
         }
 
         return null;
@@ -2154,6 +2170,7 @@ pub const Runtime = struct {
             }
             // A settled load bound the constant or dropped the entry, so the next pass
             // makes progress.
+            if (caller_pc) |pc| self.ec().pc = pc;
             if (!try self.autoloadConst(hit.owner, id)) {
                 if (cacheable) |c| c.* = false;
                 return self.constMissing(owner.get(), id, Value.qnil);
@@ -2177,6 +2194,78 @@ pub const Runtime = struct {
         return self.funcall(target.get(), name, &.{self.id2sym(id)});
     }
 
+    const AutoloadState = union(enum) {
+        /// Using the constant loads the file, or waits for the thread that is.
+        pending,
+        /// This thread is loading the file, or it was loaded and never defined the
+        /// constant. Either way there's no such constant.
+        over,
+        /// The same, but by an autoload, and these are the constants it has assigned.
+        loading: Value,
+    };
+
+    /// What the autoload in `owner`'s slot for `id` means to this thread.
+    fn autoloadState(self: *const Runtime, owner: Value, id: SymbolId) AutoloadState {
+        if (!self.loading.isHeapObject()) return .pending;
+        const feature = RClass.autoloadFeature(self, owner, id) orelse return .pending;
+        const load = @import("load.zig");
+        var name_buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+        const name = if (feature.isString()) load.shortestForm(feature.cast(RString).slice(), &name_buf) else "";
+        var it = self.loading.cast(RHash).iterator();
+        while (it.next() catch null) |file| {
+            if (file.value != self.current_thread) continue;
+            if (feature.isFixnum() or file.key.isFixnum()) {
+                if (feature == file.key) return .over;
+                continue;
+            }
+            const list = self.autoloadList(file.key);
+            // `$LOAD_PATH` or the working directory may have changed since the autoload
+            // started, so its own feature is matched by name.
+            const same = if (list) |l| std.mem.eql(u8, l.cast(RArray).at(0).cast(RString).slice(), feature.cast(RString).slice()) else false;
+            if (!same and !load.isFeature(self, name, file.key.cast(RString).slice())) continue;
+            return if (list) |l| .{ .loading = l } else .over;
+        }
+        if (feature.isString() and load.isLoaded(self, name)) return .over;
+        return .pending;
+    }
+
+    fn autoloadList(self: *const Runtime, path: Value) ?Value {
+        var it = self.autoloading.cast(RHash).iterator();
+        while (it.next() catch null) |file| {
+            if (std.mem.eql(u8, file.key.cast(RString).slice(), path.cast(RString).slice())) return file.value;
+        }
+        return null;
+    }
+
+    /// Where a constant goes that this thread assigns while an autoload of it runs.
+    pub fn autoloadedHere(self: *const Runtime, owner: Value, id: SymbolId) ?Value {
+        return switch (self.autoloadState(owner, id)) {
+            .loading => |list| list,
+            else => null,
+        };
+    }
+
+    /// `Primitive.rb_loading_tables(loading, autoloading)`
+    pub fn primitiveLoadingTables(self: *Runtime, loading: Value, autoloading: Value) Error!Value {
+        self.loading = loading;
+        self.autoloading = autoloading;
+        self.load_path = self.globalGet(.@"$LOAD_PATH");
+        self.loaded_features = self.globalGet(.@"$LOADED_FEATURES");
+        return .qnil;
+    }
+
+    /// The constant `id` in `base` itself, loaded first if it has to be, or null.
+    pub fn ownConst(self: *Runtime, base: Value, id: SymbolId) Error!?Value {
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.holdRef(base);
+        while (true) {
+            const hit = self.constHitIn(held.get(), id) orelse return null;
+            if (hit.value != Value.absent) return hit.value;
+            if (!try self.autoloadConst(held.get(), id)) return null;
+        }
+    }
+
     /// Run the pending autoload for `id` on `owner`. true when that settled it: the
     /// constant is bound, or the finished file didn't define it and the entry is gone.
     /// false while this thread is partway through loading the file itself; the entry
@@ -2185,6 +2274,8 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const owner = scope.holdRef(owner_in);
+        const pc = self.ec().pc;
+        defer self.ec().pc = pc;
         if (self.ractor_id != 0) {
             const on_main = try self.intern("__on_main");
             const kind = try self.intern("autoload");
@@ -2192,8 +2283,7 @@ pub const Runtime = struct {
             return settled.isTruthy();
         }
 
-        const id_al = try self.intern("__autoload__");
-        const table = owner.get().readIvarInternal(self, id_al);
+        const table = owner.get().readIvarInternal(self, .__autoload__);
         if (table.isHeapObject()) {
             const entry = scope.holdRef(try RHash.aref(self, table, self.id2sym(id)));
             if (entry.get().isString()) {
@@ -2209,9 +2299,32 @@ pub const Runtime = struct {
             }
         }
 
-        owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
+        if (owner.get().cast(RClass).isAutoload(id)) {
+            self.ec().pc = pc;
+            if (table.isHeapObject()) try self.warnAutoloadMissed(owner.get(), id);
+            owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
+        }
         self.invalidateConst(id);
         return true;
+    }
+
+    fn warnAutoloadMissed(self: *Runtime, owner: Value, id: SymbolId) Error!void {
+        if (!self.globalGet(try self.intern("$VERBOSE")).isTruthy()) return;
+        const scope = self.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(owner);
+        const feature = RClass.autoloadFeature(self, mod.get(), id) orelse return;
+        if (!feature.isString()) return;
+        var buf: [128]u8 = undefined;
+        const at_top = mod.get() == self.cObject;
+        const message = try std.fmt.allocPrint(self.mem, "Expected {s} to define {s}{s}{s} but it didn't", .{
+            feature.cast(RString).slice(),
+            if (at_top) "" else mod.get().cast(RClass).class2name(&buf),
+            if (at_top) "" else "::",
+            self.id2name(id),
+        });
+        defer self.mem.free(message);
+        try self.warnAtCaller(message);
     }
 
     /// `Primitive.rb_autoload_load(mod, name)`: `autoloadConst` on the main Ractor for
@@ -2585,7 +2698,10 @@ pub const Runtime = struct {
         defer scope.release();
         const held = scope.holdRef(mod_in);
         const at = try self.constLocationHere(setter);
-        try held.get().cast(RClass).setConstLocation(self, id, at);
+        if (self.autoloadedHere(held.get(), id)) |list|
+            try RClass.setHeldLocation(self, list, held.get(), id, at)
+        else
+            try held.get().cast(RClass).setConstLocation(self, id, at);
         const mod = held.get();
         if (self.findMethod(mod, .const_added)) |m| {
             const entry = m.cast(RMethod);
@@ -3089,9 +3205,9 @@ pub const Runtime = struct {
         }
         // Running Ruby code clears the pc, which `constAdded` reads.
         const pc = self.ec().pc;
-        if (base.get().cast(RClass).isAutoload(id)) _ = try self.autoloadConst(base.get(), id);
+        const found = try self.ownConst(base.get(), id);
         self.ec().pc = pc;
-        const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
+        const cls = if (found) |existing| reopen: {
             if (!existing.isModule()) {
                 return self.raiseRedefinition("module", base.get(), id);
             }
@@ -3146,9 +3262,9 @@ pub const Runtime = struct {
         }
         // Running Ruby code clears the pc, which `constAdded` reads.
         const pc = self.ec().pc;
-        if (base.get().cast(RClass).isAutoload(id)) _ = try self.autoloadConst(base.get(), id);
+        const found = try self.ownConst(base.get(), id);
         self.ec().pc = pc;
-        const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
+        const cls = if (found) |existing| reopen: {
             if (!existing.isClass()) {
                 return self.raiseRedefinition("class", base.get(), id);
             }
