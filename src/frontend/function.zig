@@ -1706,7 +1706,7 @@ pub const Function = struct {
                     },
                     inline .call, .callself => |c| if (c.flags.super or c.flags.has_forward) return false,
                     // Frame reads the splice replaces, and ordinary instructions.
-                    .alen, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
+                    .alen, .ldrealcls, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
                 }
             }
         }
@@ -4190,6 +4190,28 @@ test "is_a?(::C) stays a call in sealed code, where a subclass may override it" 
     );
     defer cfg.deinit();
     try std.testing.expectEqual(0, countInsnsOf(cfg.children[0], .istype));
+}
+
+test "class folds to ldrealcls on exact builtins in sealed code, and stays a call on untyped or subclassable receivers" {
+    const allocator = std.testing.allocator;
+
+    const exact = try compileSealedScope(allocator, "<test>",
+        \\ def f
+        \\   [].class
+        \\ end
+    );
+    defer exact.deinit();
+    try std.testing.expectEqual(1, countInsnsOf(exact.children[0], .ldrealcls));
+    try std.testing.expectEqual(0, countInsnsOf(exact.children[0], .call));
+
+    const untyped = try compileSealedScope(allocator, "<test>",
+        \\ def f(x)
+        \\   x.class
+        \\ end
+    );
+    defer untyped.deinit();
+    try std.testing.expectEqual(0, countInsnsOf(untyped.children[0], .ldrealcls));
+    try std.testing.expectEqual(1, countInsnsOf(untyped.children[0], .call));
 }
 
 test "::C === x narrows x in sealed code, in a case too" {

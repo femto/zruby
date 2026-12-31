@@ -487,6 +487,7 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
         .tst,
         .eql,
         .istype,
+        .ldrealcls,
         .isbuiltin,
         .bindtype,
         .guardtype,

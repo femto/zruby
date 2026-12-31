@@ -119,6 +119,7 @@ pub const ConstElem = union(enum) {
 
 pub const InstructionName = enum {
     alen,
+    ldrealcls,
     alias,
     aset,
     aget,
@@ -295,6 +296,9 @@ pub const Arith = struct {
 pub const Instruction = union(InstructionName) {
     alen: struct {
         ary: *Insn,
+    },
+    ldrealcls: struct {
+        in: *Insn,
     },
     alias: struct {
         cref: *Insn,
@@ -1020,6 +1024,7 @@ pub const Instruction = union(InstructionName) {
             .getboundtype, .getselfboundtype => Effect.readOnly(.Heap),
             .aget => Effect.readOnly(.Heap),
             .alen => Effect.readOnly(.Heap),
+            .ldrealcls => .Empty,
 
             // Reads and writes `errinfo` (the fiction of a write keeps a dead one
             // from being dropped, matching the pre-split behavior).

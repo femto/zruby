@@ -16,6 +16,22 @@ module Process
     def initialize pid, status
       @pid = pid
       @status = status
+      freeze
+    end
+
+    # Like Process.wait, but returns the child's status and leaves $? alone. If
+    # there is nothing to wait for, or waiting fails, the status has the pid -1.
+    # @frozen
+    #: (?Integer, ?Integer) -> Process::Status?
+    def self.wait pid = -1, flags = 0
+      pid = Primitive.coerce_to(pid, :long)
+      flags = Primitive.coerce_to(flags, :long)
+      begin
+        pair = Primitive.rb_process_waitpid(pid, flags)
+      rescue SystemCallError
+        pair = [-1, 0]
+      end
+      pair.nil? ? nil : Process::Status.new(pair[0], pair[1])
     end
 
     # @frozen

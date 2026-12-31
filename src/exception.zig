@@ -76,7 +76,7 @@ pub const RException = struct {
         try rt.defineAllocFunc(rt.cException, exceptionAlloc);
         try rt.defineFrozenMethod(rt.cException, "initialize", excInitialize);
         try rt.defineFrozenMethod(rt.cException, "message", excMessage);
-        try rt.defineFrozenMethod(rt.cException, "to_s", excMessage);
+        try rt.defineFrozenMethod(rt.cException, "to_s", excToS);
         try rt.defineFrozenMethod(rt.cException, "backtrace", excBacktrace);
         try rt.defineFrozenMethod(rt.cException, "cause", excCause);
         try rt.defineFrozenMethod(rt.eLoadError, "path", loadErrorPath);
@@ -308,11 +308,26 @@ pub const RException = struct {
         try w.writeByte('\'');
     }
 
-    /// `Exception#message`.
-    /// `Exception#message` and `#to_s`: the message, or with none, the class's name.
+    /// `Exception#message`: whatever `to_s` returns.
     fn excMessage(rt: *Runtime, recv: Value) Error!Value {
-        const exc = recv.cast(RException);
-        if (exc.message.isHeapObject()) return exc.message;
+        const scope = rt.newScope();
+        defer scope.release();
+        const exc = scope.holdRef(recv);
+        const to_s = try rt.intern("to_s");
+        return rt.dispatch(to_s, exc.get(), &.{});
+    }
+
+    /// `Exception#to_s`: the message as a String, or with none, the class's name.
+    fn excToS(rt: *Runtime, recv: Value) Error!Value {
+        const message = recv.cast(RException).message;
+        if (message.isString()) return message;
+        if (!message.isNil() and message != Value.absent) {
+            const scope = rt.newScope();
+            defer scope.release();
+            const held = scope.holdRef(message);
+            const string = try rt.intern("String");
+            return rt.dispatch(string, rt.mKernel, &.{held.get()});
+        }
         const class = rt.realClassOf(recv).cast(RClass);
         if (class.classpath.isHeapObject()) return RString.initFrom(rt, class.classpath, rt.cString);
         var buf: [128]u8 = undefined;

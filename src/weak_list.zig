@@ -43,16 +43,11 @@ pub const WeakList = struct {
         return self.allSlots()[0..@atomicLoad(u32, &self.len, .acquire)];
     }
 
-    /// Add `v`, reusing a dead entry's slot when there is one. The list is a new
-    /// cell when it had to grow, so the owner stores what comes back.
+    /// Add `v`. Compacts into a fresh cell when full, keeping `cap` when over half
+    /// the entries have died so append stays amortized O(1) without growing unboundedly.
     pub fn append(rt: *Runtime, list: Value, v: Value) !Value {
         std.debug.assert(v.isHeapObject());
         const self = list.cast(WeakList);
-        for (self.slots()) |*slot| {
-            if (slot.isHeapObject()) continue;
-            rt.heap.publishRef(list, slot, v);
-            return list;
-        }
         if (self.len < self.cap) {
             rt.heap.writeRef(list, &self.allSlots()[self.len], v);
             @atomicStore(u32, &self.len, self.len + 1, .release);
@@ -63,7 +58,12 @@ pub const WeakList = struct {
         defer scope.release();
         const old = scope.holdRef(list);
         const item = scope.holdRef(v);
-        const grown = try init(rt, self.cap * 2);
+        var live: u32 = 0;
+        for (self.slots()) |slot| {
+            if (slot.isHeapObject()) live += 1;
+        }
+        const new_cap = if (live * 2 < self.cap) self.cap else self.cap * 2;
+        const grown = try init(rt, new_cap);
         // Nothing allocates from here on. The new cell is young, so its stores need
         // no barrier.
         const from = old.get().cast(WeakList);
@@ -188,9 +188,13 @@ test "a weak list grows past its capacity, and reuses a dead entry's slot" {
     }
     try testing.expectEqual(2, live);
 
-    const fresh = scope.holdRef(try RString.init(rt, "fresh", Value.absent));
-    const before = list.get();
-    list.set(try WeakList.append(rt, list.get(), fresh.get()));
-    try testing.expectEqual(before, list.get());
-    try testing.expectEqual(5, list.get().cast(WeakList).slots().len);
+    // Appending until full compacts dead slots without growing capacity.
+    const cap_before = list.get().cast(WeakList).cap;
+    for (0..cap_before) |_| {
+        const fresh = try RString.init(rt, "fresh", Value.absent);
+        list.set(try WeakList.append(rt, list.get(), fresh));
+        rt.collectNow();
+    }
+    try testing.expectEqual(cap_before, list.get().cast(WeakList).cap);
+    try testing.expect(list.get().cast(WeakList).slots().len <= cap_before);
 }
