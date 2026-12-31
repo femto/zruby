@@ -810,6 +810,11 @@ class Array
     self
   end
 
+  # @overload
+  def push item
+    self << item
+  end
+
   alias append push
   alias prepend unshift
 

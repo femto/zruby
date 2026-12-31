@@ -79,6 +79,12 @@ class Module
     Primitive.rb_module_exec(self, blk).call(self)
   end
 
+  # @overload
+  def module_eval &blk
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if blk.nil?
+    Primitive.rb_module_exec(self, blk).call(self)
+  end
+
   # Not an alias of `module_eval`: the string form reads the locals of the frame
   # that called it, so it can't go through another method.
   # @frozen
@@ -91,6 +97,12 @@ class Module
       return Primitive.rb_eval_under(self, args[0], args[1], args[2], true).call
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+    Primitive.rb_module_exec(self, blk).call(self)
+  end
+
+  # @overload
+  def class_eval &blk
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if blk.nil?
     Primitive.rb_module_exec(self, blk).call(self)
   end
 
@@ -135,10 +147,12 @@ class Module
   # @frozen
   #: (*untyped) -> Array
   def attr *names
-    if names.size == 2 && (names[1] == true || names[1] == false)
-      return names[1] ? attr_accessor(names[0]) : attr_reader(names[0])
+    # The caller's `private` or `protected` applies, as it does to `attr_reader`.
+    if names.size == 2 && (true.equal?(names[1]) || false.equal?(names[1]))
+      warn("optional boolean argument is obsoleted", uplevel: 1, category: :deprecated) if Warning[:deprecated]
+      return Primitive.rb_mod_attr(self, [names[0]], names[1], Primitive.rb_caller_cref)
     end
-    attr_reader(*names)
+    Primitive.rb_mod_attr(self, names, false, Primitive.rb_caller_cref)
   end
 
   # @frozen
@@ -196,6 +210,14 @@ class Module
     end
     d.freeze if true.equal?(freeze) || (freeze.nil? && frozen?)
     d
+  end
+
+  # The modules in `ancestors`: what this one includes or has prepended, and what
+  # its superclasses do.
+  # @frozen
+  #: () -> Array
+  def included_modules
+    Primitive.rb_mod_ancestors(self).reject { |m| m.equal?(self) || ::Class.equal?(Primitive.rb_obj_class(m)) }
   end
 
   # @frozen

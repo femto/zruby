@@ -9,9 +9,11 @@ const RException = @import("exception.zig").RException;
 const RString = @import("string.zig").RString;
 const Value = @import("value.zig").Value;
 const signal = @import("signal.zig");
+const terminateThreads = @import("thread.zig").terminateThreads;
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const Error = runtime.Error;
+const write_buffer = @import("write_buffer.zig");
 
 pub const Exit = struct {
     io: std.Io,
@@ -62,9 +64,6 @@ pub const Exit = struct {
         const target = rt.globalGet(stderr_id);
         if (!target.isHeapObject()) return false;
         _ = rt.dispatch(write_id, target, &.{str.get()}) catch return false;
-        // The streams were flushed before this, so a `sync = false` `$stderr`
-        // would keep the message.
-        @import("io.zig").flushStdStreams(rt);
         return true;
     }
 
@@ -143,9 +142,11 @@ pub fn endChild(rt: *Runtime, outcome: Outcome) noreturn {
         e.status = 1;
     }
     const handlers_ok = rt.runEndProcs(Exit.report, data);
+    terminateThreads(rt);
     if (e.raised) e.print(rt, failure.get());
     if (outcome == .jumped) e.printJump(rt);
     if (!handlers_ok and !e.reported) e.status = 1;
+    write_buffer.finish(rt);
     if (e.signo) |s| signal.killSelf(s);
     std.process.exit(e.status);
 }

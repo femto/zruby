@@ -154,6 +154,9 @@ pub const RMethodDef = struct {
     method_type: Value = Value.absent,
     /// Where the body was originally defined, so aliases keep its owner in backtraces.
     original_owner: Value = Value.qnil,
+    /// An Array of `RMethod`s, the `# @overload` bodies `overloadFor` picks from, or
+    /// absent. None is in a method table. Replaced whole, never changed in place.
+    overloads: Value = Value.absent,
     /// Cached return value for `.constant` leaf methods; traced when a heap object.
     leaf_val: Value = Value.absent,
     /// Inline shape cache (`IvarCache.EntryMeta`) for `.ivar_get` (`attr_reader`).
@@ -346,6 +349,16 @@ pub const RMethodDef = struct {
     }
 };
 
+/// The body of `method` for a call passing exactly `given` plain positionals.
+pub fn overloadFor(method: Value, given: usize) Value {
+    const overloads = @atomicLoad(Value, &method.cast(RMethod).body().overloads, .acquire);
+    if (!overloads.isHeapObject()) return method;
+    for (overloads.cast(RArray).slice()) |m| {
+        if (m.cast(RMethod).body().arity().required == given) return m;
+    }
+    return method;
+}
+
 pub const RMethod = struct {
     pub const Visibility = enum {
         public,
@@ -364,6 +377,10 @@ pub const RMethod = struct {
     iseq: Value,
     def: Value,
     owner: Value,
+    /// The chain node a `super` found this entry through, when that is not the first
+    /// place its module sits in the receiver's ancestors; `superStartInChain` resumes
+    /// after it. nil for an ordinary entry.
+    defined_class: Value = .qnil,
     name: SymbolId,
     visibility: Visibility,
     builtin: bool, // whether or not this is a "builtin" method
@@ -917,6 +934,17 @@ pub const RMethodObj = struct {
     }
 };
 
+/// `Primitive.rb_method_dup(m)`: a new Method or UnboundMethod over the same
+/// receiver and entry, with no ivars or singleton class yet.
+pub fn primitiveMethodDup(rt: *Runtime, m_in: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const m = scope.holdRef(m_in);
+    const src = m.get().cast(RMethodObj);
+    // The real class: a singleton class of `m` stays with `m`.
+    return RMethodObj.init(rt, rt.realClassOf(m.get()), src.recv, src.klass, src.owner, src.entry);
+}
+
 /// A lexical scope, in the sense constant lookup means it: the chain of `class` and
 /// `module` bodies a piece of code is written *inside*. CRuby's `rb_cref_t`, with the
 /// same three fields.
@@ -1116,12 +1144,11 @@ pub fn primitiveSetEndProc(rt: *Runtime, blk: Value, once: Value) Error!Value {
         return rt.raisef(rt.eTypeError, "wrong argument type {s} (expected Proc)", .{rt.nameOfClassOf(blk)});
     }
     // An `END` block registers once, however many times its site runs.
-    if (once.isTruthy()) {
-        const seq = blk.cast(RBlock).iseq.cast(RISeq);
-        if (seq.end_registered) return blk;
-        seq.end_registered = true;
-    }
-    return rt.setEndProc(blk);
+    if (once.isTruthy() and blk.cast(RBlock).iseq.cast(RISeq).end_registered) return blk;
+    const registered = try rt.setEndProc(blk);
+    // Read from the returned block: registering can move the ISeq.
+    if (once.isTruthy()) registered.cast(RBlock).iseq.cast(RISeq).end_registered = true;
+    return registered;
 }
 
 /// `Primitive.rb_block_lambda(strict)`: the method's block as a lambda. A Proc
@@ -1200,6 +1227,21 @@ pub fn primitiveProcNew(rt: *Runtime, klass: Value, blk: Value) Error!Value {
 /// `Primitive.rb_module_exec(mod, blk)`: `blk` rebound to run as if in `mod`'s body.
 pub fn primitiveModuleExec(rt: *Runtime, mod: Value, blk: Value) Error!Value {
     return execUnder(rt, mod, blk, true);
+}
+
+/// `Primitive.rb_cvar_base(cref, strict)`: the class a bare `@@x` belongs to, looking
+/// out past singleton classes and eval'd blocks. Reaching the top level raises when
+/// `strict`.
+pub fn primitiveCvarBase(rt: *Runtime, cref: Value, strict: Value) Error!Value {
+    var c = cref.cast(RCRef);
+    while (c.outer()) |out| {
+        const k = c.crefClass();
+        const singleton = k.isClass() and k.cast(RClass).attached != Value.absent;
+        if (!singleton and !c.pushed_by_eval and !c.is_instance_eval) return k;
+        c = out;
+    }
+    if (strict.isTruthy()) return rt.raiseWith(rt.eRuntimeError, "class variable access from toplevel");
+    return c.crefClass();
 }
 
 pub fn primitiveCallerCref(rt: *Runtime) Error!Value {
@@ -1444,6 +1486,12 @@ pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: 
 pub fn codeIseq(v: Value) Value {
     std.debug.assert(v.header().bits.layout == .method or v.header().bits.layout == .block);
     return v.cast(RBlock).iseq;
+}
+
+/// Whether `v`'s locals nest inside the scope that created it: a block's, and a
+/// `define_method` body's, whose frame is a method frame.
+pub fn nestsInOuter(v: Value) bool {
+    return v.isLayout(.block) or (v.isLayout(.method) and v.cast(RMethod).body().kind == .bmethod);
 }
 
 /// The env a code object captured when it was created: an `RBlock`'s `ep`, or the

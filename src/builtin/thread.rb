@@ -38,35 +38,42 @@ class Thread
     val
   end
 
-  # The block becomes the thread body, running on its own green-thread stack when the
-  # current thread next yields (`join`/`pass`), and gets `args`. Defined as
-  # `self.new` rather than `initialize` because the native `Class#new` does not
-  # forward the block. See docs/green-threads-io.md.
+  # Defined as `self.new` rather than `initialize` because the native `Class#new` does
+  # not forward the block. See docs/green-threads-io.md.
   # @frozen
-  #: (*untyped) { (*untyped) -> untyped } -> Thread
-  def self.new *args, &block
+  #: (*untyped, **untyped) { (*untyped) -> untyped } -> Thread
+  def self.new *args, **kwargs, &block
     raise ThreadError, "must be called with a block" if block.nil?
+    Primitive.send(self, :__spawn, args, kwargs, block)
+  end
+
+  # @frozen
+  #: (*untyped, **untyped) { (*untyped) -> untyped } -> Thread
+  def self.start *args, **kwargs, &block
+    raise ArgumentError, "tried to create Proc object without a block" if block.nil?
+    Primitive.send(self, :__spawn, args, kwargs, block)
+  end
+
+  class << self
+    alias fork start
+  end
+
+  # `block` becomes the thread body, running on its own green-thread stack when the
+  # current thread next yields (`join`/`pass`), and gets `args` and `kwargs`.
+  # @frozen
+  #: (Array, Hash, Proc) -> Thread
+  def self.__spawn args, kwargs, block
     t = allocate
     Primitive.send(t, :adopt_group, Thread.current.group)
     Primitive.send(t, :adopt_report_on_exception, @@report_on_exception)
-    Primitive.rb_thread_spawn(t, args.empty? ? block : proc { block.call(*args) })
+    spawned = Primitive.rb_thread_spawn(t, block, args, kwargs)
+    raise ThreadError, "can't alloc thread" unless spawned
     # Fiber storage carries over to the new thread's root fiber.
     storage = Primitive.send(Fiber.current, :storage_hash)
     Primitive.send(Primitive.rb_thread_fiber(t), :storage_hash=, {}.merge!(storage)) unless storage.nil?
     t
   end
-
-  # @frozen
-  #: (*untyped) { (*untyped) -> untyped } -> Thread
-  def self.start *args, &block
-    Thread.new(*args, &block)
-  end
-
-  # @frozen
-  #: (*untyped) { (*untyped) -> untyped } -> Thread
-  def self.fork *args, &block
-    Thread.new(*args, &block)
-  end
+  private_class_method :__spawn
 
   # Yields the caller's backtrace one location at a time, as caller_locations
   # would return it.

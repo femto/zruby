@@ -375,6 +375,39 @@ VALUE rb_ary_new_from_args(long n, ...) {
     return rb_ary_new_from_values(n, argv);
 }
 
+extern VALUE zruby_struct_define(const char *name, int argc, const char *const *members);
+extern long zruby_struct_size(VALUE klass);
+extern VALUE zruby_struct_new(VALUE klass, int argc, const VALUE *argv);
+
+/* `Struct.new(name, *members)`, members as C strings ending at NULL; an anonymous
+ * class when `name` is NULL. The buffers are on the stack, sized to the call, so
+ * nothing leaks when Ruby raises out of it. */
+VALUE rb_struct_define(const char *name, ...) {
+    va_list ap;
+    va_start(ap, name);
+    int argc = 0;
+    while (va_arg(ap, const char *) != NULL) argc++;
+    va_end(ap);
+
+    const char *members[argc > 0 ? argc : 1];
+    va_start(ap, name);
+    for (int i = 0; i < argc; i++) members[i] = va_arg(ap, const char *);
+    va_end(ap);
+    return zruby_struct_define(name, argc, members);
+}
+
+/* An instance of struct class `klass`, one value per member, built as
+ * `rb_class_new_instance` builds one. */
+VALUE rb_struct_new(VALUE klass, ...) {
+    long n = zruby_struct_size(klass);
+    VALUE argv[n > 0 ? n : 1];
+    va_list ap;
+    va_start(ap, klass);
+    for (long i = 0; i < n; i++) argv[i] = va_arg(ap, VALUE);
+    va_end(ap);
+    return zruby_struct_new(klass, (int)n, argv);
+}
+
 void rb_warn(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -603,6 +636,12 @@ extern void rb_str_format(void);
 extern void rb_str_to_inum(void);
 extern void rb_hash(void);
 extern void rb_ary_freeze(void);
+extern void rb_hash_freeze(void);
+extern void rb_enc_set_index(void);
+extern void rb_int_positive_pow(void);
+extern void rb_big2ll(void);
+extern void rb_big2ull(void);
+extern void rb_class_inherited_p(void);
 extern void rb_enc_str_asciicompat_p(void);
 extern void rb_marshal_load(void);
 extern void rb_marshal_dump(void);
@@ -1134,6 +1173,8 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_yield_values,
     (void *)rb_yield_values2,
     (void *)rb_ary_new_from_args,
+    (void *)rb_struct_define,
+    (void *)rb_struct_new,
     (void *)rb_ary_new_from_values,
     (void *)rb_warn,
     (void *)rb_warning,
@@ -1487,6 +1528,12 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_str_to_inum,
     (void *)rb_hash,
     (void *)rb_ary_freeze,
+    (void *)rb_hash_freeze,
+    (void *)rb_enc_set_index,
+    (void *)rb_int_positive_pow,
+    (void *)rb_big2ll,
+    (void *)rb_big2ull,
+    (void *)rb_class_inherited_p,
     (void *)rb_enc_str_asciicompat_p,
     (void *)rb_marshal_load,
     (void *)rb_marshal_dump,

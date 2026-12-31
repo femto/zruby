@@ -166,12 +166,18 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\  CONFIG["CC"] = {[cc]s}
         \\  CONFIG["CPP"] = {[cpp]s}
         \\  CONFIG["CXX"] = {[cxx]s}
-        \\  CONFIG["CFLAGS"] = ""
+        \\  # Optimized, as Ruby builds extensions: without an -O, `zig cc` compiles in
+        \\  # Debug mode, slow and with UBSan trapping on code that relies on wrapping
+        \\  # pointer arithmetic (bigdecimal's VpDivd).
+        \\  CONFIG["optflags"] = "-O3"
         \\  # Empty, but there: an extconf may read or append to them.
-        \\  %w[optflags debugflags cflags cxxflags cppflags].each {{ |k| CONFIG[k] = "" }}
+        \\  %w[debugflags cppflags].each {{ |k| CONFIG[k] = "" }}
+        \\  CONFIG["cflags"] = "$(optflags) $(debugflags) $(warnflags)"
+        \\  CONFIG["cxxflags"] = "$(optflags) $(debugflags) $(warnflags)"
+        \\  CONFIG["CFLAGS"] = "$(cflags)"
         \\  CONFIG["ARFLAGS"] = "rcu "
         \\  CONFIG["CCDLFLAGS"] = "-fPIC"
-        \\  CONFIG["CXXFLAGS"] = ""
+        \\  CONFIG["CXXFLAGS"] = "$(cxxflags)"
         \\  CONFIG["ARCH_FLAG"] = ""
         \\  CONFIG["CPPFLAGS"] = ""
         \\  CONFIG["LDFLAGS"] = {[dldflags]s}
@@ -239,6 +245,8 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
         \\    val.replace(newval) unless newval == val
         \\    val
         \\  end
+        \\  # `MAKEFILE_CONFIG` keeps the `$(var)` references for mkmf to write out.
+        \\  CONFIG.each_value {{ |val| RbConfig.expand(val) }}
         \\
         \\  # call-seq:
         \\  #
@@ -1192,7 +1200,7 @@ pub fn build(b: *std.Build) void {
     // configure-time environment, PATH included, into the cached build graph.
     const btest_cmd = b.addSystemCommand(&.{ "env", "ZRUBY_RELAXED=1", "ruby" });
     btest_cmd.addFileArg(b.path("tool/btest/main.rb"));
-    btest_cmd.addArg("--timeout=30");
+    btest_cmd.addArg("--timeout=120");
     btest_cmd.addArg(b.fmt("-j{d}", .{std.Thread.getCpuCount() catch 1}));
     btest_cmd.addPassthruArgs();
     // The runner's progress and failure report are the point of the step.

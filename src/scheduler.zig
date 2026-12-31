@@ -14,6 +14,8 @@ pub const Wants = reactor_mod.Wants;
 const blocking_mod = @import("blocking.zig");
 const Blocking = blocking_mod.Blocking;
 pub const Job = blocking_mod.Job;
+const RArray = @import("array.zig").RArray;
+const RHash = @import("hash.zig").RHash;
 const Value = @import("value.zig").Value;
 const runtime = @import("runtime.zig");
 const Error = runtime.Error;
@@ -73,6 +75,8 @@ pub const Scheduler = struct {
     };
 
     initialized: bool = false,
+    /// The main thread has ended and the others are being killed. No more can start.
+    terminating: bool = false,
     head: ?*ThreadState = null,
     tail: ?*ThreadState = null,
     len: usize = 0,
@@ -391,6 +395,26 @@ pub const Scheduler = struct {
         return null;
     }
 
+    /// For tests: run the other threads until every one is parked, with a worker on each
+    /// blocking job the pools have room for. Never returns if one spins, or settles too.
+    pub fn settle(self: *Scheduler) !void {
+        while (true) {
+            // Before collecting finished jobs, so one that finishes in between isn't missed.
+            const settled = self.blocking.settled() and self.dns_blocking.settled();
+            _ = try self.reactor.poll(self.main.rt.mem, 0);
+            self.blocking.wakeFinished();
+            self.dns_blocking.wakeFinished();
+            self.wakeRemote();
+            if (self.run_head != null) {
+                self.pass();
+            } else if (settled) {
+                return;
+            } else {
+                std.Thread.yield() catch {};
+            }
+        }
+    }
+
     /// Yield the current thread, letting another runnable thread run before we resume.
     pub fn pass(self: *Scheduler) void {
         self.current.setStatus(.runnable);
@@ -628,7 +652,11 @@ pub const Scheduler = struct {
     /// A thread killed or sent an exception before it first ran never starts its body.
     fn runBody(rt: *Runtime, ts: *ThreadState) Error!Value {
         try rt.checkThreadInterrupt(false);
-        return rt.callRuby(ts.body, "call", &.{});
+        const call = try rt.intern("call");
+        if (ts.kwargs.cast(RHash).size() == 0) return rt.dispatch(call, ts.body, ts.args.cast(RArray).slice());
+        const send_kw = try rt.intern("__send_kw");
+        const zruby = rt.lookupConstant("ZRuby").?;
+        return rt.dispatch(send_kw, zruby, &.{ ts.body, rt.id2sym(call), ts.args, ts.kwargs });
     }
 
     fn reap(self: *Scheduler, t: *ThreadState) void {
@@ -769,6 +797,7 @@ pub const Scheduler = struct {
         if (self.timeslicer) |_| {
             self.timeslicer = null;
         }
+        self.terminating = false;
         const current = self.current;
         self.run_head = null;
         self.run_tail = null;

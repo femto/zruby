@@ -292,6 +292,8 @@ pub const Runtime = struct {
     main_thread: Value = Value.absent,
 
     scheduler: Scheduler = .{},
+    /// Those of every IO that has one.
+    write_buffers: ?*@import("write_buffer.zig").WriteBuffer = null,
     /// This Ractor's default generator, the one `Random` itself names. Seeded on
     /// first use.
     random_mt: @import("random.zig").MT = .{},
@@ -328,6 +330,11 @@ pub const Runtime = struct {
     cProc: Value = Value.absent,
     cBinding: Value = Value.absent,
     cSourceRange: Value = Value.absent,
+    /// `RubyVM::FeatureLoader`'s tables of the same names.
+    loading: Value = .qnil,
+    autoloading: Value = .qnil,
+    load_path: Value = .qnil,
+    loaded_features: Value = .qnil,
     cRange: Value = Value.absent,
     cRefinement: Value = Value.absent,
     cRegexp: Value = Value.absent,
@@ -500,6 +507,7 @@ pub const Runtime = struct {
         self.vm = undefined;
         self.ractor_id = parent.shared.next_ractor_id.fetchAdd(1, .monotonic);
         self.scheduler = .{ .preemption = parent.scheduler.preemption };
+        self.write_buffers = null;
         self.random_mt = .{};
         self.random_seed = Value.fromInt(0);
         self.current_thread = .absent;
@@ -518,6 +526,9 @@ pub const Runtime = struct {
         self.ractor_locals = .absent;
         self.top_self = .absent;
         self.profiler = null;
+        // Files are loaded on the main Ractor.
+        self.loading = .qnil;
+        self.autoloading = .qnil;
     }
 
     /// Its own standard IO on the same fds, and the parent's settings. `parent` is
@@ -1290,7 +1301,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const n = try self.intern(name);
 
-        if (under.get().cast(RClass).constGet(n)) |constant| {
+        if (try self.ownConst(under.get(), n)) |constant| {
             if (constant.isClass()) {
                 if (constant.superclassOf() == sup.get()) {
                     return constant;
@@ -1328,7 +1339,7 @@ pub const Runtime = struct {
         const under = scope.holdRef(outer);
         const n = try self.intern(name);
 
-        if (under.get().cast(RClass).constGet(n)) |constant| {
+        if (try self.ownConst(under.get(), n)) |constant| {
             if (!constant.isModule()) {
                 return self.raisef(self.eTypeError, "{s} is not a module", .{name});
             }
@@ -1593,6 +1604,9 @@ pub const Runtime = struct {
     }
 
     pub fn constSet(self: *Runtime, class: Value, id: SymbolId, val: Value) !void {
+        if (class.cast(RClass).isAutoload(id) and val != Value.absent) if (self.autoloadedHere(class, id)) |list| {
+            return RClass.holdConst(self, list, class, id, val);
+        };
         try class.cast(RClass).constSet(self, id, val);
     }
 
@@ -1694,16 +1708,20 @@ pub const Runtime = struct {
         return Value.qnil;
     }
 
-    /// Read a global whose name resolved through `shared.global_aliases` to `target`.
+    /// Read the global `id`, which resolved through `shared.global_aliases` to `target`.
     /// May allocate (backref substrings) or dispatch Ruby (`$@` -> `backtrace`).
-    pub fn rubyGlobalGetAliased(self: *Runtime, target: SymbolId) Error!Value {
+    pub fn rubyGlobalGetAliased(self: *Runtime, id: SymbolId, target: SymbolId) Error!Value {
         try self.checkGlobalAccess(target);
         if (globalBackref(target)) |which| return regexp.readBackref(self, which);
         return switch (target) {
             .@"$!" => self.errinfoVisible(),
             .@"$@" => self.primitiveErratGet(self.errinfoVisible()),
             .@"$~" => self.backref(),
-            else => self.globalGetRaw(target),
+            else => {
+                const val = self.globalGetRaw(target);
+                if (val.isNil()) try self.warnUnsetGlobal(id);
+                return val;
+            },
         };
     }
 
@@ -1763,7 +1781,7 @@ pub const Runtime = struct {
 
     pub fn globalDefined(self: *Runtime, id: SymbolId) bool {
         const target = self.resolveGlobalAlias(id);
-        if (isVirtualGlobal(target)) return true;
+        if (isVirtualGlobal(target) or globalSetter(target) != null or target == .@"$DEBUG") return true;
         const table = @atomicLoad(Value, self.globalTable(target), .acquire);
         if (!table.isHeapObject()) return false;
         return table.cast(IdTable).get(target) != null;
@@ -2028,9 +2046,15 @@ pub const Runtime = struct {
     /// `owner` registered.
     pub const ConstHit = struct { owner: Value, value: Value, private: bool = false, deprecated: bool = false };
 
-    fn constHitIn(owner: Value, id: SymbolId) ?ConstHit {
+    pub fn constHitIn(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
         const entry = owner.cast(RClass).constLookupEntry(id) orelse return null;
-        return .{ .owner = owner, .value = entry.value, .private = entry.private, .deprecated = entry.deprecated };
+        var value = entry.value;
+        if (value == Value.absent) switch (self.autoloadState(owner, id)) {
+            .pending => {},
+            .over => return null,
+            .loading => |list| value = list.cast(RArray).at(RClass.heldConst(self, list, owner, id) orelse return null),
+        };
+        return .{ .owner = owner, .value = value, .private = entry.private, .deprecated = entry.deprecated };
     }
 
     pub fn crefConstGet(self: *const Runtime, cref: Value, id: SymbolId) ?ConstHit {
@@ -2041,7 +2065,7 @@ pub const Runtime = struct {
         var scope: ?*RCRef = innermost;
         while (scope) |s| : (scope = s.outer()) {
             if (s.outer() == null and s.crefClass() == self.cObject) break;
-            if (constHitIn(s.crefClass(), id)) |hit| return hit;
+            if (self.constHitIn(s.crefClass(), id)) |hit| return hit;
         }
 
         const klass = innermost.crefClass();
@@ -2064,14 +2088,13 @@ pub const Runtime = struct {
 
     /// `id` in `owner` or any of its ancestors, `Object` included.
     pub fn ancestorConstGet(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
-        _ = self;
-        if (constHitIn(owner.resolveIClass(), id)) |hit| return hit;
+        if (self.constHitIn(owner.resolveIClass(), id)) |hit| return hit;
 
         // `.super`, not `superclassOf`: that one skips iclasses, which would walk
         // straight past every module `owner` includes.
         var klass = owner.cast(RClass).getSuper();
         while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
-            if (constHitIn(klass.resolveIClass(), id)) |hit| return hit;
+            if (self.constHitIn(klass.resolveIClass(), id)) |hit| return hit;
         }
 
         return null;
@@ -2147,6 +2170,7 @@ pub const Runtime = struct {
             }
             // A settled load bound the constant or dropped the entry, so the next pass
             // makes progress.
+            if (caller_pc) |pc| self.ec().pc = pc;
             if (!try self.autoloadConst(hit.owner, id)) {
                 if (cacheable) |c| c.* = false;
                 return self.constMissing(owner.get(), id, Value.qnil);
@@ -2170,6 +2194,78 @@ pub const Runtime = struct {
         return self.funcall(target.get(), name, &.{self.id2sym(id)});
     }
 
+    const AutoloadState = union(enum) {
+        /// Using the constant loads the file, or waits for the thread that is.
+        pending,
+        /// This thread is loading the file, or it was loaded and never defined the
+        /// constant. Either way there's no such constant.
+        over,
+        /// The same, but by an autoload, and these are the constants it has assigned.
+        loading: Value,
+    };
+
+    /// What the autoload in `owner`'s slot for `id` means to this thread.
+    fn autoloadState(self: *const Runtime, owner: Value, id: SymbolId) AutoloadState {
+        if (!self.loading.isHeapObject()) return .pending;
+        const feature = RClass.autoloadFeature(self, owner, id) orelse return .pending;
+        const load = @import("load.zig");
+        var name_buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+        const name = if (feature.isString()) load.shortestForm(feature.cast(RString).slice(), &name_buf) else "";
+        var it = self.loading.cast(RHash).iterator();
+        while (it.next() catch null) |file| {
+            if (file.value != self.current_thread) continue;
+            if (feature.isFixnum() or file.key.isFixnum()) {
+                if (feature == file.key) return .over;
+                continue;
+            }
+            const list = self.autoloadList(file.key);
+            // `$LOAD_PATH` or the working directory may have changed since the autoload
+            // started, so its own feature is matched by name.
+            const same = if (list) |l| std.mem.eql(u8, l.cast(RArray).at(0).cast(RString).slice(), feature.cast(RString).slice()) else false;
+            if (!same and !load.isFeature(self, name, file.key.cast(RString).slice())) continue;
+            return if (list) |l| .{ .loading = l } else .over;
+        }
+        if (feature.isString() and load.isLoaded(self, name)) return .over;
+        return .pending;
+    }
+
+    fn autoloadList(self: *const Runtime, path: Value) ?Value {
+        var it = self.autoloading.cast(RHash).iterator();
+        while (it.next() catch null) |file| {
+            if (std.mem.eql(u8, file.key.cast(RString).slice(), path.cast(RString).slice())) return file.value;
+        }
+        return null;
+    }
+
+    /// Where a constant goes that this thread assigns while an autoload of it runs.
+    pub fn autoloadedHere(self: *const Runtime, owner: Value, id: SymbolId) ?Value {
+        return switch (self.autoloadState(owner, id)) {
+            .loading => |list| list,
+            else => null,
+        };
+    }
+
+    /// `Primitive.rb_loading_tables(loading, autoloading)`
+    pub fn primitiveLoadingTables(self: *Runtime, loading: Value, autoloading: Value) Error!Value {
+        self.loading = loading;
+        self.autoloading = autoloading;
+        self.load_path = self.globalGet(.@"$LOAD_PATH");
+        self.loaded_features = self.globalGet(.@"$LOADED_FEATURES");
+        return .qnil;
+    }
+
+    /// The constant `id` in `base` itself, loaded first if it has to be, or null.
+    pub fn ownConst(self: *Runtime, base: Value, id: SymbolId) Error!?Value {
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.holdRef(base);
+        while (true) {
+            const hit = self.constHitIn(held.get(), id) orelse return null;
+            if (hit.value != Value.absent) return hit.value;
+            if (!try self.autoloadConst(held.get(), id)) return null;
+        }
+    }
+
     /// Run the pending autoload for `id` on `owner`. true when that settled it: the
     /// constant is bound, or the finished file didn't define it and the entry is gone.
     /// false while this thread is partway through loading the file itself; the entry
@@ -2178,6 +2274,8 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const owner = scope.holdRef(owner_in);
+        const pc = self.ec().pc;
+        defer self.ec().pc = pc;
         if (self.ractor_id != 0) {
             const on_main = try self.intern("__on_main");
             const kind = try self.intern("autoload");
@@ -2185,8 +2283,7 @@ pub const Runtime = struct {
             return settled.isTruthy();
         }
 
-        const id_al = try self.intern("__autoload__");
-        const table = owner.get().readIvarInternal(self, id_al);
+        const table = owner.get().readIvarInternal(self, .__autoload__);
         if (table.isHeapObject()) {
             const entry = scope.holdRef(try RHash.aref(self, table, self.id2sym(id)));
             if (entry.get().isString()) {
@@ -2202,9 +2299,32 @@ pub const Runtime = struct {
             }
         }
 
-        owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
+        if (owner.get().cast(RClass).isAutoload(id)) {
+            self.ec().pc = pc;
+            if (table.isHeapObject()) try self.warnAutoloadMissed(owner.get(), id);
+            owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
+        }
         self.invalidateConst(id);
         return true;
+    }
+
+    fn warnAutoloadMissed(self: *Runtime, owner: Value, id: SymbolId) Error!void {
+        if (!self.globalGet(try self.intern("$VERBOSE")).isTruthy()) return;
+        const scope = self.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(owner);
+        const feature = RClass.autoloadFeature(self, mod.get(), id) orelse return;
+        if (!feature.isString()) return;
+        var buf: [128]u8 = undefined;
+        const at_top = mod.get() == self.cObject;
+        const message = try std.fmt.allocPrint(self.mem, "Expected {s} to define {s}{s}{s} but it didn't", .{
+            feature.cast(RString).slice(),
+            if (at_top) "" else mod.get().cast(RClass).class2name(&buf),
+            if (at_top) "" else "::",
+            self.id2name(id),
+        });
+        defer self.mem.free(message);
+        try self.warnAtCaller(message);
     }
 
     /// `Primitive.rb_autoload_load(mod, name)`: `autoloadConst` on the main Ractor for
@@ -2248,7 +2368,13 @@ pub const Runtime = struct {
             const saved_pc = self.ec().pc;
             if (caller_pc) |pc| self.ec().pc = pc;
             defer self.ec().pc = saved_pc;
+            const previous = target.get().cast(RClass).constLocation(id);
             try self.warnAtCaller(message);
+            if (previous) |loc| {
+                const was = try std.fmt.allocPrint(self.mem, "previous definition of {s} was here", .{self.id2name(id)});
+                defer self.mem.free(was);
+                try self.warn(self.id2name(loc.path), loc.line, was);
+            }
         };
         try self.constSet(target.get(), id, val.get());
 
@@ -2572,7 +2698,10 @@ pub const Runtime = struct {
         defer scope.release();
         const held = scope.holdRef(mod_in);
         const at = try self.constLocationHere(setter);
-        try held.get().cast(RClass).setConstLocation(self, id, at);
+        if (self.autoloadedHere(held.get(), id)) |list|
+            try RClass.setHeldLocation(self, list, held.get(), id, at)
+        else
+            try held.get().cast(RClass).setConstLocation(self, id, at);
         const mod = held.get();
         if (self.findMethod(mod, .const_added)) |m| {
             const entry = m.cast(RMethod);
@@ -2949,6 +3078,11 @@ pub const Runtime = struct {
         // `module_function`, independent of the enclosing scope's visibility.
         const body_cref = scope.holdRef(try RCRef.forMethod(self, cr.get()));
 
+        if (seq.get().cast(RISeq).overload) {
+            if (is_mod_func) return self.raisef(self.eRuntimeError, "@overload of {s} can't be a module_function", .{self.id2name(id)});
+            return self.attachOverload(tgt.get(), id, seq.get(), body_cref.get());
+        }
+
         try self.defineEntry(
             tgt.get(),
             id,
@@ -2965,6 +3099,44 @@ pub const Runtime = struct {
                 .public,
             );
         }
+    }
+
+    /// Give the method `class` itself defines as `id` another body, for calls passing
+    /// exactly the arguments `iseq` takes.
+    fn attachOverload(self: *Runtime, class: Value, id: SymbolId, iseq: Value, cref: Value) !void {
+        try self.checkClassOwner(class);
+        const given = iseq.cast(RISeq).arity.required;
+        const table = class.cast(RClass).methodTable();
+        const found = (if (table.isHeapObject()) table.cast(IdTable).get(id) else null) orelse Value.qundef;
+        if (!found.isMethod()) return self.raisef(self.eRuntimeError, "@overload of {s} has no method to overload", .{self.id2name(id)});
+
+        const takes = found.cast(RMethod).body().arity();
+        const max = takes.maxPositional();
+        if (found.cast(RMethod).body().kind == .zsuper or takes.kw_required != 0 or
+            given < takes.minPositional() or (max != null and given > max.?))
+            return self.raisef(self.eRuntimeError, "{s} doesn't accept the {d} arguments its @overload takes", .{ self.id2name(id), given });
+        if (method_mod.overloadFor(found, given) != found)
+            return self.raisef(self.eRuntimeError, "{s} has two @overloads that take {d} arguments", .{ self.id2name(id), given });
+
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        const main = scope.holdRef(found);
+
+        const def = scope.holdRef(try RMethodDef.initISeq(self, iseq, cref, id));
+        self.heap.writeRef(def.get(), &def.get().cast(RMethodDef).original_owner, main.get().cast(RMethod).body().original_owner);
+        const m = main.get().cast(RMethod);
+        const entry = scope.holdRef(try RMethod.init(self, def.get(), m.owner, m.name, m.visibility, m.builtin));
+        entry.get().cast(RMethod).lock = main.get().cast(RMethod).lock;
+
+        const old = main.get().cast(RMethod).body().overloads;
+        const count = if (old.isHeapObject()) old.cast(RArray).len() else 0;
+        const list = scope.holdRef(try self.newArray(count + 1));
+        for (0..count) |i| try list.get().cast(RArray).push(self, main.get().cast(RMethod).body().overloads.cast(RArray).slice()[i]);
+        try list.get().cast(RArray).push(self, entry.get());
+        const main_def = main.get().cast(RMethod).def;
+        self.heap.publishRef(main_def, &main_def.cast(RMethodDef).overloads, list.get());
+        self.invalidateMethods(cls.get());
     }
 
     pub fn defineSingletonISeqMethod(self: *Runtime, recv: Value, id: SymbolId, cref: Value, is: Value) !void {
@@ -2999,6 +3171,13 @@ pub const Runtime = struct {
         return self.raiseWith(self.eTypeError, msg);
     }
 
+    fn raiseRedefinition(self: *Runtime, comptime kind: []const u8, base: Value, id: SymbolId) Error {
+        const name = self.id2name(id);
+        const loc = base.cast(RClass).constLocation(id) orelse
+            return self.raisef(self.eTypeError, "{s} is not a " ++ kind, .{name});
+        return self.raisef(self.eTypeError, "{s} is not a " ++ kind ++ "\n{s}:{d}: previous definition of {s} was here", .{ name, self.id2name(loc.path), loc.line, name });
+    }
+
     pub fn defineModuleISeq(self: *Runtime, cbase: Value, id: SymbolId, outer_cref: Value, iseq: Value) !Value {
         const scope = self.newScope();
         defer scope.release();
@@ -3026,11 +3205,11 @@ pub const Runtime = struct {
         }
         // Running Ruby code clears the pc, which `constAdded` reads.
         const pc = self.ec().pc;
-        if (base.get().cast(RClass).isAutoload(id)) _ = try self.autoloadConst(base.get(), id);
+        const found = try self.ownConst(base.get(), id);
         self.ec().pc = pc;
-        const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
+        const cls = if (found) |existing| reopen: {
             if (!existing.isModule()) {
-                return self.raisef(self.eTypeError, "{s} is not a module", .{self.shared.symbols.nameOf(id)});
+                return self.raiseRedefinition("module", base.get(), id);
             }
             break :reopen scope.holdRef(existing);
         } else create: {
@@ -3083,11 +3262,11 @@ pub const Runtime = struct {
         }
         // Running Ruby code clears the pc, which `constAdded` reads.
         const pc = self.ec().pc;
-        if (base.get().cast(RClass).isAutoload(id)) _ = try self.autoloadConst(base.get(), id);
+        const found = try self.ownConst(base.get(), id);
         self.ec().pc = pc;
-        const cls = if (base.get().cast(RClass).constGet(id)) |existing| reopen: {
+        const cls = if (found) |existing| reopen: {
             if (!existing.isClass()) {
-                return self.raisef(self.eTypeError, "{s} is not a class", .{self.shared.symbols.nameOf(id)});
+                return self.raiseRedefinition("class", base.get(), id);
             }
             if (sup.get() != Value.qnil and existing.superclassOf() != sup.get()) {
                 return self.raisef(
@@ -3592,6 +3771,7 @@ pub const Runtime = struct {
     pub fn superStartInChain(_: *const Runtime, chain: Value, entry: Value) ?Value {
         const e = entry.cast(RMethod);
         if (e.name == RMethod.no_name) return null;
+        if (e.defined_class.isHeapObject()) return e.defined_class.cast(RClass).getSuper();
         const id = e.body().original_id;
         // `owner` names the position only when the entry sits where its definition
         // does: the entry is the definition's own, and no iclass proxies it.
@@ -3627,6 +3807,41 @@ pub const Runtime = struct {
         return e.owner.cast(RClass).getSuper();
     }
 
+    /// The entry a `super` that searched from `start` should run. A frame running a
+    /// module's method resumes its own `super` after the module's first place in
+    /// `chain`. When the module sits in the chain more than once (included into a
+    /// class and, later, into one of its ancestors) and this lookup found a later
+    /// copy, the entry is proxied with the node it came from, or the next `super`
+    /// would land back on that copy forever.
+    pub fn superCallee(self: *Runtime, chain: Value, start: Value, entry_in: Value) Error!Value {
+        const e = entry_in.cast(RMethod);
+        if (!e.owner.isModule() or e.defined_class.isHeapObject()) return entry_in;
+        const id = e.body().original_id;
+        var k = start;
+        const node = while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+            const mt = RClass.chainMethodTable(k);
+            if (!mt.isHeapObject()) continue;
+            const found = mt.cast(IdTable).get(id) orelse continue;
+            if (found != .qundef and found.cast(RMethod).def == e.def) break k;
+        } else return entry_in;
+        const first = self.superStartInChain(chain, entry_in) orelse return entry_in;
+        if (first == node.cast(RClass).getSuper()) return entry_in;
+
+        const scope = self.newScope();
+        defer scope.release();
+        const entry = scope.holdRef(entry_in);
+        const held_node = scope.holdRef(node);
+        const src = entry.get().cast(RMethod);
+        const proxy = try RMethod.init(self, src.def, src.owner, src.name, src.visibility, src.builtin);
+        const p = proxy.cast(RMethod);
+        const orig = entry.get().cast(RMethod);
+        p.lock = orig.lock;
+        p.module_alias = orig.module_alias;
+        p.calls = orig.calls;
+        self.heap.writeRef(proxy, &p.defined_class, held_node.get());
+        return proxy;
+    }
+
     /// `superStartInChain` for an entry reached through `findMethod`.
     pub fn superStart(self: *const Runtime, recv: Value, entry: Value) ?Value {
         return self.superStartInChain(self.classOf(recv), entry);
@@ -3652,6 +3867,13 @@ pub const Runtime = struct {
 
     pub fn equal(self: *Runtime, a: Value, b: Value) Error!bool {
         if (a.raw() == b.raw()) return true;
+        if (!self.relaxed) {
+            if (a.isSymbol() or a.isNil() or a == Value.qtrue or a == Value.qfalse) return false;
+            if (a.isFixnum() and b.isFixnum()) return false;
+            if (a.isString() and b.isString() and self.classOf(a) == self.cString) {
+                return a.cast(RString).eql(b.cast(RString));
+            }
+        }
         return (try self.dispatch(.@"==", a, &.{b})).isTruthy();
     }
 
@@ -3839,10 +4061,10 @@ pub const Runtime = struct {
         return self.dispatch(id, held_recv.get(), moved);
     }
 
-    const Interrupt = struct {
+    pub const Interrupt = struct {
         const trap: u32 = 1;
         const fatal: u32 = 2;
-        const deadlock: u32 = 4;
+        pub const deadlock: u32 = 4;
         const timeslice: u32 = 8;
         const safepoint: u32 = 16;
         const terminate: u32 = 32;
@@ -4234,7 +4456,6 @@ pub const Runtime = struct {
             self.ec().errinfo = saved.get();
         }
         self.runAllFinalizers();
-        IO.flushStdStreams(self);
         return ok;
     }
 
@@ -4587,6 +4808,14 @@ pub const Runtime = struct {
         const path = if (at) |a| self.id2name(a.path.?) else null;
         const line: ?i32 = if (at) |a| if (a.line) |l| @intCast(l) else null else null;
         try self.warn(path, line, message);
+    }
+
+    /// Reading a global that was never set warns when `$VERBOSE` is true.
+    pub fn warnUnsetGlobal(self: *Runtime, id: SymbolId) Error!void {
+        if (self.globalGet(.@"$VERBOSE") != Value.qtrue or self.globalDefined(id)) return;
+        const message = try std.fmt.allocPrint(self.mem, "global variable '{s}' not initialized", .{self.id2name(id)});
+        defer self.mem.free(message);
+        try self.warnAtCaller(message);
     }
 
     pub fn warnDeprecatedConst(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!void {
@@ -4985,6 +5214,13 @@ pub const Runtime = struct {
     pub fn afterForkChild(self: *Runtime) void {
         self.gc().afterFork();
         self.scheduler.afterForkChild();
+        var buffers = self.write_buffers;
+        while (buffers) |b| : (buffers = b.next) {
+            if (b.writer == null) continue;
+            // The parent goes on writing these.
+            b.consume(b.pending().len);
+            b.writer = null;
+        }
     }
 
     /// This Ractor's half of the teardown, before the `Gc` goes; `destroy` frees the
@@ -5506,7 +5742,7 @@ test "define class when original wasn't a class" {
     // set Foo to 1
     const result = try vm.expectRaises(mem, vm.eTypeError(), "Foo = 1; class Foo < Object; end");
 
-    try testing.expectEqualStrings("Foo is not a class", result.getMessage().?.slice());
+    try testing.expectEqualStrings("Foo is not a class\n-e:1: previous definition of Foo was here", result.getMessage().?.slice());
 }
 
 test "define class twice returns same value" {
@@ -5532,7 +5768,7 @@ test "modules are tagged distinctly from classes" {
 
     // ...so reopening it as a class is a TypeError.
     const err = try vm.expectRaises(mem, vm.eTypeError(), "class Foo; end");
-    try testing.expectEqualStrings("Foo is not a class", err.getMessage().?.slice());
+    try testing.expectEqualStrings("Foo is not a class\n-e:1: previous definition of Foo was here", err.getMessage().?.slice());
 }
 
 test "method dispatch: definition, inheritance, and miss" {

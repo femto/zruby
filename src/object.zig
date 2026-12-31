@@ -1856,7 +1856,6 @@ fn forEachReferenceEx(
             if (f.fields.isHeapObject()) visit(ctx, &f.fields);
             if (f.ecopts.isHeapObject()) visit(ctx, &f.ecopts);
             if (f.pushback.isHeapObject()) visit(ctx, &f.pushback);
-            if (f.wbuf.isHeapObject()) visit(ctx, &f.wbuf);
         },
         .bignum => {
             const b = v.cast(RBignum);
@@ -2004,10 +2003,12 @@ fn forEachReferenceEx(
             if (m.iseq.isHeapObject()) visit(ctx, &m.iseq);
             if (m.def.isHeapObject()) visit(ctx, &m.def);
             if (m.owner.isHeapObject()) visit(ctx, &m.owner);
+            if (m.defined_class.isHeapObject()) visit(ctx, &m.defined_class);
         },
         .method_def => {
             const d = v.cast(RMethodDef);
             if (d.method_type.isHeapObject()) visit(ctx, &d.method_type);
+            if (d.overloads.isHeapObject()) visit(ctx, &d.overloads);
             if (d.original_owner.isHeapObject()) visit(ctx, &d.original_owner);
             switch (d.kind) {
                 .iseq => {

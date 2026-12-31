@@ -119,6 +119,7 @@ pub const ConstElem = union(enum) {
 
 pub const InstructionName = enum {
     alen,
+    ldrealcls,
     alias,
     aset,
     aget,
@@ -277,6 +278,12 @@ pub const InputIter = struct {
 pub const ThrowKind = union(enum) {
     /// From the frame this many lexical scopes out.
     @"return": u16,
+    /// A `return` whose home is a class body, that many frames out. Raises
+    /// `LocalJumpError` unless a lambda on the way stops it.
+    class_return: u16,
+    /// A `return` through a `class << x` body in a method, that many frames out. The
+    /// body leaves with the value wrapped, for the method to return with.
+    sclass_return: u16,
     /// From the frame the block was passed to.
     @"break",
 };
@@ -289,6 +296,9 @@ pub const Arith = struct {
 pub const Instruction = union(InstructionName) {
     alen: struct {
         ary: *Insn,
+    },
+    ldrealcls: struct {
+        in: *Insn,
     },
     alias: struct {
         cref: *Insn,
@@ -665,6 +675,8 @@ pub const Instruction = union(InstructionName) {
     concatstring: struct {
         lhs: *Insn,
         rhs: *Insn,
+        /// The encoding of an ASCII-only result, or null to go by the operands'.
+        ascii_enc: ?encoding.Enc = null,
     },
 
     loadsym: struct {
@@ -1012,6 +1024,7 @@ pub const Instruction = union(InstructionName) {
             .getboundtype, .getselfboundtype => Effect.readOnly(.Heap),
             .aget => Effect.readOnly(.Heap),
             .alen => Effect.readOnly(.Heap),
+            .ldrealcls => .Empty,
 
             // Reads and writes `errinfo` (the fiction of a write keeps a dead one
             // from being dropped, matching the pre-split behavior).

@@ -160,6 +160,7 @@ const Lifter = struct {
         scope.trusted = iseq.trusted;
         scope.sealed = iseq.sealed;
         scope.lock = iseq.lock;
+        scope.overload = iseq.overload;
         scope.is_method = iseq.is_method;
         scope.method_site = iseq.method_site;
         scope.qualify_owner = iseq.qualify_owner;
@@ -634,6 +635,7 @@ const Lifter = struct {
             .pushframe, .popframe => null,
 
             .alen => try scope.pushAlen(args[0]),
+            .ldrealcls => try scope.pushLdRealCls(args[0]),
             .aget => try scope.pushAget(args[0], args[1]),
             .aset => blk: {
                 try scope.pushAset(args[0], args[1], args[2]);
@@ -728,7 +730,7 @@ const Lifter = struct {
             },
             .toregexp => |x| try scope.pushToRegexp(args[0], x.options, x.enc),
             .anytostring => try scope.pushAnyToString(args[0], args[1]),
-            .concatstring => try scope.pushConcatString(args[0], args[1]),
+            .concatstring => |x| try scope.pushConcatString(args[0], args[1], x.ascii_enc),
             .newhash => try scope.pushNewHash(args[0]),
             .newarray => try scope.pushNewArray(args[0]),
             .newrange => |x| try scope.pushNewRange(args[0], args[1], x.exclude),

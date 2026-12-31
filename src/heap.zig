@@ -157,7 +157,7 @@ pub fn primGcTotalAllocated(rt: *Runtime) Error!Value {
 /// Sets stress mode unless `flag` is nil, and returns the mode.
 pub fn primGcStress(rt: *Runtime, flag: Value) Error!Value {
     const gc = rt.heap.gc;
-    if (flag != Value.qnil) @atomicStore(bool, &gc.gc_stress, flag.isTruthy(), .monotonic);
+    if (flag != Value.qnil) gc.setStress(rt.heap, flag.isTruthy());
     return Value.fromBool(@atomicLoad(bool, &gc.gc_stress, .monotonic));
 }
 

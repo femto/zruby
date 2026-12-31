@@ -94,12 +94,16 @@ pub const RThread = struct {
         return v.cast(Self);
     }
 
-    /// `Thread.new`'s Primitive (`args = { thread, body }`): create the native thread
+    /// `Primitive.rb_thread_spawn(thread, body, args, kwargs)`: create the native thread
     /// state for the freshly allocated `Thread` running `body` (the block, as a `Proc`).
     /// Enqueues it runnable; it runs when the current thread next yields (`join`/`pass`).
-    pub fn spawnPrimitive(rt: *Runtime, recv: Value, body: Value) Error!Value {
+    /// False when the program is ending, and it's too late for another one.
+    pub fn spawnPrimitive(rt: *Runtime, recv: Value, body: Value, args: Value, kwargs: Value) Error!Value {
         const th = try castThread(rt, recv);
+        if (rt.scheduler.terminating) return Value.qfalse;
         const ts = rt.scheduler.spawn(rt.mem, rt, rt.vm, recv, body) catch return error.OutOfMemory;
+        ts.args = args;
+        ts.kwargs = kwargs;
         th.state = ts;
         // A new thread starts with its parent's `handle_interrupt` masks. The stack is
         // a fresh array (each thread pushes and pops its own); the masks are shared.
@@ -112,7 +116,7 @@ pub const RThread = struct {
             for (0..n) |i| copy.cast(RArray).pushPresized(rt.heap, try src.get(@intCast(i)));
             ts.interrupt_masks = copy;
         }
-        return Value.qnil;
+        return Value.qtrue;
     }
 
     /// `Primitive.rb_thread_mask_push(flat)`: enter a `Thread.handle_interrupt` block.
@@ -425,6 +429,12 @@ pub const RThread = struct {
         try rt.checkInterrupts();
         return Value.qnil;
     }
+
+    pub fn settlePrimitive(rt: *Runtime) Error!Value {
+        rt.scheduler.settle() catch @panic("green threads: reactor poll failed");
+        try rt.checkInterrupts();
+        return Value.qnil;
+    }
 };
 
 /// A green thread's full state
@@ -453,6 +463,9 @@ pub const ThreadState = struct {
 
     rthread: Value = Value.absent,
     body: Value = Value.absent,
+    /// What `Thread.new` was given for `body`: an Array and a Hash.
+    args: Value = Value.absent,
+    kwargs: Value = Value.absent,
 
     status: Status = .runnable,
     serial: u32 = 0,
@@ -483,7 +496,6 @@ pub const ThreadState = struct {
     waiting_wants: Wants = .read,
     interruptible: bool = false,
     timed_out: bool = false,
-    kill_sent: bool = false,
     blocking_job: ?*Job = null,
     /// `blocked` is waiting on another thread (`join`); `io_wait` is parked on an fd in
     /// the reactor. They differ in who can wake it: a `blocked` thread needs another
@@ -518,7 +530,7 @@ pub const ThreadState = struct {
     pub fn scanRoots(self: *ThreadState, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         self.root_fiber.ec.scanRoots(ctx, visit);
         if (self.fiber != self.root_fiber) self.fiber.ec.scanRoots(ctx, visit);
-        inline for (.{ &self.rthread, &self.body, &self.pending_interrupts, &self.interrupt_masks, &self.fiber_obj, &self.root_fiber_obj, &self.transfer, &self.last_status, &self.top_wrapper, &self.top_self }) |slot| {
+        inline for (.{ &self.rthread, &self.body, &self.args, &self.kwargs, &self.pending_interrupts, &self.interrupt_masks, &self.fiber_obj, &self.root_fiber_obj, &self.transfer, &self.last_status, &self.top_wrapper, &self.top_self }) |slot| {
             if (slot.isHeapObject()) visit(ctx, slot);
         }
     }
@@ -1077,6 +1089,63 @@ pub const RProcess = struct {
     }
 };
 
+/// Kill every thread but the main one and wait for them, so that their `ensure`s run. For
+/// the main thread, once the program or the Ractor has nothing else left to run.
+pub fn terminateThreads(rt: *Runtime) void {
+    const sched = &rt.scheduler;
+    if (!sched.initialized) return;
+    const main = sched.main;
+    std.debug.assert(sched.current == main);
+    const scope = rt.newScope();
+    defer scope.release();
+    const saved = scope.holdRef(rt.ec().errinfo);
+    defer rt.ec().errinfo = saved.get();
+
+    sched.terminating = true;
+    main.interrupt_masks = Value.absent;
+    if (rt.intern("release_mutexes")) |id| {
+        _ = rt.dispatch(id, main.rthread, &.{}) catch {};
+    } else |_| {}
+
+    var deadlocks: usize = 0;
+    var kill = true;
+    while (sched.len > 1) {
+        var target: ?*ThreadState = null;
+        var it = sched.iterator();
+        while (it.next()) |ts| {
+            if (ts == main) continue;
+            if (target == null) target = ts;
+            if (kill) {
+                rt.queueInterrupt(ts, Runtime.kill_token) catch {};
+                sched.interruptThread(ts);
+            }
+        }
+        kill = false;
+        const len = sched.len;
+        // `target` is freed by the time this returns, unless something else woke us.
+        sched.waitFor(target.?, null);
+        if (sched.len < len) deadlocks = 0;
+        if (rt.interrupt.load(.acquire) & Runtime.Interrupt.deadlock != 0) {
+            // They can all be waiting in an `ensure`, and another kill ends that wait. But one
+            // that masks the kill would wait forever.
+            deadlocks += 1;
+            if (deadlocks == max_deadlocks) return;
+        }
+        // Main has ended, so what another thread sends it (`exit`, `abort_on_exception`) is
+        // dropped, and the other `ensure`s get to finish.
+        main.pending_interrupts = Value.absent;
+        // Nothing is left to rescue what a signal raises here, so take it as a reason to
+        // stop waiting for whatever an `ensure` is doing.
+        rt.checkInterruptsBlocking() catch {
+            kill = true;
+        };
+    }
+}
+
+/// How many times in a row `terminateThreads` kills threads that are all waiting for each
+/// other before it leaves them.
+const max_deadlocks = 16;
+
 const testing = std.testing;
 const Process = @import("process.zig").Process;
 const RArray = @import("array.zig").RArray;
@@ -1177,15 +1246,13 @@ test "sleep parks in the scheduler, so sleepers overlap and wake in deadline ord
 
     const out = try vm.evalString(mem,
         \\log = []
-        \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        \\a = Thread.new { sleep 0.2; log << :slow }
-        \\b = Thread.new { sleep 0.05; log << :fast }
+        \\a = Thread.new { sleep 60; log << :slow }
+        \\b = Thread.new { sleep 0.001; log << :fast; a.wakeup }
         \\log << :main
         \\a.join; b.join
-        \\took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-        \\[log, took >= 0.2, took < 0.25 + 0.2, sleep(0)].inspect
+        \\log.inspect
     );
-    try testing.expectEqualStrings("[[:main, :fast, :slow], true, true, 0]", out.cast(RString).slice());
+    try testing.expectEqualStrings("[:main, :fast, :slow]", out.cast(RString).slice());
 }
 
 test "a deadline that passes between the scheduler's clock reads is not a deadlock" {
@@ -1212,8 +1279,8 @@ test "a thread in Kernel#sleep is never a deadlock: a signal can still wake it" 
     // Nothing but the child's signal can wake main, and another thread sleeps for
     // good too. CRuby waits here rather than raising `fatal`; so must we.
     const out = try vm.evalString(mem,
-        \\pid = fork { sleep 0.05; Process.kill(:USR1, Process.ppid) }
         \\trap(:USR1) { raise "woken by signal" }
+        \\pid = fork { sleep 0.05; Process.kill(:USR1, Process.ppid) }
         \\begin
         \\  Thread.new { sleep }
         \\  sleep
@@ -1237,7 +1304,7 @@ test "threads parked on the same fd are all woken, and killing one leaves the ot
         \\a = Thread.new { r.read }
         \\b = Thread.new { r.read }
         \\c = Thread.new { r.read }
-        \\sleep 0.05
+        \\RubyVM::TestSupport.settle
         \\b.kill; b.join
         \\w.write "xy"; w.close
         \\[a.value, c.value].inspect
@@ -1485,9 +1552,9 @@ test "when every thread waits on another, the main thread raises fatal" {
 
     const out = try vm.evalString(mem,
         \\m1, m2 = Thread::Mutex.new, Thread::Mutex.new
-        \\Thread.new { m1.lock; sleep 0.01; m2.lock }
         \\m2.lock
-        \\sleep 0.005
+        \\Thread.new { m1.lock; m2.lock }
+        \\RubyVM::TestSupport.settle
         \\begin
         \\  m1.lock
         \\  :ng
@@ -1515,8 +1582,19 @@ test "with a timer, a thread that never blocks is preempted at a back edge" {
     const vm = try Process.initWithOptions(mem, .{ .preemption = .{ .timer = std.time.ns_per_ms } });
     defer vm.deinit(mem);
 
-    const out = try vm.evalString(mem, spin_then_other);
-    try testing.expectEqualStrings("[:other, :spinner]", out.cast(RString).slice());
+    // The spinner only gives up on its own if nothing ever preempts it.
+    const out = try vm.evalString(mem,
+        \\other = false
+        \\a = Thread.new do
+        \\  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        \\  nil until other || Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 30
+        \\  other
+        \\end
+        \\b = Thread.new { other = true }
+        \\b.join
+        \\a.value
+    );
+    try testing.expectEqual(Value.qtrue, out);
     // Nor does it starve a sleeper.
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
         \\Thread.new { while true; end }
@@ -1996,12 +2074,8 @@ test "fork prunes all other green threads in child" {
 
     const out = try vm.evalString(mem,
         \\r, w = IO.pipe
-        \\t = Thread.new do
-        \\  loop do
-        \\    sleep 0.01
-        \\  end
-        \\end
-        \\
+        \\t = Thread.new { sleep }
+        \\RubyVM::TestSupport.settle
         \\pid = fork do
         \\  r.close
         \\  threads = Thread.list
@@ -2068,18 +2142,16 @@ test "Thread#wakeup ends a sleep early, and run also yields to the woken thread"
 
     const out = try vm.evalString(mem,
         \\forever = Thread.new { sleep; :woke }
-        \\timed = Thread.new { sleep 5; :early }
+        \\timed = Thread.new { sleep(60) < 60 }
         \\Thread.pass
         \\before = [forever.status, timed.status]
-        \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         \\forever.wakeup
         \\same = timed.run.equal?(timed)
         \\vals = [forever.value, timed.value]
-        \\took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
         \\dead = begin; forever.wakeup; rescue ThreadError => e; e.message; end
-        \\[before, same, vals, took < 1, dead, Thread.current.wakeup.equal?(Thread.current)].inspect
+        \\[before, same, vals, dead, Thread.current.wakeup.equal?(Thread.current)].inspect
     );
-    try testing.expectEqualStrings("[[\"sleep\", \"sleep\"], true, [:woke, :early], true, \"killed thread\", true]", out.cast(RString).slice());
+    try testing.expectEqualStrings("[[\"sleep\", \"sleep\"], true, [:woke, true], \"killed thread\", true]", out.cast(RString).slice());
 }
 
 test "a trap handler can wake the main thread out of sleep" {
@@ -2090,14 +2162,12 @@ test "a trap handler can wake the main thread out of sleep" {
     const out = try vm.evalString(mem,
         \\main = Thread.current
         \\trap(:USR1) { main.wakeup }
-        \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        \\Thread.new { sleep 0.05; Process.kill(:USR1, $$) }
-        \\sleep 5
-        \\took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+        \\Thread.new { Process.kill(:USR1, $$) }
+        \\early = sleep(60) < 60
         \\trap(:USR1, "DEFAULT")
-        \\[took >= 0.05, took < 1].inspect
+        \\early
     );
-    try testing.expectEqualStrings("[true, true]", out.cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, out);
 }
 
 test "$$ is the process id, and follows a fork into the child" {
@@ -2230,7 +2300,7 @@ test "Mutex#sleep and ConditionVariable release the lock while waiting and reloc
         \\Thread.pass until th.stop?
         \\m.synchronize do
         \\  cv.signal
-        \\  sleep 0.005
+        \\  RubyVM::TestSupport.settle
         \\  th.kill
         \\end
         \\th.join

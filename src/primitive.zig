@@ -370,6 +370,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_obj_init_copy", @import("object.zig").objInitCopy, .top),
     Builtin.of("rb_obj_clone_singleton_class", @import("object.zig").objCloneSingletonClass, .top),
     Builtin.of("rb_proc_dup", @import("refinement.zig").primitiveProcDup, .top),
+    Builtin.of("rb_method_dup", method.primitiveMethodDup, .top),
     Builtin.of("rb_builtin_is_heap_object", @import("object.zig").builtinIsHeapObject, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_struct_define", @import("struct.zig").primDefine, .initOne(.nil)),
     Builtin.of("rb_struct_aref", @import("struct.zig").primAref, .top),
@@ -379,7 +380,6 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_method_klass", methodKlass, .top),
     Builtin.of("rb_method_body_owner", methodBodyOwner, .top),
     Builtin.of("rb_builtin_method_p", builtinMethodP, .initMany(&.{ .true_, .false_ })).leaf(),
-    Builtin.of("rb_obj_class", objClass, .initOne(.class)).leaf(),
     Builtin.of("rb_class_superclass", classSuperclass, .top).leaf(),
     Builtin.of("rb_class_alloc", @import("class.zig").RClass.classAllocate, .top).leaf(),
     Builtin.of("rb_new_load_error", @import("exception.zig").RException.newLoadErrorPrimitive, .top),
@@ -446,6 +446,10 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_ractor_select", @import("ractor.zig").primitiveSelect, .top),
     Builtin.of("rb_ractor_request", @import("ractor.zig").primitiveRequest, .initOne(.nil)),
     Builtin.of("rb_ractor_take_requests", @import("ractor.zig").primitiveTakeRequests, .initOne(.array)),
+    Builtin.of("rb_loading_tables", @import("runtime.zig").Runtime.primitiveLoadingTables, .initOne(.nil)),
+    Builtin.of("rb_autoload_publish", @import("class.zig").RClass.primitiveAutoloadPublish, .initOne(.nil)),
+    Builtin.of("rb_feature_loaded", @import("load.zig").builtinFeatureLoaded, .initMany(&.{ .true_, .false_ })),
+    Builtin.of("rb_real_path", @import("load.zig").builtinRealPath, .initOne(.string)),
     Builtin.of("rb_autoload_load", @import("runtime.zig").Runtime.primitiveAutoloadLoad, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_ractor_monitor", @import("ractor.zig").primitiveMonitor, .top).leaf(),
     Builtin.of("rb_ractor_unmonitor", @import("ractor.zig").primitiveUnmonitor, .top).leaf(),
@@ -528,6 +532,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_define_method", method.primitiveDefineMethod, .top),
     Builtin.of("rb_set_end_proc", method.primitiveSetEndProc, .initOne(.block)),
     Builtin.of("rb_caller_cref", method.primitiveCallerCref, .top),
+    Builtin.of("rb_cvar_base", method.primitiveCvarBase, .top).leaf(),
     Builtin.of("rb_cref_has_refinements", @import("refinement.zig").primitiveCrefHasRefinements, .top),
     Builtin.of("rb_block_inherit_refinements", @import("refinement.zig").primitiveBlockInheritRefinements, .top),
     Builtin.of("rb_respond_to_with_cref", @import("refinement.zig").primitiveRespondToWithCref, .top),
@@ -549,6 +554,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_mod_dup", @import("class.zig").RClass.primitiveModDup, .top),
     Builtin.of("rb_mod_init_copy", @import("class.zig").RClass.primitiveModInitCopy, .top),
     Builtin.of("rb_mod_include_module", @import("class.zig").RClass.primitiveModIncludeModule, .top),
+    Builtin.of("rb_mod_attr", @import("class.zig").RClass.primModAttr, .initOne(.array)),
+    Builtin.of("rb_mod_ancestors", @import("class.zig").RClass.modAncestors, .initOne(.array)),
     Builtin.of("rb_mod_deprecate_constant", @import("class.zig").RClass.primitiveModDeprecateConstant, .top),
     Builtin.of("rb_autoload", @import("class.zig").RClass.primitiveAutoload, .top),
     Builtin.of("rb_autoload_path", @import("class.zig").RClass.primitiveAutoloadPath, .top),
@@ -678,6 +685,7 @@ pub const test_table = [_]Builtin{
     Builtin.of("rb_test_home_bin", hash.primHomeBin, .top),
     Builtin.of("rb_test_bin_counts", hash.primBinCounts, .top),
     Builtin.of("rb_test_hash_shortcut", hash.primHashShortcut, .top),
+    Builtin.of("rb_test_settle", @import("thread.zig").RThread.settlePrimitive, .top),
     Builtin.of("rb_shape_word_of", shape.primShapeWordOf, .top),
     Builtin.of("rb_shape_node", shape.primShapeNode, .top),
     Builtin.of("rb_shape_tree_info", shape.primShapeTreeInfo, .top),
@@ -709,6 +717,9 @@ pub const Inlined = enum {
 
     rb_ensure_cmp,
 
+    /// `Primitive.rb_obj_class(x)` -> `x`'s real class (skipping singleton classes).
+    rb_obj_class,
+
     pub fn lookup(name: []const u8) ?Inlined {
         return std.meta.stringToEnum(Inlined, name);
     }
@@ -716,7 +727,7 @@ pub const Inlined = enum {
     /// Argument count, counting an explicit `self` if the primitive takes one.
     pub fn arity(self: Inlined) u8 {
         return switch (self) {
-            .rb_builtin_alen, .rb_builtin_is_string, .rb_builtin_is_array, .rb_builtin_is_fixnum, .rb_builtin_is_proc, .rb_builtin_fixsign => 1,
+            .rb_builtin_alen, .rb_builtin_is_string, .rb_builtin_is_array, .rb_builtin_is_fixnum, .rb_builtin_is_proc, .rb_builtin_fixsign, .rb_obj_class => 1,
             .rb_ensure_cmp => 3,
         };
     }
@@ -988,12 +999,6 @@ fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Val
     const found = rt.findMethod(recv, mid_id) orelse return Value.qfalse;
     const m = found.cast(method.RMethod);
     return Value.fromBool(m.builtin and m.owner == owner);
-}
-
-/// `Primitive.rb_obj_class(obj)`: what `Kernel#class` returns, even for an object
-/// that overrides it or doesn't have it.
-fn objClass(rt: *Runtime, obj: Value) Error!Value {
-    return rt.realClassOf(obj);
 }
 
 /// `Primitive.rb_class_superclass(cls)` — the next *real* class up, skipping the

@@ -289,9 +289,11 @@ class Time
     def find_local_epoch y, m, d, hour, min, sec, isdst_hint
       t_wall = days_from_civil(y, m, d) * 86400 + hour * 3600 + min * 60 + sec
 
-      # Probe offsets 12h before and after to catch DST transitions (fall-back & spring-forward).
-      f_before = local_fields_for(t_wall - 43200)
-      f_after = local_fields_for(t_wall + 43200)
+      # Probe the offsets a day before and after to catch DST transitions (fall-back &
+      # spring-forward). `t_wall` is the wall time read as UTC, so a probe has to
+      # clear the zone's own offset, up to 14 hours, to land on the near side.
+      f_before = local_fields_for(t_wall - 86400)
+      f_after = local_fields_for(t_wall + 86400)
       off_before = f_before[6]
       off_after = f_after[6]
 
@@ -319,8 +321,9 @@ class Time
         elsif isdst_hint == false
           return f1[9] == 0 ? [cand1, f1] : [cand2, f2]
         else
-          # Default to earlier (or standard) matching instant, matching CRuby.
-          return cand1 <= cand2 ? [cand1, f1] : [cand2, f2]
+          # A wall time the clocks pass twice: the later instant, in standard time,
+          # as Ruby picks.
+          return cand1 >= cand2 ? [cand1, f1] : [cand2, f2]
         end
       elsif match1
         return [cand1, f1]
@@ -1323,7 +1326,9 @@ class Time
     raise TypeError, "no implicit conversion of nil into Integer" if year_arg.nil?
     year = Time.send(:coerce_int_str, year_arg)
 
-    mon = Time.send(:parse_month, cal_args[1])
+    # Read into 4 bits, as Ruby does: 13 to 15 are "mon out of range" below, and
+    # anything wider "argument out of range".
+    mon = Time.send(:to_bits, Time.send(:parse_month, cal_args[1]), 4)
     mday_arg = cal_args[2]
     mday = mday_arg.nil? ? 1 : Time.send(:to_bits, Time.send(:coerce_int_str, mday_arg), 5)
 

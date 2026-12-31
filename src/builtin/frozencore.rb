@@ -339,6 +339,20 @@ class RubyVM::FrozenCore
     Primitive.rb_binding_extend(b)
   end
 
+  # Gives `TOPLEVEL_BINDING` the locals of the main script, which calls this first. Locals
+  # it already had, from a `-r` library, stay unless the script has its own.
+  # @frozen
+  #: () -> nil
+  def main_binding
+    b = TOPLEVEL_BINDING
+    earlier = b.local_variables.map { |name| [name, b.local_variable_get(name)] }
+    Primitive.rb_binding_extend(b)
+    earlier.each do |name, value|
+      b.local_variable_set name, value unless b.local_variable_defined?(name)
+    end
+    nil
+  end
+
   # @frozen
   #: (String) -> bot
   def raise_syntax_error msg

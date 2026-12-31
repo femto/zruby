@@ -307,6 +307,8 @@ const Builtin = struct {
     /// A run holding `#:` lines describes the `def` on the line after the run. More
     /// than one is RBS overloads, which continue with `|`.
     fn signature(self: *Builtin, run: []const i32) !?Members {
+        // Callers get their types from the method an `@overload` belongs to.
+        for (run) |l| if (std.mem.eql(u8, strip(self.comment.get(l).?), "@overload")) return null;
         var types: std.ArrayList(i32) = .empty;
         for (run) |l| if (std.mem.startsWith(u8, strip(self.comment.get(l).?), ":")) try types.append(self.gpa, l);
         if (types.items.len == 0) return null;

@@ -1,2 +1,0 @@
-fails:Kernel#load loads a file that recursively requires itself
-fails:Kernel#load (shell expansion) expands a tilde to the HOME environment variable as the path to load

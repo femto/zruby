@@ -219,6 +219,7 @@ pub const GlobalRead = struct { dst: Reg, name: []const u8 };
 
 pub const LirInsn = union(enum) {
     alen: struct { dst: Reg, src: Reg },
+    ldrealcls: struct { dst: Reg, src: Reg },
     mov: struct { dst: Reg, src: Reg },
     ldrslot: struct { dst: Reg, slot: Slot },
     strslot: struct { slot: Slot, src: Reg },
@@ -232,7 +233,7 @@ pub const LirInsn = union(enum) {
     dup: struct { dst: Reg, src: Reg, layout: object.Layout },
     toregexp: struct { dst: Reg, src: Reg, options: regexp.Options, enc: ?encoding.Enc = null },
     anytostring: struct { dst: Reg, recv: Reg, str: Reg },
-    concatstring: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    concatstring: struct { dst: Reg, lhs: Reg, rhs: Reg, ascii_enc: ?encoding.Enc = null },
     ldrsym: struct { dst: Reg, name: []const u8 },
     ldrconst: struct { dst: Reg, owner: Reg, name: []const u8 },
     defined: struct { dst: Reg, on: Reg, caller: Reg, what: []const u8, kind: ir.DefinedKind },
@@ -359,7 +360,7 @@ pub const LirInsn = union(enum) {
             .mov, .ldrslot, .strslot, .ldrarg, .pushregs, .popregs => return null,
             .pushframe, .popframe, .jump, .dropargs, .pushcount, .defmethod => {},
 
-            .alen => |x| {
+            inline .alen, .ldrealcls => |x| {
                 op.read(x.src);
                 op.writes(x.dst);
             },
@@ -1012,6 +1013,10 @@ const LirAssembler = struct {
                 .dst = site.write(insn),
                 .src = try site.read(x.ary),
             } }),
+            .ldrealcls => |x| try self.append(mem, insn, .{ .ldrealcls = .{
+                .dst = site.write(insn),
+                .src = try site.read(x.in),
+            } }),
             .alias => |x| {
                 const cref = try site.read(x.cref);
                 const new_name = try site.read(x.new_name);
@@ -1186,6 +1191,7 @@ const LirAssembler = struct {
                 .dst = site.write(insn),
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
+                .ascii_enc = x.ascii_enc,
             } }),
             .gte => |x| if (!fusion.fusesBranch(insn)) try self.append(mem, insn, .{ .gte = .{
                 .dst = site.write(insn),
@@ -2985,7 +2991,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
     try mnemonic(w, @tagName(insn));
 
     switch (insn) {
-        .alen => |x| {
+        inline .alen, .ldrealcls => |x| {
             try writeReg(x.dst, w);
             try w.print(", ", .{});
             try writeReg(x.src, w);
@@ -3314,6 +3320,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.src, w);
             switch (x.kind) {
                 .@"return" => |depth| try w.print(", return depth={d}", .{depth}),
+                inline .class_return, .sclass_return => |depth, tag| try w.print(", {s} depth={d}", .{ @tagName(tag), depth }),
                 .@"break" => try w.print(", break", .{}),
             }
         },

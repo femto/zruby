@@ -142,16 +142,19 @@ fn scopeChain(rt: *Runtime, alloc: std.mem.Allocator, code_in: Value) Error!std.
             if (!Compiler.isNumberedParam(name)) try names.append(alloc, name);
         }
         const is_block = c.isLayout(.block);
+        // A `define_method` body runs in a method frame, but its locals (and `$~`)
+        // still nest inside the scope that made the block.
+        const is_bmethod = !is_block and method_mod.nestsInOuter(c);
         try outer.append(alloc, .{
             .locals = names.items,
             .kind = if (is_block)
                 (if (c.cast(RBlock).isLambda()) .lambda else .block)
-            else if (iseq.is_method) .method else .other,
+            else if (is_bmethod) .lambda else if (iseq.is_method) .method else .other,
             .name = try alloc.dupe(u8, rt.id2name(iseq.name)),
             .qualify_owner = iseq.qualify_owner,
             .block_level = iseq.block_level,
         });
-        at = if (is_block) (if (rt.vm.outerLevel(c)) |l| l.code else null) else null;
+        at = if (is_block or is_bmethod) (if (rt.vm.outerLevel(c)) |l| l.code else null) else null;
     }
     std.mem.reverse(EvalScope, outer.items);
     return outer;
@@ -282,7 +285,7 @@ fn findLocal(rt: *Runtime, b: Value, name: SymbolId) Error!?Slot {
     while (!code.isNil()) {
         const iseq = method_mod.codeIseq(code).cast(RISeq);
         for (iseq.localIds(), 0..) |id, i| if (id == name) return .{ .env = env, .offset = i };
-        if (!code.isLayout(.block)) return null;
+        if (!method_mod.nestsInOuter(code)) return null;
         const next = rt.vm.outerLevel(code) orelse return null;
         code = next.code;
         env = next.env;
@@ -373,7 +376,7 @@ pub fn primitiveLocalVariables(rt: *Runtime, b_in: Value) Error!Value {
             }
             if (!seen) _ = try RArray.arrayPush(rt, ary.get(), sym);
         }
-        if (!code.get().isLayout(.block)) break;
+        if (!method_mod.nestsInOuter(code.get())) break;
         const next = rt.vm.outerLevel(code.get()) orelse break;
         code.set(next.code);
     }

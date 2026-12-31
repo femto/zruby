@@ -26,6 +26,7 @@ const Gc = @import("gc.zig").Gc;
 const signal = @import("signal.zig");
 const exit = @import("exit.zig");
 const Exit = exit.Exit;
+const terminateThreads = @import("thread.zig").terminateThreads;
 const Profiler = @import("profiler.zig").Profiler;
 const profile_server = @import("utils/profile_server.zig");
 const fmt = @import("fmt/fmt.zig");
@@ -47,6 +48,7 @@ const main_parsers = .{
 /// Only a Debug build boots exactly what the tests boot (`primitive.test_builtins`),
 /// so only its dump is the list `src/builtin_symbols.txt` should hold.
 const dump_symbols = @import("builtin").mode == .debug;
+const write_buffer = @import("write_buffer.zig");
 
 const main_params = clap.parseParamsComptime(
     \\-h, --help    Display this help and exit
@@ -863,7 +865,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         std.process.exit(1);
     }
 
-    const command_line: Compiler.CommandLine = if (profile) .{ .eval = eval.len != 0 } else .{ .loop = res.args.n != 0, .print = res.args.p != 0, .eval = eval.len != 0 };
+    const command_line: Compiler.CommandLine = if (profile) .{ .eval = eval.len != 0, .main = true } else .{ .main = true, .loop = res.args.n != 0, .print = res.args.p != 0, .eval = eval.len != 0 };
 
     // `label` stands in for the filename in error reports — "-e" for eval, matching
     // how `ruby -e` names its own frames.
@@ -1075,6 +1077,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
                 var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
                 efw.interface.print("zruby: No such file or directory -- {s} (LoadError)\n", .{label}) catch {};
                 efw.interface.flush() catch {};
+                // For what `-r` ran.
+                write_buffer.finish(vm.runtime());
                 std.process.exit(1);
             },
             else => |other| return other,
@@ -1084,6 +1088,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // An `at_exit` handler sees what ended the program in `$!`.
     if (e.rt != null) vm.runtime().ec().errinfo = failure.get();
     const handlers_ok = vm.runEndProcs(Exit.report, data);
+    terminateThreads(vm.runtime());
 
     if (profile) {
         profiler.stop();
@@ -1092,6 +1097,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     }
 
     if (e.raised) e.print(e.rt.?, failure.get());
+    write_buffer.finish(vm.runtime());
     if (!handlers_ok and !e.reported) e.status = 1;
     // Last, since it serves until Ctrl-C ends the process.
     if (profile and res.args.open != 0) try openProfile(io, gpa, profiler);

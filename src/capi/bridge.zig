@@ -54,13 +54,16 @@ threadlocal var active_rt: ?*Runtime = null;
 /// root scanning and cleared before `Shared.deinit` frees its `HandlePool`.
 var mark_pool: std.atomic.Value(?*HandlePool) = .init(null);
 
+/// Enabled lazily during a collection only if a C `dmark` callback calls
+/// `toCValueWhileMarking`, so normal collections skip per-object hash lookups.
+pub var track_moves: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
 pub fn setMarkPool(pool: ?*HandlePool) void {
     mark_pool.store(pool, .release);
 }
 
-/// Called by the collectors for each object they move.
 pub fn objectMoved(from: usize, to: usize) void {
-    if (mark_pool.load(.monotonic)) |pool| pool.objectMoved(from, to);
+    if (mark_pool.load(.acquire)) |pool| pool.objectMoved(from, to);
 }
 
 pub fn detachShared(shared: *@import("../shared.zig").Shared) void {
@@ -694,8 +697,28 @@ pub fn runCExtMark(
     dmark(payload);
 }
 
+/// Set while an extension's mark function runs outside a collection (a Ractor
+/// shareability walk), when another Ractor may be using the handle pool.
+threadlocal var marking_outside_gc: bool = false;
+
+/// Runs `walk` with `rb_gc_mark` locking the handle pool around its own work. The
+/// lock is never held across the extension's code, which may call back into the C
+/// API (`rb_ary_entry`) and take it itself.
+pub fn markingOutsideGc(walk: anytype) void {
+    const prev = marking_outside_gc;
+    marking_outside_gc = true;
+    defer marking_outside_gc = prev;
+    walk.run();
+}
+
 pub export fn rb_gc_mark(c_val: usize) callconv(.c) void {
     const pool = if (active_rt) |rt| &rt.shared.c_handles else mark_pool.load(.acquire) orelse return;
+    if (marking_outside_gc) {
+        pool.lockForMarking();
+        defer pool.unlockForMarking();
+        pool.markAndVisitHandle(c_val, current_mark_ctx, current_mark_visit);
+        return;
+    }
     pool.markAndVisitHandle(c_val, current_mark_ctx, current_mark_visit);
 }
 
@@ -1349,12 +1372,13 @@ pub export fn rb_call_super(argc: c_int, argv: ?[*]const usize) callconv(.c) usi
         raiseErr(rt, rt.raiseSuperOutsideMethod());
     }
     const recv = rt.vm.cextSelf();
-    const blk = rt.vm.cextBlock();
-    const m = cur_method.cast(RMethod);
-    const start = rt.superStartInChain(rt.classOf(recv), cur_method) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
-    const super_entry = rt.findInstanceMethod(start, m.name) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, m.name));
+    const name = cur_method.cast(RMethod).name;
+    const start = rt.superStartInChain(rt.classOf(recv), cur_method) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, name));
+    const found = rt.findInstanceMethod(start, name) orelse raiseErr(rt, rt.raiseNoSuperMethod(recv, name));
+    const super_entry = unwrap(rt, rt.superCallee(rt.classOf(recv), start, found));
 
-    return toC(rt, unwrap(rt, callSuperCArgs(rt, super_entry, m.name, recv, cArgs(argc, argv), blk)));
+    // `superCallee` may allocate, so self and the block are read from the frame after it.
+    return toC(rt, unwrap(rt, callSuperCArgs(rt, super_entry, name, rt.vm.cextSelf(), cArgs(argc, argv), rt.vm.cextBlock())));
 }
 
 pub export fn rb_call_super_kw(argc: c_int, argv: ?[*]const usize, _: c_int) callconv(.c) usize {
@@ -3044,6 +3068,17 @@ fn unwrapEncIndex(rt: *Runtime, res: Error!encoding.Index) encoding.Index {
     return res catch |err| raiseErr(rt, err);
 }
 
+/// `ENCODING_SET`: sets `obj`'s encoding index, raising for one that names no
+/// encoding rather than leaving the old one.
+pub export fn rb_enc_set_index(c_obj: usize, idx: c_int) callconv(.c) void {
+    const rt = getActiveRuntime();
+    const obj = toVal(rt, c_obj);
+    if (obj.isFrozen()) raiseErr(rt, rt.raiseFrozen(obj));
+    if (idx < 0 or idx >= encoding.count) raiseErr(rt, rt.raisef(rt.eEncodingError, "encoding index out of bound: {d}", .{idx}));
+    if (!obj.isString()) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "cannot set encoding on non-encoding capable object"));
+    _ = rb_enc_associate_index(c_obj, idx);
+}
+
 pub export fn rb_enc_associate_index(c_obj: usize, idx: c_int) callconv(.c) usize {
     const rt = getActiveRuntime();
     const obj = toVal(rt, c_obj);
@@ -3701,8 +3736,9 @@ pub export fn zruby_io_get_open_file(c_io: usize) callconv(.c) *RIO.CRbIoT {
     const rio = requireOpenIO(rt, c_io);
     const fptr = rio.c_fptr orelse blk: {
         const p = std.heap.c_allocator.create(RIO.CRbIoT) catch raiseErr(rt, error.OutOfMemory);
-        if (!rio.autoclose) rt.heap.registerFinalizer(toVal(rt, c_io));
-        const r2 = toVal(rt, c_io).cast(RIO);
+        const v = toVal(rt, c_io);
+        const r2 = v.cast(RIO);
+        r2.ensureFinalizer(rt, v);
         r2.c_fptr = p;
         break :blk p;
     };
@@ -3914,15 +3950,20 @@ pub export fn rb_path_to_class(c_path: usize) callconv(.c) usize {
 pub export fn rb_path2class(path_ptr: [*:0]const u8) callconv(.c) usize {
     const rt = getActiveRuntime();
     const path = std.mem.span(path_ptr);
-    var cur = rt.cObject;
+    const scope = rt.newScope();
+    defer scope.release();
+    const cur = scope.holdRef(rt.cObject);
     var it = std.mem.splitSequence(u8, path, "::");
     while (it.next()) |seg| {
         if (seg.len == 0) continue;
         const id = rt.intern(seg) catch |err| raiseErr(rt, err);
-        cur = cur.cast(RClass).constGet(id) orelse
-            raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path}));
+        cur.set(unwrapOpt(rt, rt.ownConst(cur.get(), id)) orelse
+            raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path})));
+        if (!cur.get().isClass() and !cur.get().isModule()) {
+            raiseErr(rt, rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{path}));
+        }
     }
-    return toC(rt, cur);
+    return toC(rt, cur.get());
 }
 
 pub export fn rb_require(fname_ptr: [*:0]const u8) callconv(.c) usize {
@@ -4201,6 +4242,40 @@ pub export fn rb_ary_freeze(c_ary: usize) callconv(.c) usize {
     return rb_obj_freeze(c_ary);
 }
 
+/// `x ** y` for a non-negative `y`, which date's extension declares for itself.
+pub export fn rb_int_positive_pow(x: c_long, y: c_ulong) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    // Both as C values first: building one may allocate, and a C value survives that.
+    const c_base = rb_int2inum(x);
+    const c_exp = rb_uint2inum(y);
+    return toC(rt, unwrap(rt, rt.callRuby(toVal(rt, c_base), "**", &.{toVal(rt, c_exp)})));
+}
+
+pub export fn rb_hash_freeze(c_hash: usize) callconv(.c) usize {
+    return rb_obj_freeze(c_hash);
+}
+
+pub export fn rb_big2ll(c_val: usize) callconv(.c) c_longlong {
+    return rb_num2ll(c_val);
+}
+
+pub export fn rb_big2ull(c_val: usize) callconv(.c) c_ulonglong {
+    return rb_num2ull(c_val);
+}
+
+/// `mod <= arg`, without dispatching a `<=` either may override: Qtrue when `mod`
+/// is `arg` or inherits from it, Qfalse when `arg` inherits from `mod`, Qnil when
+/// they are unrelated.
+pub export fn rb_class_inherited_p(c_mod: usize, c_arg: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const mod = toVal(rt, c_mod);
+    const arg = toVal(rt, c_arg);
+    if (!arg.isClass() and !arg.isModule()) raiseErr(rt, rt.raiseWith(rt.eTypeError, "compared with non class/module"));
+    if (mod == arg or rt.inheritsFrom(mod, arg)) return Value.qtrue.raw();
+    if (rt.inheritsFrom(arg, mod)) return hp.c_qfalse;
+    return Value.qnil.raw();
+}
+
 pub export fn rb_enc_str_asciicompat_p(c_str: usize) callconv(.c) c_int {
     return rb_enc_asciicompat(rb_enc_get(c_str));
 }
@@ -4299,6 +4374,42 @@ pub export fn ruby_stack_check() callconv(.c) c_int {
 pub export fn ruby_malloc_size_overflow(x: usize, y: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
     raiseErr(rt, rt.raisef(rt.eArgumentError, "malloc: possible integer overflow ({d}*{d})", .{ x, y }));
+}
+
+/// `Struct.new(name, *members)` for `rb_struct_define`, which gathers the C
+/// varargs; an anonymous class when `name` is null.
+pub export fn zruby_struct_define(name: ?[*:0]const u8, argc: c_int, members: [*]const [*:0]const u8) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return toC(rt, unwrap(rt, defineStruct(rt, name, members[0..@intCast(argc)])));
+}
+
+fn defineStruct(rt: *Runtime, name: ?[*:0]const u8, members: []const [*:0]const u8) Error!Value {
+    const sp = rt.ec().sp;
+    defer rt.ec().sp = sp;
+    const first: usize = @intFromBool(name != null);
+    // On the VM stack, where the collector updates them: interning can allocate, and
+    // a dynamic symbol can move.
+    const args = try stageArgs(rt, first + members.len);
+    @memset(args, .qnil);
+    if (name) |n| args[0] = try rt.newString(std.mem.span(n));
+    for (members, args[first..]) |m, *arg| arg.* = rt.id2sym(try rt.intern(std.mem.span(m)));
+    return rt.callRuby(toVal(rt, rb_cStruct), "new", args);
+}
+
+/// How many members struct class `c_klass` has, which is how many values
+/// `rb_struct_new` reads: from the class itself, not a `members` it may override.
+pub export fn zruby_struct_size(c_klass: usize) callconv(.c) c_long {
+    const rt = getActiveRuntime();
+    const klass = toVal(rt, c_klass);
+    const members = @import("../struct.zig").membersOf(rt, klass) orelse
+        raiseErr(rt, rt.raisef(rt.eTypeError, "{s} is not a struct class", .{rt.nameOfClassOf(klass)}));
+    return @intCast(members.cast(RArray).len());
+}
+
+/// An instance of `c_klass` for `rb_struct_new`, allocated and initialized as
+/// `rb_class_new_instance` does, not through a `new` the class may override.
+pub export fn zruby_struct_new(c_klass: usize, argc: c_int, argv: ?[*]const usize) callconv(.c) usize {
+    return rb_class_new_instance(argc, argv, c_klass);
 }
 
 /// `st[idx]`

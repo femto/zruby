@@ -307,6 +307,10 @@ pub const Function = struct {
     trusted: bool = false,
     sealed: bool = false,
     lock: Lock = .none,
+    /// See `RISeq.overload`.
+    overload: bool = false,
+    /// The next of a method's overloads, which `gatherClass` chains to its main body.
+    next_overload: ?*Function = null,
     /// What the entry guard on `self` says, kept for the ISeq: guards are dropped
     /// before lowering.
     self_types: TypeSet = .bottom,
@@ -1054,6 +1058,7 @@ pub const Function = struct {
         std.debug.assert(self.trusted);
 
         for (self.children) |child| try child.tryInline(map, nesting);
+        if (self.next_overload) |o| try o.tryInline(map, nesting);
 
         var rounds: usize = 0;
         while (rounds < max_inline_rounds) : (rounds += 1) {
@@ -1249,7 +1254,7 @@ pub const Function = struct {
                             .{ .leave = .{ .in = t.in } }
                         else
                             .{ .throw = .{ .in = t.in, .kind = .{ .@"return" = depth - 1 } } },
-                        .@"break" => unreachable, // `canInline` refused it
+                        .class_return, .sclass_return, .@"break" => unreachable, // `canInline` refused it
                     },
                     .getselfiv => |x| if (callee_self) |s| .{ .getiv = .{ .recv = s, .name = x.name } } else insn.data,
                     .getselfboundtype => |x| if (callee_self) |s| .{ .getboundtype = .{ .recv = s, .index = x.index } } else insn.data,
@@ -1591,7 +1596,7 @@ pub const Function = struct {
         };
         const class_name = type_lattice.recvType(call, types, self.self_guard).className() orelse return null;
         const methods = map.get(class_name) orelse return null;
-        const callee = methods.get(call.name) orelse return null;
+        const callee = (methods.get(call.name) orelse return null).overloadFor(call.params.len);
         if (callee == self or !takesArgs(callee.arity, call.params.len)) return null;
         // Same nesting means the same constant lookup, so the callee's `loadcref` can read ours.
         const same_cref = std.mem.eql(u8, class_name, nesting);
@@ -1696,12 +1701,12 @@ pub const Function = struct {
                     .leave => returns += 1,
                     .throw => |t| switch (t.kind) {
                         .@"return" => if (!is_block) return false,
-                        // Leaves a frame the splice is about to take away.
-                        .@"break" => return false,
+                        // Raises, or leaves a frame the splice is about to take away.
+                        .class_return, .sclass_return, .@"break" => return false,
                     },
                     inline .call, .callself => |c| if (c.flags.super or c.flags.has_forward) return false,
                     // Frame reads the splice replaces, and ordinary instructions.
-                    .alen, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
+                    .alen, .ldrealcls, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
                 }
             }
         }
@@ -1763,6 +1768,15 @@ pub const Function = struct {
     pub const FunctionTable = std.StringHashMapUnmanaged(*Function);
     pub const ClassTable = std.StringHashMapUnmanaged(*FunctionTable);
 
+    /// The body of this method for a call passing exactly `given` positionals.
+    fn overloadFor(self: *Function, given: usize) *Function {
+        var next = self.next_overload;
+        while (next) |o| : (next = o.next_overload) {
+            if (o.arity.required == given) return o;
+        }
+        return self;
+    }
+
     // An explicit error set: an inferred one cannot close over its own recursion.
     fn gatherClass(self: *Function, mem: std.mem.Allocator, parent: ?[]const u8, map: *ClassTable) error{OutOfMemory}!void {
         for (self.blocks) |bb| {
@@ -1795,7 +1809,14 @@ pub const Function = struct {
                                 entry.value_ptr.* = try mem.create(FunctionTable);
                                 entry.value_ptr.*.* = .empty;
                             }
-                            try entry.value_ptr.*.put(mem, node.name, node.func);
+                            if (node.func.overload) {
+                                // A lazy file's overload of an eager method isn't inlined.
+                                const main = entry.value_ptr.*.get(node.name) orelse continue;
+                                node.func.next_overload = main.next_overload;
+                                main.next_overload = node.func;
+                            } else {
+                                try entry.value_ptr.*.put(mem, node.name, node.func);
+                            }
                         }
                     },
                     else => {},
@@ -2979,6 +3000,38 @@ fn countCallsTo(cfg: *Function, name: []const u8) usize {
     return total;
 }
 
+test "findCallee: an overload is picked by argument count, and goes with the method it overloads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const cfg = try compileBuiltinScope(allocator, "<inline:test>",
+        \\ class Array
+        \\   def go(a, b) = a
+        \\   # @overload
+        \\   def go(a) = a
+        \\
+        \\   def replaced(*a) = a
+        \\   # @overload
+        \\   def replaced(a) = a
+        \\   def replaced(*a) = nil
+        \\ end
+        \\ class Hash
+        \\   def one = [1].go(1)
+        \\   def two = [1].go(1, 2)
+        \\   def stale = [1].replaced(1)
+        \\ end
+    );
+    var map: Function.ClassTable = .empty;
+    try cfg.gatherMethods(allocator, &map);
+
+    const hash = map.get("Hash").?;
+    const go = map.get("Array").?.get("go").?;
+    try std.testing.expectEqual(go.next_overload.?, (try testFindCallee(allocator, &map, "Hash", hash.get("one").?, "go")).?);
+    try std.testing.expectEqual(go, (try testFindCallee(allocator, &map, "Hash", hash.get("two").?, "go")).?);
+    try std.testing.expectEqual(null, try testFindCallee(allocator, &map, "Hash", hash.get("stale").?, "replaced"));
+}
+
 test "tryInline splices builtins and their literal blocks into one function, and a two-return callee through a phi" {
     const allocator = std.testing.allocator;
 
@@ -3637,7 +3690,7 @@ test "coerce_to :str converts a miss and narrows either way" {
     try std.testing.expectEqual(1, countInsnsOf(body, .add));
 }
 
-// The shape `Integer#<=` uses: `is_a?(Integer)` folds to an `istype` guard, and
+// The shape of a comparison written in Ruby: `is_a?(Integer)` folds to an `istype` guard, and
 // coercing in the taken branch narrows the argument so the fast comparison folds,
 // while the other branch keeps a real dispatch for the Float/non-numeric path.
 test "an is_a? guard plus a coerce folds the fixnum arm and leaves the fallback" {
@@ -4137,6 +4190,28 @@ test "is_a?(::C) stays a call in sealed code, where a subclass may override it" 
     );
     defer cfg.deinit();
     try std.testing.expectEqual(0, countInsnsOf(cfg.children[0], .istype));
+}
+
+test "class folds to ldrealcls on exact builtins in sealed code, and stays a call on untyped or subclassable receivers" {
+    const allocator = std.testing.allocator;
+
+    const exact = try compileSealedScope(allocator, "<test>",
+        \\ def f
+        \\   [].class
+        \\ end
+    );
+    defer exact.deinit();
+    try std.testing.expectEqual(1, countInsnsOf(exact.children[0], .ldrealcls));
+    try std.testing.expectEqual(0, countInsnsOf(exact.children[0], .call));
+
+    const untyped = try compileSealedScope(allocator, "<test>",
+        \\ def f(x)
+        \\   x.class
+        \\ end
+    );
+    defer untyped.deinit();
+    try std.testing.expectEqual(0, countInsnsOf(untyped.children[0], .ldrealcls));
+    try std.testing.expectEqual(1, countInsnsOf(untyped.children[0], .call));
 }
 
 test "::C === x narrows x in sealed code, in a case too" {

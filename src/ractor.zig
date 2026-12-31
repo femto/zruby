@@ -19,11 +19,12 @@ const RISeq = @import("iseq.zig").RISeq;
 const symbol = @import("symbol.zig");
 const SymbolId = symbol.SymbolId;
 const RString = @import("string.zig").RString;
+const data_mod = @import("data.zig");
 const RClass = @import("class.zig").RClass;
 const handle = @import("handle.zig");
 const ObjectHeader = object.ObjectHeader;
 const Scheduler = @import("scheduler.zig").Scheduler;
-const ThreadState = @import("thread.zig").ThreadState;
+const thread = @import("thread.zig");
 const line_program = @import("line_program.zig");
 const method_mod = @import("method.zig");
 const interpreter = @import("backends/vm/interpreter.zig");
@@ -671,7 +672,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
         state.escaped = e;
         if (e == error.RubyException) rt.heap.writeRef(self_val, &r.value, rt.ec().errinfo);
     }
-    terminateThreads(rt);
+    thread.terminateThreads(rt);
     if (rt.profiler) |p| {
         p.stop();
         if (p.owner == .ruby) p.deinit();
@@ -684,6 +685,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     rt.shared.retireRactor(rt, rt);
 
     // No longer in the barrier, so nothing below may touch the heap.
+    @import("write_buffer.zig").drain(rt);
     state.mutex.lockUncancelable(rt.io);
     state.terminated = true;
     var waiters = state.waiters;
@@ -691,29 +693,6 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     state.mutex.unlock(rt.io);
     defer waiters.deinit(rt.mem);
     for (waiters.items) |w| w.sched.postRemoteWake(w.key);
-}
-
-fn terminateThreads(rt: *Runtime) void {
-    const main = rt.scheduler.main;
-    main.uninterruptible = true;
-    defer main.uninterruptible = false;
-    _ = rt.callRuby(main.rthread, "release_mutexes", &.{}) catch {};
-    while (rt.scheduler.len > 1) {
-        var target: ?*ThreadState = null;
-        var it = rt.scheduler.iterator();
-        while (it.next()) |ts| {
-            if (ts == main or ts.status == .finished) continue;
-            if (target == null) target = ts;
-            if (!ts.kill_sent) {
-                ts.kill_sent = true;
-                rt.queueInterrupt(ts, Runtime.kill_token) catch {};
-                rt.scheduler.interruptThread(ts);
-            }
-        }
-        const t = target orelse break;
-        rt.scheduler.waitFor(t, null);
-        if (t.status != .finished) break;
-    }
 }
 
 /// `Primitive.rb_ractor_wait(r)`: park until `r` has terminated.
@@ -928,7 +907,8 @@ fn kind(rt: *Runtime, v: Value) Kind {
         .block => .proc,
         // A WeakMap changes even when frozen: collection drops entries whose key or
         // value died.
-        .io, .data, .thread, .fiber, .weak_map => .never,
+        .io, .thread, .fiber, .weak_map => .never,
+        .data => if (isFrozenShareableData(v)) .frozen else .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
         .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .dynamic_symbol_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .ivar_type, .method_type => .never,
         .object => if (rt.realClassOf(v) == rt.cBinding) .never else .frozen,
@@ -936,6 +916,19 @@ fn kind(rt: *Runtime, v: Value) Kind {
         .string, .array, .hash, .set, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
     };
 }
+
+/// A C extension's typed data whose type declares `RUBY_TYPED_FROZEN_SHAREABLE`:
+/// shareable once frozen, its ivars permitting, the type vouching for what its C
+/// struct holds.
+fn isFrozenShareableData(v: Value) bool {
+    const d = v.cast(data_mod.RData);
+    if (d.header.bits.payload.data.cext == 0) return false;
+    const t: *const data_mod.CRbDataType = @ptrCast(@alignCast(d.dtype));
+    return (t.flags & ruby_typed_frozen_shareable) != 0;
+}
+
+/// `RUBY_TYPED_FROZEN_SHAREABLE` in `ruby.h`.
+const ruby_typed_frozen_shareable: usize = 1 << 8;
 
 /// Freezing it natively is what its `freeze` would do.
 fn hasPlainFreeze(rt: *Runtime, v: Value) bool {
@@ -987,6 +980,30 @@ fn pushChildren(rt: *Runtime, v: Value, stack: *std.ArrayList(Value), comptime p
             }
         },
         .match_data => try stack.appendSlice(rt.mem, &.{ v.cast(RMatchData).str, v.cast(RMatchData).regexp }),
+        // Only a frozen-shareable typed data gets here: what its C struct holds, as
+        // its mark function reports it, must be shareable too. Its ivars are above.
+        .data => {
+            const Collect = struct {
+                rt: *Runtime,
+                stack: *std.ArrayList(Value),
+                failed: bool = false,
+                fn f(c: *@This(), slot: *Value) void {
+                    c.stack.append(c.rt.mem, slot.*) catch {
+                        c.failed = true;
+                    };
+                }
+            };
+            var refs: Collect = .{ .rt = rt, .stack = stack };
+            const Walk = struct {
+                v: Value,
+                refs: *Collect,
+                pub fn run(w: @This()) void {
+                    data_mod.RData.forEachPayloadReference(w.v, w.refs, Collect.f);
+                }
+            };
+            @import("capi/bridge.zig").markingOutsideGc(Walk{ .v = v, .refs = &refs });
+            if (refs.failed) return error.OutOfMemory;
+        },
         else => {},
     }
 }
@@ -1437,7 +1454,7 @@ test "Ractor-local storage belongs to the current Ractor" {
         \\  Ractor[:a], Ractor.current["a"], Ractor[:s], Ractor[:nope], (Ractor[1] rescue $!.class),
         \\  Ractor.new { [Ractor[:a], (Ractor.current[:a] = 9), Ractor[:a]] }.value, Ractor[:a],
         \\  (other[:a] rescue $!.message),
-        \\  5.times.map { Thread.new { Ractor.store_if_absent(:t) { c += 1; sleep 0.01; c } } }.map(&:value), c,
+        \\  5.times.map { Thread.new { Ractor.store_if_absent(:t) { c += 1; Thread.pass; c } } }.map(&:value), c,
         \\  Ractor.store_if_absent(:a), (Ractor.store_if_absent(:nb) rescue $!.message),
         \\]
         \\other << 1
@@ -1663,12 +1680,11 @@ test "receive waits for a send or a close, or returns nil at its timeout" {
     defer proc.deinit(mem);
     const out = try proc.evalString(mem,
         \\a = Ractor::Port.new
-        \\Thread.new { sleep 0.01; a << nil }
         \\b = Ractor::Port.new
-        \\Thread.new { sleep 0.01; b.close }
         \\r = Ractor.new { sleep 0.01; Ractor.main << :late; :ok }
         \\[
-        \\  a.receive, (b.receive rescue $!.class), Ractor.receive, r.value,
+        \\  (Thread.new { a << nil }; a.receive),
+        \\  (Thread.new { b.close }; b.receive rescue $!.class), Ractor.receive, r.value,
         \\  Ractor::Port.new.receive(timeout: 0), Ractor.receive(timeout: 0.01),
         \\  (a.receive(timeout: -1) rescue $!.message),
         \\].inspect
