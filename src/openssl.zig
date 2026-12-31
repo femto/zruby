@@ -825,7 +825,7 @@ const RubyIoAdapter = struct {
                         self.ruby_err = e;
                         return error.ReadFailed;
                     };
-                    io_mod.parkIo(rt, rio, .read, "IO read failed") catch |e| {
+                    io_mod.parkIo(rt, self.io_slot.cast(RIO), .read, "IO read failed") catch |e| {
                         self.ruby_err = e;
                         return error.ReadFailed;
                     };
@@ -879,7 +879,7 @@ const RubyIoAdapter = struct {
                             self.ruby_err = e;
                             return error.WriteFailed;
                         };
-                        io_mod.parkIo(rt, rio, .write, "IO write failed") catch |e| {
+                        io_mod.parkIo(rt, self.io_slot.cast(RIO), .write, "IO write failed") catch |e| {
                             self.ruby_err = e;
                             return error.WriteFailed;
                         };
