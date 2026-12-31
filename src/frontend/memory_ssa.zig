@@ -413,6 +413,7 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
         .hget,
         .cset,
         .cget,
+        .isa,
         .defined,
         .call,
         .callself,

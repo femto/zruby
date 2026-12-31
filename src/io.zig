@@ -1424,7 +1424,9 @@ fn resolveIoList(rt: *Runtime, arg: Value, scope: anytype) Error!?ResolvedIoList
     for (0..len) |i| {
         const elem = ary_h.ptr().slice()[i];
         const io_v = if (elem.isIO()) elem else blk: {
-            const elem_h = scope.holdRef(elem);
+            const each = rt.newScope();
+            defer each.release();
+            const elem_h = each.holdRef(elem);
             const res = try rt.funcall(rt.cIO, try_convert_id, &.{elem_h.get()});
             if (res.isNil()) {
                 return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into IO", .{rt.nameOfClassOf(elem_h.get())});

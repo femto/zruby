@@ -128,6 +128,7 @@ pub const InstructionName = enum {
     hget,
     cset,
     cget,
+    isa,
     call,
     callself,
     defined,
@@ -346,6 +347,11 @@ pub const Instruction = union(InstructionName) {
     cget: struct {
         recv: *Insn,
         key: *Insn,
+    },
+    isa: struct {
+        recv: *Insn,
+        mod: *Insn,
+        kind_of: bool = false,
     },
     call: struct {
         recv: *Insn,
@@ -1079,6 +1085,7 @@ pub const Instruction = union(InstructionName) {
             .hget,
             .cset,
             .cget,
+            .isa,
             .definesmethod,
             .define_class,
             .define_sclass,

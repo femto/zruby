@@ -2805,8 +2805,8 @@ pub const VM = struct {
         has_refs: bool,
     ) RtError!ResolvedCall {
         if (use_mc) {
-            if (iseq.methodPolyAt(x.ci).lookup(mc_recv_class)) |hit| {
-                return .{ .target = hit };
+            if (iseq.methodPolyAt(x.ci).lookupWithMissing(mc_recv_class)) |hit| {
+                return .{ .target = hit.target, .missing = if (hit.missing) info.name else null };
             }
         }
         const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
@@ -2874,6 +2874,7 @@ pub const VM = struct {
         }
 
         const cacheable_vis = use_mc and missing == null and (info.flags.self_call or mv.cast(RMethod).visibility == .public);
+        const cacheable_missing = use_mc and missing != null and found_method == null;
 
         // `target` is not rooted until pushed in a frame; paths that allocate reload it.
         var target = mv;
@@ -2885,11 +2886,43 @@ pub const VM = struct {
         const found = target;
         if (static_target == null and missing == null and plainPositionals(info)) target = method_mod.overloadFor(found, info.argc - 1);
         if (x.op == .callfinal and static_target == null and missing == null and !has_refs) bindFinal(self.rt, iseq, x, info.argc - 1, found, target);
-        if (cacheable_vis) {
-            target = installMethodCache(self.rt, iseq, x.ci, mc_recv_class, target, pre_serial);
+        if (cacheable_vis or cacheable_missing) {
+            target = installMethodCache(self.rt, iseq, x.ci, mc_recv_class, target, pre_serial, cacheable_missing);
             return .{ .target = target, .missing = missing, .reloaded = true };
         }
         return .{ .target = target, .missing = missing };
+    }
+
+    noinline fn callMissingFast(
+        self: *VM,
+        word: u64,
+        x: Call,
+        info: CallInfo,
+        target: Value,
+        missing: SymbolId,
+        fp: usize,
+        sp: usize,
+        pc: usize,
+        publish: bool,
+    ) RtError!FrameState {
+        if (!info.flags.has_forward and !info.flags.has_splat and !info.flags.has_kw and !info.flags.has_kwsplat and info.argc < lir.max_args) {
+            const def = target.cast(RMethod).body();
+            if (def.kind == .iseq) {
+                const ar = def.arity();
+                const given: usize = info.argc;
+                if (!ar.forwards and !ar.kw_rest and !ar.no_block and ar.keywords() == 0 and ar.post == 0 and ar.optional == 0 and
+                    ((ar.has_rest and given >= ar.required) or (!ar.has_rest and given == ar.required)))
+                {
+                    const regs = &self.ec.regs;
+                    var i: usize = info.argc - 1;
+                    while (i >= 1) : (i -= 1) regs[i + 1] = regs[i];
+                    regs[1] = self.rt.id2sym(missing);
+                    const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                    return self.enterFrameState(.{ .pc = @intCast(pc + 1), .argc = @intCast(given + 1) }, target, passed_blk, fp, sp);
+                }
+            }
+        }
+        return self.callSlow(word, x, info, target, missing, fp, sp, pc, publish);
     }
 
     inline fn enterFrameState(self: *VM, fc: FrameCall, method: Value, blk: Value, fp: usize, sp: usize) RtError!FrameState {
@@ -3367,6 +3400,60 @@ pub const VM = struct {
         regs[lir.ret] = try got;
         returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
         return .{ .done = sp };
+    }
+
+    noinline fn isaSlow(self: *VM, x: Index, fp: usize, sp_in: usize) RtError!IndexSlowResult {
+        const regs = &self.ec.regs;
+        const recv = regs[x.recv];
+        const mod = regs[x.key];
+        const cls = self.rt.classOf(recv);
+        const iseq = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
+        const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
+        const has_refs = frame_cref != .qnil and frame_cref.cast(RCRef).has_refinements;
+
+        if (!has_refs) {
+            if (iseq.methodPolyAt(x.ci).lookupIsA(cls, mod)) |res| {
+                regs[x.value] = res;
+                return .{ .done = sp_in };
+            }
+        }
+
+        const pre_serial = cls.cast(RClass).methodSerial();
+        const info = CallInfo.fromValue(iseq.callInfoAt(x.ci));
+        const mv = self.rt.findInstanceMethodWithCref(cls, info.name, frame_cref, null);
+        if (mv != null and mv.?.cast(RMethod).visibility == .public and Runtime.isNativeEntry(mv.?, object.RObject.objIsA)) {
+            if (!mod.isModule() and !mod.isClass()) {
+                self.ec.sp = sp_in;
+                self.ec.fp = fp;
+                return self.rt.raiseWith(self.rt.eTypeError, "class or module required");
+            }
+            const res = Value.fromBool(self.rt.isKindOf(recv, mod));
+            if (!has_refs) {
+                self.ec.sp = sp_in;
+                self.ec.fp = fp;
+                RMethodCacheTable.installIsA(self.rt, iseq.method_caches, x.ci, cls, mod, res, pre_serial);
+            }
+            regs[x.value] = res;
+            return .{ .done = sp_in };
+        }
+
+        var sp = sp_in;
+        if (x.saved != 0) {
+            if (sp + @popCount(x.saved) > self.ec.stack.len) {
+                self.ec.sp = sp;
+                return self.overflow();
+            }
+            var m = x.saved;
+            while (m != 0) : (m &= m - 1) {
+                self.ec.stack[sp] = regs[@ctz(m)];
+                sp += 1;
+            }
+        }
+        self.ec.sp = sp;
+        self.ec.fp = fp;
+        regs[lir.arg(0)] = recv;
+        regs[lir.arg(1)] = mod;
+        return .{ .fallback_call = sp };
     }
 
     noinline fn csetSlow(self: *VM, x: Index, fp: usize, sp_in: usize) RtError!IndexSlowResult {
@@ -4203,6 +4290,38 @@ pub const VM = struct {
                     },
                 }
             },
+            .isa => {
+                const x: Index = @bitCast(word);
+                const frame_cref = method_mod.codeCref(stack[fp + frame_method]);
+                const has_refs = frame_cref != .qnil and frame_cref.cast(RCRef).has_refinements;
+                if (!has_refs) {
+                    const cls = self.rt.classOf(regs[x.recv]);
+                    if (v.iseq.methodSlot0At(x.ci).lookupIsA(cls, regs[x.key])) |res| {
+                        regs[x.value] = res;
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    }
+                }
+                switch (self.isaSlow(x, fp, sp) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                }) {
+                    .done => |new_sp| {
+                        sp = new_sp;
+                        v.reload(stack[fp + frame_method]);
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    },
+                    .fallback_call => |new_sp| {
+                        sp = new_sp;
+                        v.reload(stack[fp + frame_method]);
+                        continue :vm .call;
+                    },
+                }
+            },
             .cgeti => {
                 const x: Index = @bitCast(word);
                 const r0 = regs[x.recv];
@@ -4806,8 +4925,8 @@ pub const VM = struct {
                         v.iseq.constSlice()[x.k + 1];
                     break :blk if (!cached.isSymbol()) cached else null;
                 } else null;
-                // `cget`, `cset`, and `binop_*` arrive here with their own layouts.
-                if (x.recv_self and x.op != .cget and x.op != .cgeti and x.op != .cset and !isBinOp(x.op)) regs[0] = stack[fp + frame_self];
+                // `cget`, `cset`, `isa`, and `binop_*` arrive here with their own layouts.
+                if (x.recv_self and x.op != .cget and x.op != .cgeti and x.op != .cset and x.op != .isa and !isBinOp(x.op)) regs[0] = stack[fp + frame_self];
 
                 if (x.simple) if (static_target) |target| {
                     const simple_def = target.cast(RMethod).body();
@@ -4832,19 +4951,24 @@ pub const VM = struct {
                     continue :vm opOf(word);
                 };
 
-                const use_mc = static_target == null and !has_refs and !info.flags.is_super;
+                const use_mc = static_target == null and !has_refs and !info.flags.is_super and x.op != .isa;
                 const mc_recv_class = if (use_mc) self.rt.classOf(regs[0]) else Value.absent;
-                const cached_target: ?Value = if (use_mc)
-                    v.iseq.methodSlot0At(x.ci).lookup(mc_recv_class)
+                const cached_hit: ?MethodCache.Hit = if (use_mc)
+                    v.iseq.methodSlot0At(x.ci).lookupWithMissing(mc_recv_class)
                 else
                     null;
 
                 var target: Value = undefined;
                 var def: *RMethodDef = undefined;
+                var missing_id: ?SymbolId = null;
 
-                if (cached_target) |hit| {
-                    target = hit;
-                    def = target.cast(RMethod).body();
+                if (cached_hit) |hit| {
+                    target = hit.target;
+                    if (hit.missing) {
+                        missing_id = info.name;
+                    } else {
+                        def = target.cast(RMethod).body();
+                    }
                 } else {
                     @branchHint(.cold);
                     ec.sp = sp;
@@ -4854,28 +4978,34 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     };
                     if (resolved.reloaded) v.reload(stack[fp + frame_method]);
-                    if (resolved.missing != null) {
-                        const st = self.callSlow(word, x, info, resolved.target, resolved.missing, fp, sp, pc, publish) catch |err| {
-                            try self.intoHandler(err, cursor, entry_sp);
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        };
-                        fp = st.fp;
-                        sp = st.sp;
-                        pc = st.pc;
-                        // Tracing began inside the call.
-                        if (!publish and self.rt.trace_events != 0) {
-                            ec.fp = fp;
-                            ec.sp = sp;
-                            ec.pc = pc;
-                            return error.Respecialize;
-                        }
-                        v.reload(stack[fp + frame_method]);
+                    target = resolved.target;
+                    if (resolved.missing) |mid| {
+                        missing_id = mid;
+                    } else {
+                        def = target.cast(RMethod).body();
+                    }
+                }
+
+                if (missing_id) |mid| {
+                    @branchHint(.cold);
+                    const st = self.callMissingFast(word, x, info, target, mid, fp, sp, pc, publish) catch |err| {
+                        try self.intoHandler(err, cursor, entry_sp);
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
+                    };
+                    fp = st.fp;
+                    sp = st.sp;
+                    pc = st.pc;
+                    // Tracing began inside the call.
+                    if (!publish and self.rt.trace_events != 0) {
+                        ec.fp = fp;
+                        ec.sp = sp;
+                        ec.pc = pc;
+                        return error.Respecialize;
                     }
-                    target = resolved.target;
-                    def = target.cast(RMethod).body();
+                    v.reload(stack[fp + frame_method]);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
 
                 if (info.argc <= lir.max_args and
@@ -5805,7 +5935,7 @@ inline fn returnSavedWord(stack: anytype, sp: *usize, regs: *[lir.total_regs]Val
     if (isBinOp(op)) {
         const b: BinOp = @bitCast(word);
         regs[b.dst] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
-    } else if (op == .cget or op == .cgeti) {
+    } else if (op == .cget or op == .cgeti or op == .isa) {
         const idx: Index = @bitCast(word);
         regs[idx.value] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
     }
@@ -5817,7 +5947,7 @@ noinline fn returnSavedWordCold(stack: [*]const Value, sp_in: usize, regs: *[lir
     const saved: u16 = if (isBinOp(op))
         @truncate(call_word >> 48)
     else switch (op) {
-        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(call_word >> 48),
+        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset, .isa => @truncate(call_word >> 48),
         else => 0,
     };
     returnSavedWord(stack, &sp, regs, call_word, saved);
@@ -5833,7 +5963,7 @@ inline fn savedBefore(words: anytype, pc: usize) u16 {
     const op = opOf(words[pc - 1]);
     if (isBinOp(op)) return @truncate(words[pc - 1] >> 48);
     return switch (op) {
-        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(words[pc - 1] >> 48),
+        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset, .isa => @truncate(words[pc - 1] >> 48),
         else => 0,
     };
 }
@@ -5970,11 +6100,11 @@ fn Views(comptime publish: bool) type {
     };
 }
 
-noinline fn installMethodCache(rt: *Runtime, iseq: *RISeq, ci: u16, recv_class: Value, target: Value, serial: u64) Value {
+noinline fn installMethodCache(rt: *Runtime, iseq: *RISeq, ci: u16, recv_class: Value, target: Value, serial: u64, missing: bool) Value {
     const scope = rt.newScope();
     defer scope.release();
     const held_target = scope.holdRef(target);
-    RMethodCacheTable.install(rt, iseq.method_caches, ci, recv_class, held_target.get(), serial);
+    RMethodCacheTable.install(rt, iseq.method_caches, ci, recv_class, held_target.get(), serial, missing);
     return held_target.get();
 }
 
@@ -5999,7 +6129,7 @@ noinline fn lookupIndexMethodMiss(rt: *Runtime, iseq: *RISeq, ci: u16, recv: Val
         null;
     const mv = builtin orelse rt.findMethodWithCref(recv, name, frame_cref) orelse return .{ .mv = null };
     if (mv.cast(RMethod).visibility == .public and mv.cast(RMethod).body().kind != .zsuper) {
-        return .{ .mv = installMethodCache(rt, iseq, ci, recv_class, mv, pre_serial), .installed = true };
+        return .{ .mv = installMethodCache(rt, iseq, ci, recv_class, mv, pre_serial, false), .installed = true };
     }
     return .{ .mv = mv };
 }
@@ -6691,6 +6821,7 @@ pub const Encoded = union(Op) {
     cset: Index,
     cget: Index,
     cgeti: Index,
+    isa: Index,
     binop: BinOp,
     binopi: BinOp,
     alias: Alias,
@@ -6868,6 +6999,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .cset => .{ .cset = @bitCast(word) },
         .cget => .{ .cget = @bitCast(word) },
         .cgeti => .{ .cgeti = @bitCast(word) },
+        .isa => .{ .isa = @bitCast(word) },
         .binop => .{ .binop = @bitCast(word) },
         .binopi => .{ .binopi = @bitCast(word) },
         .binop_add => .{ .binop_add = @bitCast(word) },
@@ -7577,6 +7709,14 @@ const Pools = struct {
                 .ci = try p.callInfoIndex(.{ .name = "[]", .argc = 2, .self_call = false }),
                 .recv = try p.reg(x.recv),
                 .key = x.imm,
+                .value = try p.reg(x.dst),
+                .saved = x.saved,
+            }),
+            .isa => |x| @bitCast(Index{
+                .op = .isa,
+                .ci = try p.callInfoIndex(.{ .name = if (x.kind_of) "kind_of?" else "is_a?", .argc = 2, .self_call = false }),
+                .recv = try p.reg(x.recv),
+                .key = try p.reg(x.mod),
                 .value = try p.reg(x.dst),
                 .saved = x.saved,
             }),
@@ -8477,6 +8617,11 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
         .cget => |x| .{ .cget = .{ .dst = x.value, .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cgeti => |x| .{ .cgeti = .{ .dst = x.value, .recv = x.recv, .imm = x.key, .saved = x.saved } },
+        .isa => |x| blk: {
+            const info = CallInfo.fromValue(iseq.callInfoAt(x.ci));
+            const name = rt.id2name(info.name);
+            break :blk .{ .isa = .{ .dst = x.value, .recv = x.recv, .mod = x.key, .kind_of = std.mem.eql(u8, name, "kind_of?"), .saved = x.saved } };
+        },
         .binop, .binopi => unreachable,
         inline .binop_add,
         .binop_sub,
@@ -9105,6 +9250,8 @@ test "every instruction survives a trip through the ISeq" {
         .{ .hget = .{ .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cget = .{ .dst = 3, .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cgeti = .{ .dst = 3, .recv = 1, .imm = 7, .saved = 0x8001 } },
+        .{ .isa = .{ .dst = 3, .recv = 1, .mod = 2, .kind_of = false, .saved = 0x8001 } },
+        .{ .isa = .{ .dst = 3, .recv = 1, .mod = 2, .kind_of = true, .saved = 0x8001 } },
         .{ .cset = .{ .recv = 1, .key = 2, .value = 3, .saved = 0x8001 } },
         .{ .binop = .{ .dst = 3, .lhs = 1, .rhs = 2, .kind = .add, .saved = 0x8001 } },
         .{ .binopi = .{ .dst = 3, .lhs = 1, .imm = 42, .kind = .bitand, .saved = 0x8001 } },

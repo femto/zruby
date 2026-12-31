@@ -333,8 +333,9 @@ pub const RMethodCacheEntry = struct {
     recv_class: Value = Value.absent,
     target: Value = Value.absent,
     serial: u64,
+    missing: bool = false,
 
-    pub fn init(rt: *Runtime, recv_class: Value, target: Value, serial: u64) !Value {
+    pub fn init(rt: *Runtime, recv_class: Value, target: Value, serial: u64, missing: bool) !Value {
         const scope = rt.newScope();
         defer scope.release();
         const rc = scope.holdRef(recv_class);
@@ -344,6 +345,7 @@ pub const RMethodCacheEntry = struct {
         obj.* = .{
             .header = .{ .bits = .{ .layout = .method_cache_entry } },
             .serial = serial,
+            .missing = missing,
         };
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.recv_class, rc.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.target, tgt.get());
@@ -351,8 +353,38 @@ pub const RMethodCacheEntry = struct {
     }
 };
 
+pub const RIsACacheEntry = struct {
+    header: ObjectHeader,
+    recv_class: Value = Value.absent,
+    mod: Value = Value.absent,
+    result: Value = Value.qfalse,
+    serial: u64,
+
+    pub fn init(rt: *Runtime, recv_class: Value, mod: Value, result: Value, serial: u64) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const rc = scope.holdRef(recv_class);
+        const m = scope.holdRef(mod);
+        const cell = try rt.heap.allocCell(@sizeOf(RIsACacheEntry));
+        const obj: *RIsACacheEntry = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .isa_cache_entry } },
+            .result = result,
+            .serial = serial,
+        };
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.recv_class, rc.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.mod, m.get());
+        return Value.fromHeapPtr(obj);
+    }
+};
+
 pub const MethodCache = struct {
     pub const width = 4;
+
+    pub const Hit = struct {
+        target: Value,
+        missing: bool,
+    };
 
     // Hot/cold split: `RMethodCacheTable` packs all sites' `Slot0` entries (16 B)
     // contiguously so 4 monomorphic caches fit per 64 B cache line, keeping `Poly`
@@ -372,10 +404,36 @@ pub const MethodCache = struct {
             if (ev == Value.absent) return null;
             const serial = recv_class.cast(RClass).methodSerial();
             const e = ev.cast(RMethodCacheEntry);
-            if (e.recv_class == recv_class and e.serial == serial) {
+            if (e.recv_class == recv_class and e.serial == serial and !e.missing) {
                 const cur = @atomicLoad(u32, &self.hits, .monotonic);
                 @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
                 return e.target;
+            }
+            return null;
+        }
+
+        pub inline fn lookupWithMissing(self: *Slot0, recv_class: Value) ?Hit {
+            const ev = @atomicLoad(Value, &self.entry, .acquire);
+            if (ev == Value.absent) return null;
+            const serial = recv_class.cast(RClass).methodSerial();
+            const e = ev.cast(RMethodCacheEntry);
+            if (e.recv_class == recv_class and e.serial == serial) {
+                const cur = @atomicLoad(u32, &self.hits, .monotonic);
+                @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
+                return .{ .target = e.target, .missing = e.missing };
+            }
+            return null;
+        }
+
+        pub inline fn lookupIsA(self: *Slot0, recv_class: Value, mod: Value) ?Value {
+            const ev = @atomicLoad(Value, &self.entry, .acquire);
+            if (ev == Value.absent) return null;
+            const serial = recv_class.cast(RClass).methodSerial();
+            const e = ev.cast(RIsACacheEntry);
+            if (e.recv_class == recv_class and e.mod == mod and e.serial == serial) {
+                const cur = @atomicLoad(u32, &self.hits, .monotonic);
+                @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
+                return e.result;
             }
             return null;
         }
@@ -397,10 +455,40 @@ pub const MethodCache = struct {
                 const ev = @atomicLoad(Value, &self.entries[i], .acquire);
                 if (ev == Value.absent) return null;
                 const e = ev.cast(RMethodCacheEntry);
-                if (e.recv_class == recv_class and e.serial == serial) {
+                if (e.recv_class == recv_class and e.serial == serial and !e.missing) {
                     const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
                     @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
                     return e.target;
+                }
+            }
+            return null;
+        }
+
+        pub noinline fn lookupWithMissing(self: *Poly, recv_class: Value) ?Hit {
+            const serial = recv_class.cast(RClass).methodSerial();
+            inline for (0..width - 1) |i| {
+                const ev = @atomicLoad(Value, &self.entries[i], .acquire);
+                if (ev == Value.absent) return null;
+                const e = ev.cast(RMethodCacheEntry);
+                if (e.recv_class == recv_class and e.serial == serial) {
+                    const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
+                    @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
+                    return .{ .target = e.target, .missing = e.missing };
+                }
+            }
+            return null;
+        }
+
+        pub noinline fn lookupIsA(self: *Poly, recv_class: Value, mod: Value) ?Value {
+            const serial = recv_class.cast(RClass).methodSerial();
+            inline for (0..width - 1) |i| {
+                const ev = @atomicLoad(Value, &self.entries[i], .acquire);
+                if (ev == Value.absent) return null;
+                const e = ev.cast(RIsACacheEntry);
+                if (e.recv_class == recv_class and e.mod == mod and e.serial == serial) {
+                    const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
+                    @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
+                    return e.result;
                 }
             }
             return null;
@@ -478,7 +566,7 @@ pub const RMethodCacheTable = struct {
         return null;
     }
 
-    pub fn install(rt: *Runtime, table_in: Value, ci: usize, recv_class_in: Value, target_in: Value, serial: u64) void {
+    pub fn install(rt: *Runtime, table_in: Value, ci: usize, recv_class_in: Value, target_in: Value, serial: u64, missing: bool) void {
         if (!table_in.isHeapObject()) return;
         const rc_cls = recv_class_in.cast(RClass);
         // Skip ordinary-object singleton classes so caches don't pin ephemeral objects;
@@ -491,7 +579,38 @@ pub const RMethodCacheTable = struct {
         const scope = rt.newScope();
         defer scope.release();
         const tbl = scope.holdRef(table_in);
-        const entry = RMethodCacheEntry.init(rt, recv_class_in, target_in, serial) catch return;
+        const entry = RMethodCacheEntry.init(rt, recv_class_in, target_in, serial, missing) catch return;
+        const t = tbl.get().cast(RMethodCacheTable);
+        rt.heap.publishRef(tbl.get(), t.entryPtr(ci, slot_idx), entry);
+    }
+
+    fn findInstallIsASlot(self: *RMethodCacheTable, ci: usize, recv_class: Value, mod: Value) ?usize {
+        var stale_slot: ?usize = null;
+        for (0..MethodCache.width) |i| {
+            const ev = @atomicLoad(Value, self.entryPtr(ci, i), .acquire);
+            if (ev == Value.absent) return i;
+            const e = ev.cast(RIsACacheEntry);
+            if (e.recv_class == recv_class and e.mod == mod) return i;
+            if (stale_slot == null and e.recv_class.cast(RClass).methodSerial() != e.serial) {
+                stale_slot = i;
+            }
+        }
+        if (stale_slot) |i| return i;
+        self.coldSlots()[ci].recordOverflow();
+        return null;
+    }
+
+    pub fn installIsA(rt: *Runtime, table_in: Value, ci: usize, recv_class_in: Value, mod_in: Value, result: Value, serial: u64) void {
+        if (!table_in.isHeapObject()) return;
+        const rc_cls = recv_class_in.cast(RClass);
+        if (rc_cls.attached.isHeapObject() and !rc_cls.attached.isClass() and !rc_cls.attached.isModule() and !(rt.ractor_id == 0 and rc_cls.attached == rt.top_self)) return;
+
+        const slot_idx = table_in.cast(RMethodCacheTable).findInstallIsASlot(ci, recv_class_in, mod_in) orelse return;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const tbl = scope.holdRef(table_in);
+        const entry = RIsACacheEntry.init(rt, recv_class_in, mod_in, result, serial) catch return;
         const t = tbl.get().cast(RMethodCacheTable);
         rt.heap.publishRef(tbl.get(), t.entryPtr(ci, slot_idx), entry);
     }

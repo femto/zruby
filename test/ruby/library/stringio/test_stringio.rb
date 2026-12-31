@@ -374,4 +374,14 @@ class TestStringIO < ZRuby::TestCase
     assert_equal "\xEF\xBBa".b, inc.read
   end
 
+  # Puma's IOBuffer relies on this.
+  def test_initialize_returns_the_stringio
+    result = nil
+    klass = Class.new(StringIO) do
+      define_method(:initialize) { |*args| result = super(*args) }
+    end
+    assert_same klass.new, result
+    assert_same klass.new("a"), result
+    assert_same klass.new(+"a", "r+"), result
+  end
 end
