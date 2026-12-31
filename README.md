@@ -616,7 +616,7 @@ end
 
 An instance variable only takes a parameter's type when that assignment is the first write to it, at the top level of `initialize`, and nothing else declares its type.
 
-Arrays take a type argument, and Hashes take two, which are checked on every store:
+Arrays and Sets take a type argument, and Hashes take two, which are checked on every store:
 
 ```ruby
 x = [] #: Array[Integer]
@@ -625,9 +625,12 @@ x << "string" # boom
 counts = Hash.new(0) #: Hash[String, Integer]
 counts["a"] += 1
 counts[:b] = 1 # boom
+
+names = Set.new #: Set[Symbol]
+names << "string" # boom
 ```
 
-An Array or Hash bound with type arguments can't have instance variables.
+An Array, Hash or Set bound with type arguments can't have instance variables.
 
 #### Reading declared types
 
