@@ -923,6 +923,13 @@ pub const VM = struct {
     /// A fatal error's carrier has a backtrace of its own, so this fills in the
     /// exception it carries, as one raised from a native method has none yet.
     fn captureBacktrace(self: *VM, fp0: usize, pc0: usize, extra_v: Value) !void {
+        return self.captureBacktraceWithCallee(fp0, pc0, extra_v, .qnil);
+    }
+
+    /// `captureBacktrace`, topped by a frame for `callee_v`, an ISeq method whose
+    /// arguments failed to bind before its frame was pushed. Ruby reports such an
+    /// ArgumentError from the method's `def` line.
+    fn captureBacktraceWithCallee(self: *VM, fp0: usize, pc0: usize, extra_v: Value, callee_v: Value) !void {
         const skip = self.ec.skip_backtrace_frame;
         self.ec.skip_backtrace_frame = false;
         const target = self.rt.unwrapFatal(self.ec.errinfo);
@@ -932,6 +939,7 @@ pub const VM = struct {
         const scope = self.rt.newScope();
         defer scope.release();
         const extra = scope.holdRef(extra_v);
+        const callee = scope.holdRef(callee_v);
 
         var start_fp = fp0;
         var start_pc = pc0;
@@ -945,7 +953,7 @@ pub const VM = struct {
         }
 
         // Count frames
-        var count: usize = if (extra.get().isHeapObject()) 1 else 0;
+        var count: usize = @as(usize, @intFromBool(extra.get().isHeapObject())) + @intFromBool(callee.get().isHeapObject());
         var f = start_fp;
         while (true) {
             count += 1;
@@ -964,6 +972,15 @@ pub const VM = struct {
 
         // Then fill in the backtrace
         var i: usize = 0;
+        if (callee.get().isHeapObject()) {
+            const code = callee.get();
+            const iseq = method_mod.codeIseq(code);
+            self.rt.heap.writeRef(buf, &slots[0], iseq);
+            self.rt.heap.writeRef(buf, &slots[1], Value.fromInt(0));
+            self.rt.heap.writeRef(buf, &slots[2], Value.fromInt(0));
+            self.rt.heap.writeRef(buf, &slots[3], method_mod.codeBacktraceOwner(code));
+            i += RException.frame_stride;
+        }
         if (extra.get().isHeapObject()) {
             const code = self.ec.stack[start_fp + frame_method];
             const iseq = method_mod.codeIseq(code);
@@ -971,10 +988,10 @@ pub const VM = struct {
                 iseq.cast(RISeq).nodeAt(start_pc) orelse 0
             else
                 0;
-            self.rt.heap.writeRef(buf, &slots[0], iseq);
-            self.rt.heap.writeRef(buf, &slots[1], Value.fromInt(@intCast(start_pc)));
-            self.rt.heap.writeRef(buf, &slots[2], Value.fromInt(@intCast(node_id)));
-            self.rt.heap.writeRef(buf, &slots[3], extra.get());
+            self.rt.heap.writeRef(buf, &slots[i], iseq);
+            self.rt.heap.writeRef(buf, &slots[i + 1], Value.fromInt(@intCast(start_pc)));
+            self.rt.heap.writeRef(buf, &slots[i + 2], Value.fromInt(@intCast(node_id)));
+            self.rt.heap.writeRef(buf, &slots[i + 3], extra.get());
             i += RException.frame_stride;
         }
         f = start_fp;
@@ -3127,6 +3144,9 @@ pub const VM = struct {
         const iseq_cur = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
         cc.bindForCallee(fp, info, iseq_cur.callInfoSlice()[x.ci], &target, &def) catch |err| {
             self.ec.sp = cc.sp;
+            if (err == error.RubyException and def.kind == .iseq) {
+                self.captureBacktraceWithCallee(fp, pc, .qnil, target) catch {};
+            }
             return err;
         };
         sp = cc.sp;

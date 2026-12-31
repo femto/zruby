@@ -1,0 +1,30 @@
+require_relative "../../helper"
+
+# An ArgumentError from binding a method's arguments starts at the method's def
+# line, with the call below it. Action View tells a template's missing or
+# unknown strict local from an ArgumentError raised inside it this way.
+class TestArgumentErrorBacktrace < ZRuby::TestCase
+  def keywords(a,
+               b:)
+    a
+  end
+
+  def optional(a, b = 1) = a
+
+  def top_two
+    yield
+  rescue ArgumentError => e
+    top, below = e.backtrace_locations
+    [top.lineno, top.label, below.lineno]
+  end
+
+  def test_missing_and_unknown_keywords
+    assert_equal [7, "TestArgumentErrorBacktrace#keywords", __LINE__], top_two { keywords(1) }
+    assert_equal [7, "TestArgumentErrorBacktrace#keywords", __LINE__], top_two { keywords(1, b: 1, c: 2) }
+  end
+
+  def test_wrong_number_of_arguments
+    assert_equal [12, "TestArgumentErrorBacktrace#optional", __LINE__], top_two { optional }
+    assert_equal [12, "TestArgumentErrorBacktrace#optional", __LINE__], top_two { public_send(:optional, 1, 2, 3) }
+  end
+end
