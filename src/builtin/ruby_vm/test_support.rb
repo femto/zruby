@@ -25,6 +25,12 @@ module RubyVM
     end
 
     # @frozen
+    #: (Array[untyped] | Hash | Set) -> Symbol
+    def self.element_kind(collection)
+      Primitive.rb_test_element_kind(collection)
+    end
+
+    # @frozen
     #: (Hash, Integer) -> untyped
     def self.hash_entry_key(hash, index)
       Primitive.rb_hash_entry_key(hash, index)

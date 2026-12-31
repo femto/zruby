@@ -75,6 +75,36 @@ class TestPush < ZRuby::TestCase
     end
   end
 
+  # Once an element is in, a later one of the same kind is let in without the full check.
+  def test_typed_collections_still_reject_after_a_match
+    {
+      "a = [1] #: Array[Integer]" => ["a << 'x'", "a[0] = 'x'", "a << nil", "a << 1.5", "a.concat(['x'])"],
+      "a = ['s'] #: Array[String]" => ["a << 1", "a[0] = :s"],
+      "class S < String; end; a = [S.new('s')] #: Array[S]" => ["a << 's'", "a[0] = 's'"],
+      "a = {1 => 's'} #: Hash[Integer, String]" => ["a[2] = 2", "a['s'] = 's'", "a[1] = nil"]
+    }.each do |setup, bad|
+      bad.each do |code|
+        out = IO.popen([RbConfig.ruby, "-e", "#{setup}\np a.size\n#{code}\np :unreached"], err: [:child, :out], &:read)
+        assert out.start_with?("1\n"), "#{setup}: #{out}"
+        assert_match(/expected .+, got /, out)
+        refute out.include?("unreached"), "#{setup}; #{code}: #{out}"
+      end
+    end
+  end
+
+  def test_typed_collections_take_every_value_of_their_type
+    ints = [1] #: Array[Integer]
+    ints << 2**70 << -5
+    ints[0] = 2**40
+    assert_equal [2**40, 2**70, -5], ints
+    floats = [1.5] #: Array[Float]
+    floats << 1e300 << 0.0
+    assert_equal [1.5, 1e300, 0.0], floats
+    maybe = [1] #: Array[Integer?]
+    maybe << nil << 2
+    assert_equal [1, nil, 2], maybe
+  end
+
   def test_redefining_push_replaces_the_overload
     script = <<~RUBY
       def go(a) = a.push(1)

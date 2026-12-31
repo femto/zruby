@@ -6,7 +6,7 @@
 //!  +----------+-----+--+--+--+----------------+----------------+----------+----------+
 //!  | capacity | lay |O |C |F |  shape.id (19) |  payload (16)  |  flags   |  layout  |
 //!  +----------+-----+--+--+--+----------------+----------------+----------+----------+
-//!  \_______________ shape (32) _______________/   (unused: 0)  (see below)   .array
+//!  \_______________ shape (32) _______________/   ElementKind   (see below)   .array
 //!
 //!   O = has_object_id   C = complex   F = frozen   lay = FieldLayout (2b)
 //!
@@ -44,6 +44,7 @@ const Value = @import("value.zig").Value;
 const RNumeric = @import("numeric.zig").RNumeric;
 const object = @import("object.zig");
 const ObjectHeader = object.ObjectHeader;
+const ElementKind = object.ElementKind;
 const Gc = @import("gc.zig").Gc;
 const Heap = @import("heap.zig").Heap;
 const runtime = @import("runtime.zig");
@@ -164,6 +165,7 @@ pub const RArray = struct {
             const arr = out.cast(Self);
             arr.start = @intCast(src.ptr().start + first);
             arr.count = @intCast(count);
+            arr.noteKind(src.ptr().elementKind());
             object.setSharedBuffer(out, true);
             // A frozen source is never written, and another Ractor may be reading it.
             if (!src.get().isFrozen()) object.setSharedBuffer(src.get(), true);
@@ -302,6 +304,7 @@ pub const RArray = struct {
         for (dst_slots, src_slots) |*slot, val| {
             rt.heap.writeRef(dst_buf_val, slot, val);
         }
+        dst.ptr().noteKind(src.ptr().elementKind());
         dst.ptr().setLen(old_len + count);
         return dst.get();
     }
@@ -348,6 +351,7 @@ pub const RArray = struct {
         for (dst_slots[a_len..total], b_slots) |*slot, val| {
             rt.heap.writeRef(dst_buf_val, slot, val);
         }
+        out.noteKind(lhs.ptr().elementKind().join(rhs.ptr().elementKind()));
         out.setLen(total);
         return out_v;
     }
@@ -645,9 +649,27 @@ pub const RArray = struct {
         return self.buffer().items()[self.start + idx];
     }
 
+    pub inline fn elementKind(self: *const RArray) ElementKind {
+        return self.header.bits.payload.array.elements;
+    }
+
+    inline fn setKind(self: *RArray, kind: ElementKind) void {
+        if (kind != self.elementKind()) object.elementKindByte(&self.header).* = kind;
+    }
+
+    /// Every write of an element has to go through this or `noteKind`.
+    inline fn noteElement(self: *RArray, v: Value) void {
+        if (!self.elementKind().holds(v)) self.setKind(self.elementKind().widened(v));
+    }
+
+    inline fn noteKind(self: *RArray, kind: ElementKind) void {
+        self.setKind(self.elementKind().join(kind));
+    }
+
     /// Every slot before the new end must be initialized: the collector traces them.
     inline fn setLen(self: *RArray, n: usize) void {
         self.count = @intCast(n);
+        if (n == 0) self.setKind(.empty);
         if (!self.isShared()) self.buffer().len = self.start + n;
     }
 
@@ -662,7 +684,7 @@ pub const RArray = struct {
         const survivors = self.len() - n;
         if (self.isShared()) {
             self.start += @intCast(n);
-            self.count = @intCast(survivors);
+            self.setLen(survivors);
             return;
         }
         const live = self.mutSlice();
@@ -694,15 +716,27 @@ pub const RArray = struct {
     fn prepend(self: *RArray, heap: *Heap, vals: []const Value) void {
         const n = self.len();
         self.start -= @intCast(vals.len);
-        for (self.slots()[0..vals.len], vals) |*slot, v| heap.writeRef(self.buf, slot, v);
+        for (self.slots()[0..vals.len], vals) |*slot, v| {
+            heap.writeRef(self.buf, slot, v);
+            self.noteElement(v);
+        }
         self.setLen(n + vals.len);
     }
 
     /// A fatal `TypeError` when `v` isn't of the type this Array is bound with.
     /// Allocates only to raise.
     inline fn checkElement(self: *const RArray, rt: *Runtime, v: Value) Error!void {
-        if (self.header.shape().id == .root) return;
+        if (self.takes(rt, v)) return;
         return self.checkElementTyped(rt, v);
+    }
+
+    /// Whether `v` is quickly known to fit the type this Array is bound with, if any.
+    /// False only means that `checkElementTyped` has to decide.
+    pub inline fn takes(self: *const RArray, rt: *const Runtime, v: Value) bool {
+        const id = self.header.shape().id;
+        if (id == .root or self.elementKind().provesType(v)) return true;
+        const atoms = rt.shared.shapes.boundAtoms(id, 1) orelse return false;
+        return object.TypeSet.atomIn(v, atoms[0]);
     }
 
     /// Off the root shape: bound, or unbound with ivars or declarations of its own.
@@ -745,6 +779,7 @@ pub const RArray = struct {
         const end = @as(usize, self.start) + self.count;
         if (end >= buf.cap or self.isShared()) return false;
         heap.writeRef(self.buf, &buf.items()[end], v);
+        self.noteElement(v);
         self.count += 1;
         buf.len = end + 1;
         return true;
@@ -754,6 +789,7 @@ pub const RArray = struct {
     pub inline fn storeInPlace(self: *RArray, heap: *Heap, idx: usize, v: Value) bool {
         if (idx >= self.count or self.isShared()) return false;
         heap.writeRef(self.buf, &self.buffer().items()[self.start + idx], v);
+        self.noteElement(v);
         return true;
     }
 
@@ -762,8 +798,12 @@ pub const RArray = struct {
         const n = self.len();
         const all = self.slots();
         // nil is an immediate, so the gap needs no write barrier.
-        if (idx > n) @memset(all[n..idx], Value.qnil);
+        if (idx > n) {
+            @memset(all[n..idx], Value.qnil);
+            self.noteElement(Value.qnil);
+        }
         heap.writeRef(self.buf, &all[idx], v);
+        self.noteElement(v);
         if (idx >= n) self.setLen(idx + 1);
     }
 
@@ -900,6 +940,7 @@ pub const RArray = struct {
             const new_len = start_u + repl_len;
             try arr.ptr().ensureCapacity(rt, new_len);
             @memset(arr.ptr().slots()[old_len..start_u], Value.qnil);
+            arr.ptr().noteElement(Value.qnil);
             arr.ptr().writeSlice(rt.heap, start_u, repl_arr.get(), hv.get());
             arr.ptr().setLen(new_len);
         } else {
@@ -911,6 +952,7 @@ pub const RArray = struct {
             if (tail_len > 0 and repl_len != del_len) {
                 moveSlots(rt.heap, all[start_u + repl_len ..][0..tail_len], all[start_u + del_len ..][0..tail_len]);
             }
+            if (del_len == old_len) arr.ptr().setKind(.empty);
             arr.ptr().writeSlice(rt.heap, start_u, repl_arr.get(), hv.get());
             if (new_len < old_len) @memset(all[new_len..old_len], Value.qnil);
             arr.ptr().setLen(new_len);
@@ -924,8 +966,10 @@ pub const RArray = struct {
         if (repl_arr.isLayout(.array)) {
             const repl = repl_arr.cast(RArray).slice();
             for (dst[0..repl.len], repl) |*slot, elem| heap.writeRef(self.buf, slot, elem);
+            self.noteKind(repl_arr.cast(RArray).elementKind());
         } else {
             heap.writeRef(self.buf, &dst[0], single);
+            self.noteElement(single);
         }
     }
 

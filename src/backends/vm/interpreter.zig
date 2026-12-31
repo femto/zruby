@@ -3882,7 +3882,7 @@ pub const VM = struct {
                 const r0 = regs[x.recv];
                 const k0 = regs[x.key];
                 const v0 = regs[x.value];
-                if (k0.isFixnum() and r0.isExactArray() and !r0.isFrozen() and r0.header().shape().id == .root) {
+                if (k0.isFixnum() and r0.isExactArray() and !r0.isFrozen() and r0.cast(RArray).takes(self.rt, v0)) {
                     const idx = k0.toInt();
                     if (idx >= 0) {
                         if (r0.cast(RArray).storeInPlace(self.rt.heap, @intCast(idx), v0)) {
@@ -4109,7 +4109,7 @@ pub const VM = struct {
                         }
                     }
                 } else if (comptime op == .binopi_shl) {
-                    if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
+                    if (lhs.isExactArray() and !lhs.isFrozen() and lhs.cast(RArray).takes(self.rt, Value.fromInt(x.rhs))) {
                         if (lhs.cast(RArray).pushInRoom(self.rt.heap, Value.fromInt(x.rhs))) {
                             regs[x.dst] = lhs;
                             pc += 1;
@@ -6134,10 +6134,10 @@ pub const Index = bitpack struct(u64) { op: Op, ci: u16, recv: u8, key: u8, valu
 /// the `call` handler on this same word.
 pub const BinOp = bitpack struct(u64) { op: Op, ci: u16, dst: u8, lhs: u8, rhs: u8, saved: u16 = 0 };
 
-/// Whether `ary` had room for `val` and nothing to check first: it isn't frozen, and a
-/// root shape has no declared element type.
+/// Whether `ary` had room for `val` and nothing to check first: it isn't frozen, and any
+/// element type it declares is one `val` is known to be.
 inline fn pushInPlace(rt: *Runtime, ary: Value, val: Value) bool {
-    if (ary.isFrozen() or ary.header().shape().id != .root) return false;
+    if (ary.isFrozen() or !ary.cast(RArray).takes(rt, val)) return false;
     return ary.cast(RArray).pushInRoom(rt.heap, val);
 }
 
