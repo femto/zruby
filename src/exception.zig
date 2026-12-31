@@ -263,7 +263,10 @@ pub const RException = struct {
         const explicit_cause = if (has_cause.isTruthy()) cause else Value.qundef;
         try setupCause(rt, held_exc.get(), explicit_cause, is_bare_reraise.isTruthy());
         rt.ec().errinfo = held_exc.get();
-        rt.ec().skip_backtrace_frame = skip_frame.isTruthy();
+        // An `ensure` passes a throw or a break on through here, and those never
+        // capture a backtrace to spend the skip on: left set, it would cost the
+        // next exception its top frame.
+        rt.ec().skip_backtrace_frame = skip_frame.isTruthy() and !isInternalException(rt, held_exc.get());
         if (rt.trace_events != 0) rt.ec().trace.raised = true;
         return error.RubyException;
     }
