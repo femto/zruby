@@ -169,6 +169,10 @@ pub const Gc = struct {
         mmtk.forceGc(mutatorOf(heap));
     }
 
+    pub fn setStress(self: *Gc, _: *Heap, on: bool) void {
+        @atomicStore(bool, &self.gc_stress, on, .monotonic);
+    }
+
     /// A no-op, not a collection: MMTk decides when to trace, and the Zig collector's
     /// `collect` is a call the *caller* makes with roots in hand — which under this
     /// backend would be asking MMTk to do what it already does at allocation. Kept so
