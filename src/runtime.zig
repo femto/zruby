@@ -273,8 +273,66 @@ pub const Runtime = struct {
     /// there is a caller that notices.
     pub const Constant = struct { name: SymbolId, value: Value };
 
+    /// Per-Ractor direct-mapped positive + negative cache for `findInstanceMethod`.
+    /// Entries are validated by `RClass.methodSerial()` and cleared on GC in
+    /// `forEachRoot` so dead classes are never pinned and moved pointers never go stale.
+    pub const MethodLookupCache = struct {
+        pub const size = 512;
+        pub const mask = size - 1;
+
+        pub const Entry = struct {
+            class: Value = Value.absent,
+            method: Value = Value.absent,
+            serial: u64 = 0,
+            id: SymbolId = @fromBackingInt(@intCast(0)),
+        };
+
+        entries: ?*[size]Entry = null,
+
+        inline fn slot(class: Value, id: SymbolId) usize {
+            const h = ((@as(u64, class.raw()) >> 3) *% 0x9e3779b97f4a7c15) ^ @as(u64, @backingInt(id));
+            return @intCast((h ^ (h >> 16)) & mask);
+        }
+
+        pub inline fn get(self: *const MethodLookupCache, class: Value, id: SymbolId) ?Value {
+            const table = self.entries orelse return null;
+            const e = &table[slot(class, id)];
+            if (e.class == class and e.id == id and e.serial == class.cast(RClass).methodSerial()) {
+                return e.method;
+            }
+            return null;
+        }
+
+        pub fn put(self: *MethodLookupCache, mem: std.mem.Allocator, class: Value, id: SymbolId, serial: u64, method: ?Value) void {
+            const table = self.entries orelse blk: {
+                const t = mem.create([size]Entry) catch return;
+                @memset(t, .{});
+                self.entries = t;
+                break :blk t;
+            };
+            table[slot(class, id)] = .{
+                .class = class,
+                .method = method orelse Value.absent,
+                .serial = serial,
+                .id = id,
+            };
+        }
+
+        pub fn clear(self: *MethodLookupCache) void {
+            if (self.entries) |t| @memset(t, .{});
+        }
+
+        pub fn deinit(self: *MethodLookupCache, mem: std.mem.Allocator) void {
+            if (self.entries) |t| {
+                mem.destroy(t);
+                self.entries = null;
+            }
+        }
+    };
+
     mem: std.mem.Allocator,
     heap: *Heap,
+    method_lookup_cache: MethodLookupCache = .{},
     booting: bool = true,
     /// Builtin methods defined while booting with no signature, as `Class#method`.
     unsigned_builtins: std.ArrayList([]const u8) = .empty,
@@ -504,6 +562,7 @@ pub const Runtime = struct {
         const heap = self.heap;
         self.* = parent.*;
         self.heap = heap;
+        self.method_lookup_cache = .{};
         self.vm = undefined;
         self.ractor_id = parent.shared.next_ractor_id.fetchAdd(1, .monotonic);
         self.scheduler = .{ .preemption = parent.scheduler.preemption };
@@ -3530,12 +3589,26 @@ pub const Runtime = struct {
     /// Look up an *instance* method by name, starting from `class` itself (not its
     /// metaclass) and walking `super`. This is the table `def` writes into and the one
     /// `private :foo` re-tags — distinct from `findMethod`, which starts at `classOf`.
-    pub fn findInstanceMethod(_: *Runtime, class: Value, id: SymbolId) ?Value {
-        const mv = lookupInstanceMethod(class, id) orelse return null;
-        return if (mv == .qundef) null else mv;
+    pub fn findInstanceMethod(self: *Runtime, class: Value, id: SymbolId) ?Value {
+        const cacheable = !self.booting and class.isHeapObject() and !class.isIClass();
+        if (cacheable) {
+            if (self.method_lookup_cache.get(class, id)) |cached| {
+                return if (cached == Value.absent) null else cached;
+            }
+        }
+        const pre_serial = if (cacheable) class.cast(RClass).methodSerial() else 0;
+        const mv = lookupInstanceMethod(class, id);
+        const result = if (mv != null and mv.? != .qundef) mv.? else null;
+        if (cacheable) {
+            self.method_lookup_cache.put(self.mem, class, id, pre_serial, result);
+        }
+        return result;
     }
 
-    pub fn findInstanceMethodWithCref(_: *Runtime, class: Value, id: SymbolId, cref: Value, skip_def: ?Value) ?Value {
+    pub fn findInstanceMethodWithCref(self: *Runtime, class: Value, id: SymbolId, cref: Value, skip_def: ?Value) ?Value {
+        if (!cref.isCref() or !cref.cast(RCRef).has_refinements) {
+            return self.findInstanceMethod(class, id);
+        }
         const mv = lookupInstanceMethodWithCref(class, id, cref, skip_def) orelse return null;
         return if (mv == .qundef) null else mv;
     }
@@ -5212,6 +5285,7 @@ pub const Runtime = struct {
         }
         // The per-thread handle stacks are scanned via each thread's `scanRoots`; the
         // main thread exists from `makeMainThread` on, so there is no separate default.
+        self.method_lookup_cache.clear();
     }
 
     pub fn gc(self: *Runtime) *Gc {
@@ -5269,6 +5343,7 @@ pub const Runtime = struct {
     }
 
     pub fn destroy(self: *Runtime) void {
+        self.method_lookup_cache.deinit(self.mem);
         self.mem.destroy(self.vm);
         self.heap.deinit(self.mem);
         self.mem.destroy(self);

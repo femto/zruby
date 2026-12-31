@@ -105,11 +105,8 @@ pub const RString = extern struct {
         defer scope.release();
         const recv_h = scope.holdRef(recv);
         const other_h = scope.holdRef(other);
-        const id_to_str = try rt.intern("to_str");
-        const resp = try object.RObject.objRespondTo(rt, other_h.get(), rt.id2sym(id_to_str));
-        if (!resp.isTruthy()) return Value.qfalse;
-        const id_eq = try rt.intern("==");
-        const res = try rt.funcall(other_h.get(), id_eq, &.{recv_h.get()});
+        if (!try object.RObject.respondToCheckedId(rt, other_h.get(), .to_str, false)) return Value.qfalse;
+        const res = try rt.funcall(other_h.get(), .@"==", &.{recv_h.get()});
         return Value.fromBool(res.isTruthy());
     }
 

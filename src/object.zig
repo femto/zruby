@@ -1175,6 +1175,9 @@ pub const RObject = struct {
 
     /// `respond_to?(name)` and `Primitive.rb_respond_to(obj, name)`.
     pub fn objRespondTo(rt: *Runtime, recv: Value, name: Value) Error!Value {
+        if (name.trySymbolId()) |id| {
+            return Value.fromBool(try respondToCheckedId(rt, recv, id, false));
+        }
         return respondToChecked(rt, recv, name, false);
     }
 
@@ -1186,6 +1189,9 @@ pub const RObject = struct {
     }
 
     pub fn checkRespondTo(rt: *Runtime, recv: Value, name: Value) Error!bool {
+        if (name.trySymbolId()) |id| {
+            return respondToCheckedId(rt, recv, id, true);
+        }
         return (try respondToChecked(rt, recv, name, true)).isTruthy();
     }
 
@@ -1249,21 +1255,36 @@ pub const RObject = struct {
         };
     }
 
-    fn respondToChecked(rt: *Runtime, recv: Value, name: Value, include_all: bool) Error!Value {
-        const scope = rt.newScope();
-        defer scope.release();
-        const obj = scope.holdRef(recv);
-        const nm = scope.holdRef(name);
-        const id_rt = try rt.intern("respond_to?");
-        if (rt.findMethod(obj.get(), id_rt)) |mv| {
+    pub fn respondToCheckedId(rt: *Runtime, recv: Value, id: SymbolId, include_all: bool) Error!bool {
+        if (rt.findMethod(recv, .@"respond_to?")) |mv| {
             const m = mv.cast(RMethod);
             if (m.iseq != Value.absent or m.owner != rt.mKernel) {
                 const ar = m.def.cast(RMethodDef).arity();
                 const two = include_all and (ar.has_rest or ar.required + ar.optional + ar.post >= 2);
                 const res = if (two)
-                    try rt.dispatch(id_rt, obj.get(), &.{ nm.get(), Value.qtrue })
+                    try rt.dispatchEntry(mv, .@"respond_to?", recv, &.{ rt.id2sym(id), Value.qtrue })
                 else
-                    try rt.dispatch(id_rt, obj.get(), &.{nm.get()});
+                    try rt.dispatchEntry(mv, .@"respond_to?", recv, &.{rt.id2sym(id)});
+                return res.isTruthy();
+            }
+        }
+        return respondToId(rt, recv, id, include_all);
+    }
+
+    fn respondToChecked(rt: *Runtime, recv: Value, name: Value, include_all: bool) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const obj = scope.holdRef(recv);
+        const nm = scope.holdRef(name);
+        if (rt.findMethod(obj.get(), .@"respond_to?")) |mv| {
+            const m = mv.cast(RMethod);
+            if (m.iseq != Value.absent or m.owner != rt.mKernel) {
+                const ar = m.def.cast(RMethodDef).arity();
+                const two = include_all and (ar.has_rest or ar.required + ar.optional + ar.post >= 2);
+                const res = if (two)
+                    try rt.dispatchEntry(mv, .@"respond_to?", obj.get(), &.{ nm.get(), Value.qtrue })
+                else
+                    try rt.dispatchEntry(mv, .@"respond_to?", obj.get(), &.{nm.get()});
                 return Value.fromBool(res.isTruthy());
             }
         }
@@ -1274,7 +1295,27 @@ pub const RObject = struct {
     fn objRespondToRuby(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
         if (args.len < 1 or args.len > 2) return rt.raiseArityRange(args.len, 1, 2);
         const include_all = args.len == 2 and args[1].isTruthy();
+        if (args[0].trySymbolId()) |id| {
+            return Value.fromBool(try respondToId(rt, recv, id, include_all));
+        }
         return Value.fromBool(try respondTo(rt, recv, args[0], include_all));
+    }
+
+    pub fn respondToId(rt: *Runtime, recv: Value, id: SymbolId, include_all: bool) Error!bool {
+        if (rt.findMethodWithCref(recv, id, rt.currentCref())) |found| {
+            var zsuper_visi: ?RMethod.Visibility = null;
+            if (rt.resolveZSuperVisi(rt.classOf(recv), found, &zsuper_visi)) |resolved| {
+                if (include_all) return true;
+                const visi = zsuper_visi orelse resolved.cast(RMethod).visibility;
+                if (visi == .public) return true;
+            }
+        }
+        if (rt.findMethod(recv, .@"respond_to_missing?")) |rtm| {
+            if (rtm.cast(RMethod).builtin and rtm.cast(RMethod).owner == rt.mKernel) return false;
+            const res = try rt.dispatchEntry(rtm, .@"respond_to_missing?", recv, &.{ rt.id2sym(id), Value.fromBool(include_all) });
+            return res.isTruthy();
+        }
+        return false;
     }
 
     pub fn respondTo(rt: *Runtime, recv: Value, name: Value, include_all: bool) Error!bool {
@@ -1292,9 +1333,9 @@ pub const RObject = struct {
                 }
             }
         }
-        const id_rtm = try rt.intern("respond_to_missing?");
-        if (rt.findMethod(obj.get(), id_rtm) != null) {
-            const res = try rt.dispatch(id_rtm, obj.get(), &.{ sym.get(), Value.fromBool(include_all) });
+        if (rt.findMethod(obj.get(), .@"respond_to_missing?")) |rtm| {
+            if (rtm.cast(RMethod).builtin and rtm.cast(RMethod).owner == rt.mKernel) return false;
+            const res = try rt.dispatchEntry(rtm, .@"respond_to_missing?", obj.get(), &.{ sym.get(), Value.fromBool(include_all) });
             return res.isTruthy();
         }
         return false;

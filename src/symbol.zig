@@ -88,7 +88,9 @@ pub const SymbolId = enum(u32) {
     initialize_clone,
     initialize_copy,
     initialize_dup,
+    @"respond_to?",
     @"respond_to_missing?",
+    to_str,
 
     // Implicit `it` parameter
     it,
@@ -111,7 +113,7 @@ pub const SymbolId = enum(u32) {
     // Virtual globals (no slot in `shared.global_variables`)
     // Last, so only the first needs a value: it carries the global kind, and the
     // rest count up from it. The number is how many names come before.
-    @"$!" = global_kind_bits | 29,
+    @"$!" = global_kind_bits | 31,
     @"$@",
     @"$~",
     @"$&",
