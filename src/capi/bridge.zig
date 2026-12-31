@@ -1261,25 +1261,9 @@ pub export fn rb_keyword_given_p() callconv(.c) c_int {
 // Method Dispatch & Control Flow
 // ============================================================================
 
-/// Room for `n` arguments on the VM stack, where the collector finds them and updates
-/// them. The caller fills them before allocating, and restores `sp`.
-fn stageArgs(rt: *Runtime, n: usize) Error![]Value {
-    const ec = rt.ec();
-    if (n > ec.stack.len - ec.sp) return rt.raiseWith(rt.eSystemStackError, "stack level too deep");
-    defer ec.sp += n;
-    return ec.stack[ec.sp..][0..n];
-}
-
 fn stageCArgs(rt: *Runtime, c_args: []const usize) Error![]Value {
-    const args = try stageArgs(rt, c_args.len);
+    const args = try rt.stageArgs(c_args.len);
     for (args, c_args) |*arg, c_arg| arg.* = toVal(rt, c_arg);
-    return args;
-}
-
-fn stageArray(rt: *Runtime, ary: Value) Error![]Value {
-    const items = ary.cast(RArray).slice();
-    const args = try stageArgs(rt, items.len);
-    @memcpy(args, items);
     return args;
 }
 
@@ -1288,13 +1272,6 @@ fn dispatchCArgs(rt: *Runtime, id: SymbolId, recv: Value, c_args: []const usize,
     const sp = rt.ec().sp;
     defer rt.ec().sp = sp;
     return rt.dispatchWithBlock(id, recv, try stageCArgs(rt, c_args), blk);
-}
-
-/// Calls `recv.id(*ary, &blk)`.
-fn dispatchArray(rt: *Runtime, id: SymbolId, recv: Value, ary: Value, blk: Value) Error!Value {
-    const sp = rt.ec().sp;
-    defer rt.ec().sp = sp;
-    return rt.dispatchWithBlock(id, recv, try stageArray(rt, ary), blk);
 }
 
 fn callBlockCArgs(rt: *Runtime, blk: Value, c_args: []const usize) Error!Value {
@@ -1306,7 +1283,7 @@ fn callBlockCArgs(rt: *Runtime, blk: Value, c_args: []const usize) Error!Value {
 fn callBlockArray(rt: *Runtime, blk: Value, ary: Value) Error!Value {
     const sp = rt.ec().sp;
     defer rt.ec().sp = sp;
-    return rt.vm.callBlock(blk, try stageArray(rt, ary));
+    return rt.vm.callBlock(blk, try rt.stageArray(ary));
 }
 
 fn callSuperCArgs(rt: *Runtime, entry: Value, id: SymbolId, recv: Value, c_args: []const usize, blk: Value) Error!Value {
@@ -1320,7 +1297,7 @@ fn toEnumCArgs(rt: *Runtime, obj: Value, meth: Value, c_args: []const usize) Err
     const to_enum = try rt.intern("to_enum");
     const sp = rt.ec().sp;
     defer rt.ec().sp = sp;
-    const args = try stageArgs(rt, c_args.len + 1);
+    const args = try rt.stageArgs(c_args.len + 1);
     args[0] = meth;
     for (args[1..], c_args) |*arg, c_arg| arg.* = toVal(rt, c_arg);
     return rt.dispatch(to_enum, obj, args);
@@ -4127,7 +4104,7 @@ fn blockCallInCatch(_: usize, c_call: usize, _: c_int, _: ?[*]const usize, _: us
     else
         parts[3]);
     const p = call.get().cast(RArray).slice();
-    return toC(rt, unwrap(rt, dispatchArray(rt, cIdToSymId(rt, @intCast(p[1].toInt())), p[0], p[2], blk.get())));
+    return toC(rt, unwrap(rt, rt.dispatchArray(cIdToSymId(rt, @intCast(p[1].toInt())), p[0], p[2], blk.get())));
 }
 
 /// `rb_iter_break_value`: leave the innermost `rb_block_call` with `val`.
@@ -4389,7 +4366,7 @@ fn defineStruct(rt: *Runtime, name: ?[*:0]const u8, members: []const [*:0]const 
     const first: usize = @intFromBool(name != null);
     // On the VM stack, where the collector updates them: interning can allocate, and
     // a dynamic symbol can move.
-    const args = try stageArgs(rt, first + members.len);
+    const args = try rt.stageArgs(first + members.len);
     @memset(args, .qnil);
     if (name) |n| args[0] = try rt.newString(std.mem.span(n));
     for (members, args[first..]) |m, *arg| arg.* = rt.id2sym(try rt.intern(std.mem.span(m)));
