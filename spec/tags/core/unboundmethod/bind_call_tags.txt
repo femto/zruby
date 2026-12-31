@@ -1,2 +1,1 @@
-fails:UnboundMethod#bind_call binds and calls a Kernel method retrieved from Object on BasicObject
 fails:UnboundMethod#bind_call allows calling super for module methods bound to hierarchies that do not already have that module
