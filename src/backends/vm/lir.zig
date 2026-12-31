@@ -63,10 +63,28 @@ pub const Frame = struct {
     preserved: []const Reg,
 };
 
-pub const BlockOp = struct {
-    dst: Reg,
-    src: Reg,
+pub const Location = union(enum) {
+    vreg: u32,
+    preg: Reg,
+    slot: Slot,
+
+    pub fn fromReg(r: Reg) Location {
+        return .{ .preg = r };
+    }
+
+    pub fn eql(a: Location, b: Location) bool {
+        return std.meta.eql(a, b);
+    }
 };
+
+pub fn BlockOpOf(comptime R: type) type {
+    return struct {
+        dst: R,
+        src: R,
+    };
+}
+
+pub const BlockOp = BlockOpOf(Reg);
 
 pub const Immediate = union(enum) {
     imm: Value,
@@ -215,471 +233,549 @@ pub const BinOpKind = enum(u4) {
     }
 };
 
-pub const GlobalRead = struct { dst: Reg, name: []const u8 };
+pub fn GlobalReadOf(comptime R: type) type {
+    return struct { dst: R, name: []const u8 };
+}
 
-pub const LirInsn = union(enum) {
-    alen: struct { dst: Reg, src: Reg },
-    ldrealcls: struct { dst: Reg, src: Reg },
-    mov: struct { dst: Reg, src: Reg },
-    ldrslot: struct { dst: Reg, slot: Slot },
-    strslot: struct { slot: Slot, src: Reg },
-    ldrcref: struct { dst: Reg },
-    ldrself: struct { dst: Reg },
-    ldrfrozencore: struct { dst: Reg },
-    ldrrootcbase: struct { dst: Reg },
-    ldrblock: struct { dst: Reg, maybe_bmethod: bool = false },
+pub const GlobalRead = GlobalReadOf(Reg);
 
-    ldrimm: struct { dst: Reg, val: Immediate },
-    dup: struct { dst: Reg, src: Reg, layout: object.Layout },
-    toregexp: struct { dst: Reg, src: Reg, options: regexp.Options, enc: ?encoding.Enc = null },
-    anytostring: struct { dst: Reg, recv: Reg, str: Reg },
-    concatstring: struct { dst: Reg, lhs: Reg, rhs: Reg, ascii_enc: ?encoding.Enc = null },
-    ldrsym: struct { dst: Reg, name: []const u8 },
-    ldrconst: struct { dst: Reg, owner: Reg, name: []const u8 },
-    defined: struct { dst: Reg, on: Reg, caller: Reg, what: []const u8, kind: ir.DefinedKind },
-    strconst: struct { owner: Reg, name: []const u8, src: Reg },
-    ldrcbase: struct { dst: Reg, cref: Reg },
-    tst: struct { dst: Reg, src: Reg },
-    gte: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    gt: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    lte: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    lt: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    not: struct { dst: Reg, src: Reg },
-    intern: struct { dst: Reg, src: Reg },
-    allocate: struct { dst: Reg, src: Reg },
-    eql: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    istype: struct { dst: Reg, src: Reg, class: ?Reg = null, types: object.TypeSet },
-    isbuiltin: struct { dst: Reg, recv: Reg, name: []const u8, owner: ir.BuiltinOwner },
-    bindtype: struct { obj: Reg, class: ?Reg = null, atoms: object.TypeSet, index: u8, count: u8 },
-    checktype: struct { dst: Reg, src: Reg, types: object.TypeSet },
-    checkcmp: struct { dst: Reg, src: Reg, lhs: Reg, rhs: Reg },
-    checkenc: struct { dst: Reg, src: Reg, other: Reg },
-    checkdecl: struct { dst: Reg, src: Reg, class: ?Reg, bound_type: ?Reg = null, types: object.TypeSet },
-    add: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    sub: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    mul: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    div: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    mod: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    bitand: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    bitor: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    bitxor: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    shl: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    shr: struct { dst: Reg, lhs: Reg, rhs: Reg },
-    satadd: struct { dst: Reg, src: Reg, imm: i16 },
-    addi: struct { dst: Reg, src: Reg, imm: i16 },
-    subi: struct { dst: Reg, src: Reg, imm: i16 },
-    fixsign: struct { dst: Reg, src: Reg },
-    defmethod: struct { name: []const u8, child: u16 },
-    defsmethod: struct { recv: Reg, cref: Reg, name: []const u8, child: u16 },
-    defmodule: struct { cbase: Reg, cref: Reg, name: []const u8, child: u16 },
-    defclass: struct { cbase: Reg, cref: Reg, super: Reg, name: []const u8, child: u16 },
-    defsclass: struct { recv: Reg, cref: Reg, child: u16 },
+pub const LirInsn = LirInsnOf(Reg);
+pub const VLirInsn = LirInsnOf(Location);
 
-    makeblock: struct { dst: Reg, self: Reg, cref: Reg, ep: Reg, child: u16 },
-    escape_env: struct { dst: Reg, cur: Reg },
-    escape_block: struct { dst: Reg, cur: Reg },
-    checkblock: BlockOp,
-    ldrblockself: BlockOp,
-    invokeblock: struct { argc: u8, pair: bool, splat: bool = false, kwsplat: bool = false, saved: u16 = 0 },
+pub fn LirInsnOf(comptime R: type) type {
+    return union(enum) {
+        const Self = @This();
 
-    /// Receiver in `arg(0)`, arguments in `arg(1)..`, block in `blk_transfer`, result in `ret`.
-    call: struct { name: []const u8, argc: u8, has_block: bool = false, self_call: bool = true, super: bool = false, has_splat: bool = false, has_forward: bool = false, has_kwsplat: bool = false, dispatch: bool = false, vcall: bool = false, kw_names: []const []const u8 = &.{}, saved: u16 = 0, static: ?[]const u8 = null, final: ?[]const u8 = null, simple: bool = false, recv_self: bool = false },
+        alen: struct { dst: R, src: R },
+        ldrealcls: struct { dst: R, src: R },
+        mov: struct { dst: R, src: R },
+        ldrslot: struct { dst: R, slot: Slot },
+        strslot: struct { slot: Slot, src: R },
+        ldrcref: struct { dst: R },
+        ldrself: struct { dst: R },
+        ldrfrozencore: struct { dst: R },
+        ldrrootcbase: struct { dst: R },
+        ldrblock: struct { dst: R, maybe_bmethod: bool = false },
 
-    pushregs: RegMask,
-    popregs: RegMask,
+        ldrimm: struct { dst: R, val: Immediate },
+        dup: struct { dst: R, src: R, layout: object.Layout },
+        toregexp: struct { dst: R, src: R, options: regexp.Options, enc: ?encoding.Enc = null },
+        anytostring: struct { dst: R, recv: R, str: R },
+        concatstring: struct { dst: R, lhs: R, rhs: R, ascii_enc: ?encoding.Enc = null },
+        ldrsym: struct { dst: R, name: []const u8 },
+        ldrconst: struct { dst: R, owner: R, name: []const u8 },
+        defined: struct { dst: R, on: R, caller: R, what: []const u8, kind: ir.DefinedKind },
+        strconst: struct { owner: R, name: []const u8, src: R },
+        ldrcbase: struct { dst: R, cref: R },
+        tst: struct { dst: R, src: R },
+        gte: struct { dst: R, lhs: R, rhs: R },
+        gt: struct { dst: R, lhs: R, rhs: R },
+        lte: struct { dst: R, lhs: R, rhs: R },
+        lt: struct { dst: R, lhs: R, rhs: R },
+        not: struct { dst: R, src: R },
+        intern: struct { dst: R, src: R },
+        allocate: struct { dst: R, src: R },
+        eql: struct { dst: R, lhs: R, rhs: R },
+        istype: struct { dst: R, src: R, class: ?R = null, types: object.TypeSet },
+        isbuiltin: struct { dst: R, recv: R, name: []const u8, owner: ir.BuiltinOwner },
+        bindtype: struct { obj: R, class: ?R = null, atoms: object.TypeSet, index: u8, count: u8 },
+        checktype: struct { dst: R, src: R, types: object.TypeSet },
+        checkcmp: struct { dst: R, src: R, lhs: R, rhs: R },
+        checkenc: struct { dst: R, src: R, other: R },
+        checkdecl: struct { dst: R, src: R, class: ?R, bound_type: ?R = null, types: object.TypeSet },
+        add: struct { dst: R, lhs: R, rhs: R },
+        sub: struct { dst: R, lhs: R, rhs: R },
+        mul: struct { dst: R, lhs: R, rhs: R },
+        div: struct { dst: R, lhs: R, rhs: R },
+        mod: struct { dst: R, lhs: R, rhs: R },
+        bitand: struct { dst: R, lhs: R, rhs: R },
+        bitor: struct { dst: R, lhs: R, rhs: R },
+        bitxor: struct { dst: R, lhs: R, rhs: R },
+        shl: struct { dst: R, lhs: R, rhs: R },
+        shr: struct { dst: R, lhs: R, rhs: R },
+        satadd: struct { dst: R, src: R, imm: i16 },
+        addi: struct { dst: R, src: R, imm: i16 },
+        subi: struct { dst: R, src: R, imm: i16 },
+        fixsign: struct { dst: R, src: R },
+        defmethod: struct { name: []const u8, child: u16 },
+        defsmethod: struct { recv: R, cref: R, name: []const u8, child: u16 },
+        defmodule: struct { cbase: R, cref: R, name: []const u8, child: u16 },
+        defclass: struct { cbase: R, cref: R, super: R, name: []const u8, child: u16 },
+        defsclass: struct { recv: R, cref: R, child: u16 },
 
-    pushframe: Frame,
-    popframe: Frame,
+        makeblock: struct { dst: R, self: R, cref: R, ep: R, child: u16 },
+        escape_env: struct { dst: R, cur: R },
+        escape_block: struct { dst: R, cur: R },
+        checkblock: BlockOpOf(R),
+        ldrblockself: BlockOpOf(R),
+        invokeblock: struct { argc: u8, pair: bool, splat: bool = false, kwsplat: bool = false, saved: u16 = 0 },
 
-    jump: struct { target: Target },
-    brif: struct { cond: Reg, truthy: Target, falsy: Target },
-    brcmp: struct { kind: CmpKind, lhs: Reg, rhs: Reg, truthy: Target, falsy: Target },
-    brcmpi: struct { kind: CmpKind, lhs: Reg, imm: i8, truthy: Target, falsy: Target },
-    leave: struct { src: Reg },
-    throw: struct { src: Reg, kind: ir.ThrowKind },
+        /// Receiver in `arg(0)`, arguments in `arg(1)..`, block in `blk_transfer`, result in `ret`.
+        call: struct { name: []const u8, argc: u8, has_block: bool = false, self_call: bool = true, super: bool = false, has_splat: bool = false, has_forward: bool = false, has_kwsplat: bool = false, dispatch: bool = false, vcall: bool = false, kw_names: []const []const u8 = &.{}, saved: u16 = 0, static: ?[]const u8 = null, final: ?[]const u8 = null, simple: bool = false, recv_self: bool = false },
 
-    /// `depth == 0` is this frame's env base; `depth > 0` walks `RBlock.ep`.
-    ldrep: struct { dst: Reg, depth: u16 },
-    ldrlocal: struct { dst: Reg, ep: Reg, offset: u16 },
-    strlocal: struct { ep: Reg, offset: u16, src: Reg },
-    ldrexc: struct { dst: Reg },
-    strexc: struct { src: Reg },
-    newhash: struct { dst: Reg, size: Reg },
-    newarray: struct { dst: Reg, size: Reg },
-    newrange: struct { dst: Reg, begin: Reg, end: Reg, exclude: bool },
-    aset: Store,
-    aget: struct { dst: Reg, recv: Reg, key: Reg },
-    ashl: struct { recv: Reg, value: Reg },
-    hset: Store,
-    hget: Fetch,
-    cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
-    cget: struct { dst: Reg, recv: Reg, key: Reg, saved: u16 = 0 },
-    cgeti: struct { dst: Reg, recv: Reg, imm: u8, saved: u16 = 0 },
-    isa: struct { dst: Reg, recv: Reg, mod: Reg, kind_of: bool = false, saved: u16 = 0 },
-    binop: struct { dst: Reg, lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
-    binopi: struct { dst: Reg, lhs: Reg, imm: u8, kind: BinOpKind, saved: u16 = 0 },
-    alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
-    strivar: struct { recv: Reg, name: []const u8, src: Reg },
-    ldrivar: struct { dst: Reg, recv: Reg, name: []const u8 },
-    ldrboundtype: struct { dst: Reg, recv: Reg, index: u8 },
-    ldrselfboundtype: struct { dst: Reg, index: u8 },
-    /// `strivar` and `ldrivar` on the frame's `self`.
-    strselfivar: struct { name: []const u8, src: Reg },
-    ldrselfivar: struct { dst: Reg, name: []const u8 },
-    strclsivar: struct { recv: Reg, name: []const u8, src: Reg },
-    ldrclsivar: struct { dst: Reg, recv: Reg, name: []const u8 },
-    invokebuiltin: struct { index: u16, argc: u8, saved: u16 = 0 },
-    strglobal: struct { name: []const u8, src: Reg },
-    ldrglobal: GlobalRead,
-    /// A global each Ractor has its own copy of, so the read never raises.
-    ldrrglobal: GlobalRead,
-    pusharg: struct { src: Reg },
-    pushcount: struct { count: u16 },
-    ldrarg: struct { dst: Reg, back: u16 },
-    /// `dynamic` drops overflow arguments pushed by the VM at a splat call.
-    dropargs: struct { count: u16, dynamic: bool = false },
-    ldrlayout: struct { dst: Reg },
-    paramgiven: struct { dst: Reg, src: Reg },
-    gather_rest: struct { dst: Reg, first: u16, layout: Reg },
+        pushregs: RegMask,
+        popregs: RegMask,
 
-    pub const Store = struct { recv: Reg, key: Reg, value: Reg };
-    pub const RegMask = struct { mask: u16 };
-    pub const Fetch = struct { recv: Reg, key: Reg, saved: u16 = 0 };
+        pushframe: Frame,
+        popframe: Frame,
 
-    pub fn savedMask(self: LirInsn) u16 {
-        return switch (self) {
-            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .cgeti, .isa, .binop, .binopi => |x| x.saved,
-            else => 0,
-        };
-    }
+        jump: struct { target: Target },
+        brif: struct { cond: R, truthy: Target, falsy: Target },
+        brcmp: struct { kind: CmpKind, lhs: R, rhs: R, truthy: Target, falsy: Target },
+        brcmpi: struct { kind: CmpKind, lhs: R, imm: i8, truthy: Target, falsy: Target },
+        leave: struct { src: R },
+        throw: struct { src: R, kind: ir.ThrowKind },
 
-    // Get the regs a particular insn is working with.  If the instruction is just
-    // moving regs around (mov, spill/reload/push/pop) then it returns null
-    pub fn regOps(insn: LirInsn) ?RegOps {
-        var op: RegOps = .{};
-        switch (insn) {
-            .mov, .ldrslot, .strslot, .ldrarg, .pushregs, .popregs => return null,
-            .pushframe, .popframe, .jump, .dropargs, .pushcount, .defmethod => {},
+        /// `depth == 0` is this frame's env base; `depth > 0` walks `RBlock.ep`.
+        ldrep: struct { dst: R, depth: u16 },
+        ldrlocal: struct { dst: R, ep: R, offset: u16 },
+        strlocal: struct { ep: R, offset: u16, src: R },
+        ldrexc: struct { dst: R },
+        strexc: struct { src: R },
+        newhash: struct { dst: R, size: R },
+        newarray: struct { dst: R, size: R },
+        newrange: struct { dst: R, begin: R, end: R, exclude: bool },
+        aset: Store,
+        aget: struct { dst: R, recv: R, key: R },
+        ashl: struct { recv: R, value: R },
+        hset: Store,
+        hget: Fetch,
+        cset: struct { recv: R, key: R, value: R, saved: u16 = 0 },
+        cget: struct { dst: R, recv: R, key: R, saved: u16 = 0 },
+        cgeti: struct { dst: R, recv: R, imm: u8, saved: u16 = 0 },
+        isa: struct { dst: R, recv: R, mod: R, kind_of: bool = false, saved: u16 = 0 },
+        binop: struct { dst: R, lhs: R, rhs: R, kind: BinOpKind, saved: u16 = 0 },
+        binopi: struct { dst: R, lhs: R, imm: u8, kind: BinOpKind, saved: u16 = 0 },
+        alias: struct { cref: R, new_name: R, old_name: R, lock: function_mod.Lock = .none },
+        strivar: struct { recv: R, name: []const u8, src: R },
+        ldrivar: struct { dst: R, recv: R, name: []const u8 },
+        ldrboundtype: struct { dst: R, recv: R, index: u8 },
+        ldrselfboundtype: struct { dst: R, index: u8 },
+        /// `strivar` and `ldrivar` on the frame's `self`.
+        strselfivar: struct { name: []const u8, src: R },
+        ldrselfivar: struct { dst: R, name: []const u8 },
+        strclsivar: struct { recv: R, name: []const u8, src: R },
+        ldrclsivar: struct { dst: R, recv: R, name: []const u8 },
+        invokebuiltin: struct { index: u16, argc: u8, saved: u16 = 0 },
+        strglobal: struct { name: []const u8, src: R },
+        ldrglobal: GlobalReadOf(R),
+        /// A global each Ractor has its own copy of, so the read never raises.
+        ldrrglobal: GlobalReadOf(R),
+        pusharg: struct { src: R },
+        pushcount: struct { count: u16 },
+        ldrarg: struct { dst: R, back: u16 },
+        /// `dynamic` drops overflow arguments pushed by the VM at a splat call.
+        dropargs: struct { count: u16, dynamic: bool = false },
+        ldrlayout: struct { dst: R },
+        paramgiven: struct { dst: R, src: R },
+        gather_rest: struct { dst: R, first: u16, layout: R },
 
-            inline .alen, .ldrealcls => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .alias => |x| {
-                op.read(x.cref);
-                op.read(x.new_name);
-                op.read(x.old_name);
-            },
-            .aset, .hset => |x| {
-                op.read(x.recv);
-                op.read(x.key);
-                op.read(x.value);
-            },
-            .aget => |x| {
-                op.read(x.recv);
-                op.read(x.key);
-                op.writes(x.dst);
-            },
-            .ashl => |x| {
-                op.read(x.recv);
-                op.read(x.value);
-            },
-            .hget => |x| {
-                op.read(x.recv);
-                op.read(x.key);
-                op.writes(ret);
-            },
-            .cget => |x| {
-                op.read(x.recv);
-                op.read(x.key);
-                op.writes(x.dst);
-            },
-            .cgeti => |x| {
-                op.read(x.recv);
-                op.writes(x.dst);
-            },
-            .isa => |x| {
-                op.read(x.recv);
-                op.read(x.mod);
-                op.writes(x.dst);
-            },
-            .binop => |x| {
-                op.read(x.lhs);
-                op.read(x.rhs);
-                op.writes(x.dst);
-            },
-            .binopi => |x| {
-                op.read(x.lhs);
-                op.writes(x.dst);
-            },
-            .cset => |x| {
-                op.read(x.recv);
-                op.read(x.key);
-                op.read(x.value);
-            },
-            .strconst => |x| {
-                op.read(x.owner);
-                op.read(x.src);
-            },
-            .strivar => |x| {
-                op.read(x.recv);
-                op.read(x.src);
-            },
-            .strclsivar => |x| {
-                op.read(x.recv);
-                op.read(x.src);
-            },
-            .ldrclsivar => |x| {
-                op.read(x.recv);
-                op.writes(x.dst);
-            },
-            .ldrivar => |x| {
-                op.read(x.recv);
-                op.writes(x.dst);
-            },
-            .isbuiltin => |x| {
-                op.read(x.recv);
-                op.writes(x.dst);
-            },
-            .bindtype => |x| {
-                op.read(x.obj);
-                if (x.class) |k| op.read(k);
-            },
-            .strglobal => |x| op.read(x.src),
-            .strselfivar => |x| op.read(x.src),
-            .ldrselfivar => |x| op.writes(x.dst),
-            .strlocal => |x| {
-                op.read(x.ep);
-                op.read(x.src);
-            },
-            .defsmethod => |x| {
-                op.read(x.recv);
-                op.read(x.cref);
-            },
-            .brif => |x| op.read(x.cond),
-            .brcmp => |x| {
-                op.read(x.lhs);
-                op.read(x.rhs);
-            },
-            .brcmpi => |x| op.read(x.lhs),
-            .leave => |x| op.read(x.src),
-            .throw => |x| op.read(x.src),
-            .strexc => |x| op.read(x.src),
-            .pusharg => |x| op.read(x.src),
-            .ldrconst => |x| {
-                op.read(x.owner);
-                op.writes(x.dst);
-            },
-            .defined => |x| {
-                op.read(x.on);
-                op.read(x.caller);
-                op.writes(x.dst);
-            },
-            .ldrcbase => |x| {
-                op.read(x.cref);
-                op.writes(x.dst);
-            },
-            .tst => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .not => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .intern => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .allocate => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .istype => |x| {
-                op.read(x.src);
-                if (x.class) |k| op.read(k);
-                op.writes(x.dst);
-            },
-            .checktype => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .checkcmp => |x| {
-                op.read(x.src);
-                op.read(x.lhs);
-                op.read(x.rhs);
-                op.writes(x.dst);
-            },
-            .checkenc => |x| {
-                op.read(x.src);
-                op.read(x.other);
-                op.writes(x.dst);
-            },
-            .checkdecl => |x| {
-                op.read(x.src);
-                if (x.class) |k| op.read(k);
-                if (x.bound_type) |t| op.read(t);
-                op.writes(x.dst);
-            },
-            .ldrboundtype => |x| {
-                op.read(x.recv);
-                op.writes(x.dst);
-            },
-            .ldrselfboundtype => |x| op.writes(x.dst),
-            .fixsign => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .paramgiven => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            inline .satadd, .addi, .subi => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .dup => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            .toregexp => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            inline .checkblock, .ldrblockself => |x| {
-                op.read(x.src);
-                op.writes(x.dst);
-            },
-            inline .eql, .gte, .gt, .lte, .lt, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x| {
-                op.read(x.lhs);
-                op.read(x.rhs);
-                op.writes(x.dst);
-            },
-            .concatstring => |x| {
-                op.read(x.lhs);
-                op.read(x.rhs);
-                op.writes(x.dst);
-            },
-            .anytostring => |x| {
-                op.read(x.recv);
-                op.read(x.str);
-                op.writes(x.dst);
-            },
-            .newhash => |x| {
-                op.read(x.size);
-                op.writes(x.dst);
-            },
-            .newarray => |x| {
-                op.read(x.size);
-                op.writes(x.dst);
-            },
-            .newrange => |x| {
-                op.read(x.begin);
-                op.read(x.end);
-                op.writes(x.dst);
-            },
-            .ldrlocal => |x| {
-                op.read(x.ep);
-                op.writes(x.dst);
-            },
-            .makeblock => |x| {
-                op.read(x.self);
-                op.read(x.cref);
-                op.read(x.ep);
-                op.writes(x.dst);
-            },
-            .escape_env => |x| {
-                op.read(x.cur);
-                op.writes(x.dst);
-            },
-            .escape_block => |x| {
-                op.read(x.cur);
-                op.writes(x.dst);
-            },
+        pub const Store = struct { recv: R, key: R, value: R };
+        pub const RegMask = struct { mask: u16 };
+        pub const Fetch = struct { recv: R, key: R, saved: u16 = 0 };
 
-            .defmodule => |x| {
-                op.read(x.cbase);
-                op.read(x.cref);
-                op.writes(ret);
-            },
-            .defclass => |x| {
-                op.read(x.cbase);
-                op.read(x.cref);
-                op.read(x.super);
-                op.writes(ret);
-            },
-            .defsclass => |x| {
-                op.read(x.recv);
-                op.read(x.cref);
-                op.writes(ret);
-            },
-
-            inline .ldrimm,
-            .ldrsym,
-            .ldrcref,
-            .ldrself,
-            .ldrfrozencore,
-            .ldrrootcbase,
-            .ldrblock,
-            .ldrexc,
-            .ldrglobal,
-            .ldrrglobal,
-            .ldrep,
-            .ldrlayout,
-            => |x| op.writes(x.dst),
-
-            .call => |x| {
-                op.readArgs(@intFromBool(x.recv_self), @intCast(@min(x.argc, max_args)));
-                if (x.has_block) op.read(blk_transfer);
-                op.writes(ret);
-            },
-            .invokeblock => |x| {
-                op.readArgs(0, x.argc);
-                op.read(blk_transfer);
-                op.writes(ret);
-            },
-            .invokebuiltin => |x| {
-                op.readArgs(0, x.argc);
-                op.writes(ret);
-            },
-            .gather_rest => |x| {
-                op.readArgs(@intCast(x.first), max_args);
-                op.read(x.layout);
-                op.writes(x.dst);
-            },
+        fn fromReg(r: Reg) R {
+            return if (R == Reg) r else .{ .preg = r };
         }
-        return op;
+
+        pub fn savedMask(self: Self) u16 {
+            return switch (self) {
+                inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .cgeti, .isa, .binop, .binopi => |x| x.saved,
+                else => 0,
+            };
+        }
+
+        // Get the regs a particular insn is working with.  If the instruction is just
+        // moving regs around (mov, spill/reload/push/pop) then it returns null
+        pub fn regOps(insn: Self) ?OperandList(R) {
+            return switch (insn) {
+                .mov, .ldrslot, .strslot, .ldrarg, .pushregs, .popregs => null,
+                else => insn.operands(),
+            };
+        }
+
+        pub fn operands(insn: Self) OperandList(R) {
+            var op: OperandList(R) = .{};
+            switch (insn) {
+                .pushregs, .popregs, .pushframe, .popframe, .jump, .dropargs, .pushcount, .defmethod => {},
+
+                .mov => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .ldrslot => |x| op.writes(x.dst),
+                .strslot => |x| op.read(x.src),
+                .ldrarg => |x| op.writes(x.dst),
+
+                inline .alen, .ldrealcls => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .alias => |x| {
+                    op.read(x.cref);
+                    op.read(x.new_name);
+                    op.read(x.old_name);
+                },
+                .aset, .hset => |x| {
+                    op.read(x.recv);
+                    op.read(x.key);
+                    op.read(x.value);
+                },
+                .aget => |x| {
+                    op.read(x.recv);
+                    op.read(x.key);
+                    op.writes(x.dst);
+                },
+                .ashl => |x| {
+                    op.read(x.recv);
+                    op.read(x.value);
+                },
+                .hget => |x| {
+                    op.read(x.recv);
+                    op.read(x.key);
+                    op.writes(fromReg(ret));
+                },
+                .cget => |x| {
+                    op.read(x.recv);
+                    op.read(x.key);
+                    op.writes(x.dst);
+                },
+                .cgeti => |x| {
+                    op.read(x.recv);
+                    op.writes(x.dst);
+                },
+                .isa => |x| {
+                    op.read(x.recv);
+                    op.read(x.mod);
+                    op.writes(x.dst);
+                },
+                .binop => |x| {
+                    op.read(x.lhs);
+                    op.read(x.rhs);
+                    op.writes(x.dst);
+                },
+                .binopi => |x| {
+                    op.read(x.lhs);
+                    op.writes(x.dst);
+                },
+                .cset => |x| {
+                    op.read(x.recv);
+                    op.read(x.key);
+                    op.read(x.value);
+                },
+                .strconst => |x| {
+                    op.read(x.owner);
+                    op.read(x.src);
+                },
+                .strivar => |x| {
+                    op.read(x.recv);
+                    op.read(x.src);
+                },
+                .strclsivar => |x| {
+                    op.read(x.recv);
+                    op.read(x.src);
+                },
+                .ldrclsivar => |x| {
+                    op.read(x.recv);
+                    op.writes(x.dst);
+                },
+                .ldrivar => |x| {
+                    op.read(x.recv);
+                    op.writes(x.dst);
+                },
+                .isbuiltin => |x| {
+                    op.read(x.recv);
+                    op.writes(x.dst);
+                },
+                .bindtype => |x| {
+                    op.read(x.obj);
+                    if (x.class) |k| op.read(k);
+                },
+                .strglobal => |x| op.read(x.src),
+                .strselfivar => |x| op.read(x.src),
+                .ldrselfivar => |x| op.writes(x.dst),
+                .strlocal => |x| {
+                    op.read(x.ep);
+                    op.read(x.src);
+                },
+                .defsmethod => |x| {
+                    op.read(x.recv);
+                    op.read(x.cref);
+                },
+                .brif => |x| op.read(x.cond),
+                .brcmp => |x| {
+                    op.read(x.lhs);
+                    op.read(x.rhs);
+                },
+                .brcmpi => |x| op.read(x.lhs),
+                .leave => |x| op.read(x.src),
+                .throw => |x| op.read(x.src),
+                .strexc => |x| op.read(x.src),
+                .pusharg => |x| op.read(x.src),
+                .ldrconst => |x| {
+                    op.read(x.owner);
+                    op.writes(x.dst);
+                },
+                .defined => |x| {
+                    op.read(x.on);
+                    op.read(x.caller);
+                    op.writes(x.dst);
+                },
+                .ldrcbase => |x| {
+                    op.read(x.cref);
+                    op.writes(x.dst);
+                },
+                .tst => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .not => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .intern => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .allocate => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .istype => |x| {
+                    op.read(x.src);
+                    if (x.class) |k| op.read(k);
+                    op.writes(x.dst);
+                },
+                .checktype => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .checkcmp => |x| {
+                    op.read(x.src);
+                    op.read(x.lhs);
+                    op.read(x.rhs);
+                    op.writes(x.dst);
+                },
+                .checkenc => |x| {
+                    op.read(x.src);
+                    op.read(x.other);
+                    op.writes(x.dst);
+                },
+                .checkdecl => |x| {
+                    op.read(x.src);
+                    if (x.class) |k| op.read(k);
+                    if (x.bound_type) |t| op.read(t);
+                    op.writes(x.dst);
+                },
+                .ldrboundtype => |x| {
+                    op.read(x.recv);
+                    op.writes(x.dst);
+                },
+                .ldrselfboundtype => |x| op.writes(x.dst),
+                .fixsign => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .paramgiven => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                inline .satadd, .addi, .subi => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .dup => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                .toregexp => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                inline .checkblock, .ldrblockself => |x| {
+                    op.read(x.src);
+                    op.writes(x.dst);
+                },
+                inline .eql, .gte, .gt, .lte, .lt, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x| {
+                    op.read(x.lhs);
+                    op.read(x.rhs);
+                    op.writes(x.dst);
+                },
+                .concatstring => |x| {
+                    op.read(x.lhs);
+                    op.read(x.rhs);
+                    op.writes(x.dst);
+                },
+                .anytostring => |x| {
+                    op.read(x.recv);
+                    op.read(x.str);
+                    op.writes(x.dst);
+                },
+                .newhash => |x| {
+                    op.read(x.size);
+                    op.writes(x.dst);
+                },
+                .newarray => |x| {
+                    op.read(x.size);
+                    op.writes(x.dst);
+                },
+                .newrange => |x| {
+                    op.read(x.begin);
+                    op.read(x.end);
+                    op.writes(x.dst);
+                },
+                .ldrlocal => |x| {
+                    op.read(x.ep);
+                    op.writes(x.dst);
+                },
+                .makeblock => |x| {
+                    op.read(x.self);
+                    op.read(x.cref);
+                    op.read(x.ep);
+                    op.writes(x.dst);
+                },
+                .escape_env => |x| {
+                    op.read(x.cur);
+                    op.writes(x.dst);
+                },
+                .escape_block => |x| {
+                    op.read(x.cur);
+                    op.writes(x.dst);
+                },
+
+                .defmodule => |x| {
+                    op.read(x.cbase);
+                    op.read(x.cref);
+                    op.writes(fromReg(ret));
+                },
+                .defclass => |x| {
+                    op.read(x.cbase);
+                    op.read(x.cref);
+                    op.read(x.super);
+                    op.writes(fromReg(ret));
+                },
+                .defsclass => |x| {
+                    op.read(x.recv);
+                    op.read(x.cref);
+                    op.writes(fromReg(ret));
+                },
+
+                inline .ldrimm,
+                .ldrsym,
+                .ldrcref,
+                .ldrself,
+                .ldrfrozencore,
+                .ldrrootcbase,
+                .ldrblock,
+                .ldrexc,
+                .ldrglobal,
+                .ldrrglobal,
+                .ldrep,
+                .ldrlayout,
+                => |x| op.writes(x.dst),
+
+                .call => |x| {
+                    op.readArgs(@intFromBool(x.recv_self), @intCast(@min(x.argc, max_args)));
+                    if (x.has_block) op.read(fromReg(blk_transfer));
+                    op.writes(fromReg(ret));
+                },
+                .invokeblock => |x| {
+                    op.readArgs(0, x.argc);
+                    op.read(fromReg(blk_transfer));
+                    op.writes(fromReg(ret));
+                },
+                .invokebuiltin => |x| {
+                    op.readArgs(0, x.argc);
+                    op.writes(fromReg(ret));
+                },
+                .gather_rest => |x| {
+                    op.readArgs(@intCast(x.first), max_args);
+                    op.read(x.layout);
+                    op.writes(x.dst);
+                },
+            }
+            return op;
+        }
+
+        pub fn reenters(self: Self) bool {
+            return switch (self) {
+                .invokebuiltin => |x| primitive.all_table[x.index].reenters,
+                .call,
+                .invokeblock,
+                .hget,
+                .cset,
+                .cget,
+                .cgeti,
+                .isa,
+                .binop,
+                .binopi,
+                .defclass,
+                .defsclass,
+                .defmodule,
+                .defmethod,
+                .defsmethod,
+                .alias,
+                => true,
+                else => false,
+            };
+        }
+
+        pub fn clobbered(self: Self) regalloc.RegSet {
+            if (self.reenters()) return regalloc.all_regs;
+            return switch (self) {
+                .invokebuiltin => |x| argWindow(x.argc),
+                else => 0,
+            };
+        }
+    };
+}
+
+pub const LirBlock = struct {
+    id: u32,
+    entry: bool = false,
+    from: u64 = 0,
+    to: u64 = 0,
+    preds: []const u32 = &.{},
+    succs: []const u32 = &.{},
+    catch_handler: ?u32 = null,
+    insns: std.ArrayList(VLirInsn) = .empty,
+    origins: std.ArrayList(OriginId) = .empty,
+
+    pub fn deinit(self: *LirBlock, mem: std.mem.Allocator) void {
+        self.insns.deinit(mem);
+        self.origins.deinit(mem);
+    }
+};
+
+pub const VLirFunction = struct {
+    blocks: []LirBlock,
+    vreg_count: u32 = 0,
+    insn_count: u64 = 0,
+
+    pub fn deinit(self: *VLirFunction, mem: std.mem.Allocator) void {
+        for (self.blocks) |*b| b.deinit(mem);
+        mem.free(self.blocks);
     }
 
-    pub fn reenters(self: LirInsn) bool {
-        return switch (self) {
-            .invokebuiltin => |x| primitive.all_table[x.index].reenters,
-            .call,
-            .invokeblock,
-            .hget,
-            .cset,
-            .cget,
-            .cgeti,
-            .isa,
-            .binop,
-            .binopi,
-            .defclass,
-            .defsclass,
-            .defmodule,
-            .defmethod,
-            .defsmethod,
-            .alias,
-            => true,
-            else => false,
-        };
+    pub fn newVReg(self: *VLirFunction) Location {
+        const id = self.vreg_count;
+        self.vreg_count += 1;
+        return .{ .vreg = id };
     }
 
-    pub fn clobbered(self: LirInsn) regalloc.RegSet {
-        if (self.reenters()) return regalloc.all_regs;
-        return switch (self) {
-            .invokebuiltin => |x| argWindow(x.argc),
-            else => 0,
-        };
+    /// Number instructions by 2 (even positions, Wimmer §2.5). Each block
+    /// reserves `b.from` as its label slot so `b.from < b.to` even when empty,
+    /// and instruction `i` sits at `b.from + 2 + i * 2`.
+    pub fn numberInsns(self: *VLirFunction) u64 {
+        var pos: u64 = 0;
+        for (self.blocks) |*b| {
+            b.from = pos;
+            pos += 2;
+            pos += @as(u64, b.insns.items.len) * 2;
+            b.to = pos;
+        }
+        self.insn_count = pos;
+        return pos;
     }
 };
 
@@ -837,31 +933,39 @@ const Site = struct {
 
 const check = std.debug.runtime_safety;
 
-pub const RegOps = struct {
-    pub const max_reads = max_args + 1;
+pub const RegOps = OperandList(Reg);
 
-    buf: [max_reads]Reg = undefined,
-    len: u8 = 0,
-    write: ?Reg = null,
+pub fn OperandList(comptime R: type) type {
+    return struct {
+        const Self = @This();
+        pub const max_reads = max_args + 1;
 
-    pub fn reads(self: *const RegOps) []const Reg {
-        return self.buf[0..self.len];
-    }
+        buf: [max_reads]R = undefined,
+        len: u8 = 0,
+        write: ?R = null,
 
-    fn read(self: *RegOps, reg: Reg) void {
-        std.debug.assert(self.len < max_reads);
-        self.buf[self.len] = reg;
-        self.len += 1;
-    }
+        pub fn reads(self: *const Self) []const R {
+            return self.buf[0..self.len];
+        }
 
-    fn readArgs(self: *RegOps, from: u8, to: u8) void {
-        for (from..to) |i| self.read(arg(@intCast(i)));
-    }
+        fn read(self: *Self, reg: R) void {
+            std.debug.assert(self.len < max_reads);
+            self.buf[self.len] = reg;
+            self.len += 1;
+        }
 
-    fn writes(self: *RegOps, reg: Reg) void {
-        self.write = reg;
-    }
-};
+        fn readArgs(self: *Self, from: u8, to: u8) void {
+            for (from..to) |i| {
+                const r = arg(@intCast(i));
+                self.read(if (R == Reg) r else .{ .preg = r });
+            }
+        }
+
+        fn writes(self: *Self, reg: R) void {
+            self.write = reg;
+        }
+    };
+}
 
 const Operand = struct {
     reg: Reg,
@@ -4880,4 +4984,45 @@ test "the checker rejects a survivor run that outlives its block" {
         symOp(&.{.{ .reg = 5, .orig = 7 }}, null),
     };
     try expectCheck(&insns, &symbols, 0, error.StackSpansBlocks);
+}
+
+test "VLirFunction numbers blocks by 2 and reports virtual and fixed operands" {
+    const mem = std.testing.allocator;
+    const blocks = try mem.alloc(LirBlock, 2);
+    blocks[0] = .{ .id = 0, .entry = true, .succs = &.{1} };
+    blocks[1] = .{ .id = 1, .preds = &.{0} };
+
+    var func: VLirFunction = .{ .blocks = blocks };
+    defer func.deinit(mem);
+
+    const v0 = func.newVReg();
+    const v1 = func.newVReg();
+    const v2 = func.newVReg();
+
+    try func.blocks[0].insns.append(mem, .{ .ldrimm = .{ .dst = v0, .val = .{ .imm = .qnil } } });
+    try func.blocks[0].insns.append(mem, .{ .mov = .{ .dst = Location.fromReg(arg(0)), .src = v0 } });
+    try func.blocks[0].insns.append(mem, .{ .call = .{ .name = "foo", .argc = 1 } });
+    try func.blocks[0].insns.append(mem, .{ .mov = .{ .dst = v1, .src = Location.fromReg(ret) } });
+    try func.blocks[0].insns.append(mem, .{ .add = .{ .dst = v2, .lhs = v0, .rhs = v1 } });
+
+    const total = func.numberInsns();
+    // Block 0: label at 0, 5 insns at 2, 4, 6, 8, 10 -> [0, 12)
+    try std.testing.expectEqual(@as(u64, 0), func.blocks[0].from);
+    try std.testing.expectEqual(@as(u64, 12), func.blocks[0].to);
+    // Block 1 (empty): label at 12 -> [12, 14)
+    try std.testing.expectEqual(@as(u64, 12), func.blocks[1].from);
+    try std.testing.expectEqual(@as(u64, 14), func.blocks[1].to);
+    try std.testing.expectEqual(@as(u64, 14), total);
+
+    const mov_ops = func.blocks[0].insns.items[1].operands();
+    try std.testing.expectEqualSlices(Location, &.{v0}, mov_ops.reads());
+    try std.testing.expectEqual(Location.fromReg(arg(0)), mov_ops.write.?);
+
+    const call_ops = func.blocks[0].insns.items[2].operands();
+    try std.testing.expectEqualSlices(Location, &.{Location.fromReg(arg(0))}, call_ops.reads());
+    try std.testing.expectEqual(Location.fromReg(ret), call_ops.write.?);
+
+    const add_ops = func.blocks[0].insns.items[4].operands();
+    try std.testing.expectEqualSlices(Location, &.{ v0, v1 }, add_ops.reads());
+    try std.testing.expectEqual(v2, add_ops.write.?);
 }
