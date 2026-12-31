@@ -98,6 +98,7 @@ module RubyVM
       constants = AUTOLOADING[path]
       Primitive.rb_autoload_publish(constants) unless constants.nil?
       $LOADED_FEATURES << path
+      after_load(path)
       REAL_PATHS[Primitive.rb_real_path(path)] = path
       release path
     end
@@ -119,6 +120,28 @@ module RubyVM
       WAITING[path] = queue unless WAITING.key?(path)
       queue = WAITING[path]
       queue&.pop if held_by?(path, owner)
+    end
+
+    # Some gems choose how to behave by `RUBY_ENGINE`, and treat one they don't
+    # know as unsafe. They get patched here, right after the file that does the
+    # checking loads and before the rest of the gem asks it. See
+    # docs/gem-patches.md before adding one.
+    # @frozen
+    #: (String) -> void
+    def self.after_load(path)
+      concurrent_on_cruby if path.end_with?("/concurrent/utility/engine.rb")
+    end
+
+    # concurrent-ruby picks `Concurrent::Map`'s backend, its locks and its memory
+    # barrier by `on_cruby?` as each file loads. Its fallbacks for an unknown
+    # engine warn, and `Concurrent::Map`'s deadlocks when a default proc uses the
+    # map, as Active Support's do. zruby's threads are green, so they make the
+    # guarantees CRuby's do.
+    # @frozen
+    #: () -> void
+    def self.concurrent_on_cruby
+      return unless defined?(::Concurrent::Utility::EngineDetector)
+      ::Concurrent::Utility::EngineDetector.define_method(:on_cruby?) { true }
     end
 
     # @frozen
