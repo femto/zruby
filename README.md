@@ -217,6 +217,10 @@ $ zruby exec gem list
 $ zruby exec bundle update
 ```
 
+A few gems choose how to behave by `RUBY_ENGINE` and take a broken path on an engine they don't know.
+ZRuby patches those as they load instead of changing `RUBY_ENGINE`.
+See [docs/gem-patches.md](docs/gem-patches.md) for how that works, which gems are patched, and how to add one.
+
 ## Formatting Code
 
 ZRuby ships with a code formatter.  By default the formatter uses [Standard](https://github.com/standardrb/standard) rules.
