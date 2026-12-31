@@ -6064,13 +6064,15 @@ fn Views(comptime publish: bool) type {
         inline fn fetch(v: *Self, comptime _: bool, pc: usize) u64 {
             if (publish) {
                 @atomicStore(usize, v.published_pc, pc, .monotonic);
-                if (v.trace_events.* != 0) {
-                    if (!v.traced) return @backingInt(Op.trace);
-                    v.traced = false;
-                }
             }
             if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
-            return v.iseq.insnsPtr()[pc];
+            const word = v.iseq.insnsPtr()[pc];
+            if (!publish) return word;
+            // Without a branch, which would copy every dispatch.
+            const step = @intFromBool(v.trace_events.* != 0) & ~@intFromBool(v.traced);
+            v.traced = false;
+            const mask = @as(u64, 0) -% step;
+            return (word & ~mask) | (@as(u64, @backingInt(Op.trace)) & mask);
         }
     };
 }
