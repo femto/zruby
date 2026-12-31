@@ -1,3 +1,4 @@
+#: [Elem]
 class Set
   # @rbs!
   #   def add: (untyped) -> self
@@ -247,7 +248,8 @@ class Set
   # @frozen
   #: (untyped) -> Set
   def | enum
-    dup.merge(enum)
+    # `enum` can hold anything, whatever this set is bound with.
+    Primitive.rb_set_drop_type(dup).merge(enum)
   end
 
   alias + |

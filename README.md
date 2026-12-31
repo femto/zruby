@@ -28,7 +28,7 @@ ZRuby already runs a substantial subset of Ruby 4.2:
 
 * **Compiler & VM**: Prism AST to SSA HIR with type lattice, constant folding, linear-scan register allocation, LIR, a register bytecode interpreter, and an LIR-to-HIR lifter.
 * **Memory & Concurrency**: Two moving garbage collectors (a Zig semi-space collector for testing and [MMTk](https://www.mmtk.io)), green threads with non-blocking IO (kqueue/epoll), and Ractors for true CPU parallelism.
-* **Static Guarantees**: Enforced RBS type annotations (methods, instance variables, and generic `Array`/`Hash`), sealed builtins, and `# @frozen` / `# @final` directives on methods and classes.
+* **Static Guarantees**: Enforced RBS type annotations (methods, instance variables, and generic `Array`/`Hash`/`Set`), sealed builtins, and `# @frozen` / `# @final` directives on methods and classes.
 * **Extensions & Tooling**: Experimental C extension support (`ruby.h` + `mkmf`), built-in `zruby fmt` formatter, and a sampling profiler (`zruby profile`) with Firefox Profiler export.
 * **Test Coverage**: CRuby's bootstrap suite (`btest`) passes with 7 known failures, and ~2,970 of ~3,790 `ruby/spec` files run in CI.
 
@@ -616,7 +616,7 @@ end
 
 An instance variable only takes a parameter's type when that assignment is the first write to it, at the top level of `initialize`, and nothing else declares its type.
 
-Arrays take a type argument, and Hashes take two, which are checked on every store:
+Arrays and Sets take a type argument, and Hashes take two, which are checked on every store:
 
 ```ruby
 x = [] #: Array[Integer]
@@ -625,9 +625,12 @@ x << "string" # boom
 counts = Hash.new(0) #: Hash[String, Integer]
 counts["a"] += 1
 counts[:b] = 1 # boom
+
+names = Set.new #: Set[Symbol]
+names << "string" # boom
 ```
 
-An Array or Hash bound with type arguments can't have instance variables.
+An Array, Hash or Set bound with type arguments can't have instance variables.
 
 #### Reading declared types
 

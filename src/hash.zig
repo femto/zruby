@@ -436,13 +436,17 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             return .{ .key = e.key, .value = e.record };
         }
 
-        /// A fatal `TypeError` when `key` or `value` isn't of the type this Hash
-        /// is bound with for it. Allocates only to raise.
+        /// How many type arguments bind one: a Hash's keys and values, or a Set's members.
+        const type_arity = if (is_set) 1 else 2;
+
+        /// A fatal `TypeError` when `key` or `value` isn't of the type this Hash or
+        /// Set is bound with for it. Allocates only to raise.
         inline fn checkEntry(self: *const Self, rt: *Runtime, key: K, value: V) Error!void {
-            if (comptime !dispatches or is_set) return;
+            if (comptime !dispatches) return;
             if (self.header.shape().id == .root) return;
-            if (rt.shared.shapes.boundAtoms(self.header.shape().id, 2)) |atoms| {
-                if (object.TypeSet.atomIn(key, atoms[0]) and object.TypeSet.atomIn(value, atoms[1])) return;
+            if (rt.shared.shapes.boundAtoms(self.header.shape().id, type_arity)) |atoms| {
+                const value_fits = if (comptime is_set) true else object.TypeSet.atomIn(value, atoms[1]);
+                if (value_fits and object.TypeSet.atomIn(key, atoms[0])) return;
             }
             return self.checkEntryTyped(rt, key, value);
         }
@@ -458,17 +462,17 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
         }
 
         /// Off the root shape: bound, or unbound with ivars or declarations of its own.
-        fn checkEntryTyped(self: *const Self, rt: *Runtime, key: ?Value, value: Value) Error!void {
+        fn checkEntryTyped(self: *const Self, rt: *Runtime, key: ?Value, value: V) Error!void {
             var buf: [shape.max_bound_types]shape.BoundType = undefined;
             const args = rt.shared.shapes.boundTypes(self.header.shape().id, &buf) orelse return;
-            if (args.len != 2 or rt.relaxed) return;
+            if (args.len != type_arity or rt.relaxed) return;
             if (key) |k| try args[0].check(rt, k);
-            return args[1].check(rt, value);
+            if (comptime !is_set) try args[1].check(rt, value);
         }
 
-        /// Every entry of `src` against what this Hash is bound with.
+        /// Every entry of `src` against what this Hash or Set is bound with.
         fn checkEntriesOf(self: *const Self, rt: *Runtime, src: *Self) Error!void {
-            if (comptime !dispatches or is_set) return;
+            if (comptime !dispatches) return;
             const id = self.header.shape().id;
             if (id == .root or id == src.header.shape().id) return;
             var it = src.iterator();
@@ -1584,6 +1588,18 @@ pub fn primHashDup(rt: *Runtime, h: Value) Error!Value {
 pub fn primHashDropTypeUnlessFits(rt: *Runtime, h: Value, other: Value) Error!Value {
     (try expectHash(rt, h)).cast(RHash).dropBoundTypeUnlessFits(rt, (try expectHash(rt, other)).cast(RHash));
     return h;
+}
+
+/// `Primitive.rb_set_drop_type(set)`: leaves a Set bound with nothing, so that it takes
+/// any member. A leaf, so it asserts rather than raises: `set.rb` only hands it a set's
+/// builtin `dup`, which a subclass's own `dup` doesn't replace there.
+pub fn primSetDropType(rt: *Runtime, set: Value) Error!Value {
+    std.debug.assert(set.isHeapObject() and set.header().bits.layout == .set);
+    const header = set.header();
+    if (rt.shared.shapes.at(header.shape().id).boundTypesNode() != .none) {
+        header.setShape(header.shape().withId(.root));
+    }
+    return set;
 }
 
 pub fn primHashRehash(rt: *Runtime, recv: Value) Error!Value {
