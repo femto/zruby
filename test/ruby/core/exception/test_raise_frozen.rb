@@ -25,4 +25,40 @@ class TestRaiseFrozen < ZRuby::TestCase
     assert_equal "shared", a.message
     assert_nil SHARED.cause
   end
+
+  class Sneaky < RuntimeError
+    def frozen? = false
+    def dup = self
+  end
+
+  def test_a_class_overriding_frozen_and_dup_still_raises_a_copy
+    shared = Sneaky.new("sneaky")
+    shared.set_backtrace([])
+    shared.freeze
+    raised = begin
+      raise shared
+    rescue => e
+      e
+    end
+    refute_same shared, raised
+    assert_instance_of Sneaky, raised
+    assert_equal "sneaky", raised.message
+  end
+
+  # One never raised has no backtrace to share, so it goes out as it is.
+  def test_a_frozen_exception_without_a_backtrace_is_raised_itself
+    fresh = RuntimeError.new("fresh").freeze
+    raised = begin
+      begin
+        raise "outer"
+      rescue
+        raise fresh
+      end
+    rescue => e
+      e
+    end
+    assert_same fresh, raised
+    assert_nil raised.cause
+    assert_nil raised.backtrace
+  end
 end

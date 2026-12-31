@@ -587,8 +587,15 @@ module Kernel
       Primitive.rb_raise_exc(TypeError.new("exception class/object expected"), false, nil, false, false)
     end
 
-    # A frozen exception can't take a cause or backtrace, so a copy is raised.
-    exc = exc.dup if exc.frozen?
+    # A frozen exception that has been raised before is raised as a copy, so this
+    # raise's cause and backtrace don't land on the shared one. The copy is made
+    # as Kernel#dup makes one, whatever the class's own frozen? or dup say.
+    if Primitive.rb_obj_frozen_p(exc) && !Primitive.rb_exc_stored_backtrace(exc).nil?
+      copy = Primitive.rb_class_alloc Primitive.rb_obj_class(exc)
+      Primitive.rb_obj_init_copy copy, exc
+      Primitive.send copy, :initialize_dup, exc
+      exc = copy
+    end
     exc.set_backtrace(args[2]) if args.size == 3
     Primitive.rb_raise_exc(exc, has_cause, cause, false, true)
   end

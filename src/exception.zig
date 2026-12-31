@@ -220,6 +220,8 @@ pub const RException = struct {
 
     pub fn setupCause(rt: *Runtime, exc: Value, explicit_cause: Value, is_bare_reraise: bool) Error!void {
         if (!rt.isExceptionInstance(exc) or isInternalException(rt, exc)) return;
+        // A frozen exception never raised before goes out as it is, without one.
+        if (exc.isFrozen()) return;
         var cause = explicit_cause;
 
         if (cause == Value.qundef) {

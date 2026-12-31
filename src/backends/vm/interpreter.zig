@@ -935,6 +935,8 @@ pub const VM = struct {
         const target = self.rt.unwrapFatal(self.ec.errinfo);
         if (!self.rt.isExceptionInstance(target)) return;
         if (!target.cast(RException).backtrace.isNil()) return;
+        // Ruby leaves a frozen exception without a backtrace.
+        if (target.isFrozen()) return;
 
         const scope = self.rt.newScope();
         defer scope.release();
@@ -3142,13 +3144,22 @@ pub const VM = struct {
         };
 
         const iseq_cur = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
-        cc.bindForCallee(fp, info, iseq_cur.callInfoSlice()[x.ci], &target, &def) catch |err| {
-            self.ec.sp = cc.sp;
-            if (err == error.RubyException and def.kind == .iseq) {
-                self.captureBacktraceWithCallee(fp, pc, .qnil, target) catch {};
-            }
-            return err;
-        };
+        {
+            // Not every path in the binding holds the target, and the error it
+            // raises allocates, so the backtrace below reads the target from here.
+            const scope = self.rt.newScope();
+            defer scope.release();
+            const held_target = scope.holdRef(target);
+            cc.bindForCallee(fp, info, iseq_cur.callInfoSlice()[x.ci], &target, &def) catch |err| {
+                self.ec.sp = cc.sp;
+                const callee = held_target.get();
+                const kind = callee.cast(RMethod).body().kind;
+                if (err == error.RubyException and (kind == .iseq or kind == .bmethod)) {
+                    self.captureBacktraceWithCallee(fp, pc, .qnil, callee) catch {};
+                }
+                return err;
+            };
+        }
         sp = cc.sp;
         const given = cc.given;
         const rest_prebuilt = cc.rest_prebuilt;
