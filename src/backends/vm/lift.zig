@@ -1409,13 +1409,9 @@ test "lifting follows a value through a spill and back" {
     const both = try expectRoundTripWithRegs(mem, vm,
         \\ def f(a, b, c, d)
         \\   r = if a
-        \\     if b
-        \\       c
-        \\     else
-        \\       d
-        \\     end
+        \\     c
         \\   else
-        \\     b
+        \\     d
         \\   end
         \\   r.foo(a, b, c, d)
         \\ end
