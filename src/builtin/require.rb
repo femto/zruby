@@ -3,7 +3,17 @@ $LOADED_FEATURES = []
 
 module RubyVM
   module FeatureLoader
+    # The Thread loading each file.
     LOADING = {}
+    # The Queue that threads waiting for a file sleep on, closed when it's done.
+    WAITING = {}
+    # For each file that an autoload is loading, the constants it has assigned so far,
+    # which only the thread loading it can see: the autoload's feature, then module, name,
+    # value and location for each.
+    AUTOLOADING = {}
+    # The loaded feature that each real path was loaded as.
+    REAL_PATHS = {}
+    Primitive.rb_loading_tables(LOADING, AUTOLOADING)
     LOADED_BUILTINS = {}
     @lazy_gems = false
 
@@ -32,7 +42,17 @@ module RubyVM
     # @frozen
     #: (String) -> String?
     def self.find_feature_or_file feature
+      feature = File.expand_path(feature) if feature.start_with?("~")
       Primitive.rb_find_feature(feature, false)
+    end
+
+    # Whether the Ruby file that `feature` names is loaded, wherever on `$LOAD_PATH` it
+    # came from.
+    # @frozen
+    #: (String) -> bool
+    def self.provided? feature
+      feature = File.expand_path(feature) if feature.start_with?("~")
+      Primitive.rb_feature_loaded(feature)
     end
 
     # The file `load` runs for `path`: searched for on `$LOAD_PATH` as named, or
@@ -40,13 +60,17 @@ module RubyVM
     # @frozen
     #: (String) -> String?
     def self.find_file path
+      path = File.expand_path(path) if path.start_with?("~")
       Primitive.rb_find_feature(path, true)
     end
 
     # @frozen
     #: (String) -> bool
     def self.loaded?(path)
-      $LOADED_FEATURES.include?(path)
+      return true if $LOADED_FEATURES.include?(path)
+      # The same file by another name, through a symlink.
+      feature = REAL_PATHS[Primitive.rb_real_path(path)]
+      !feature.nil? && $LOADED_FEATURES.include?(feature)
     end
 
     # true when this thread now holds `path`, otherwise the thread that does. Only
@@ -71,14 +95,36 @@ module RubyVM
     # @frozen
     #: (String) -> void
     def self.finish(path)
-      LOADING.delete(path)
+      constants = AUTOLOADING[path]
+      Primitive.rb_autoload_publish(constants) unless constants.nil?
       $LOADED_FEATURES << path
+      REAL_PATHS[Primitive.rb_real_path(path)] = path
+      release path
+    end
+
+    # @frozen
+    #: (String | Integer) -> void
+    def self.release path
+      LOADING.delete(path)
+      AUTOLOADING.delete(path)
+      WAITING.delete(path)&.close
+    end
+
+    # Sleeps until `owner` is done with `path`.
+    # @frozen
+    #: (String | Integer, Thread) -> void
+    def self.wait_for path, owner
+      # Another thread may get here at any call, so what counts is what's in the table.
+      queue = ::Thread::Queue.new
+      WAITING[path] = queue unless WAITING.key?(path)
+      queue = WAITING[path]
+      queue&.pop if held_by?(path, owner)
     end
 
     # @frozen
     #: (String | Integer) -> void
     def self.abandon(path)
-      LOADING.delete(path)
+      release path if held_by?(path, Thread.current)
     end
 
     # Claims `path` for this thread, first waiting out another thread's load of it.
@@ -90,9 +136,12 @@ module RubyVM
       return false if loaded?(path)
       owner = claim(path)
       while owner != true
-        return false if owner.equal?(Thread.current)
+        if owner.equal?(Thread.current)
+          warn "loading in progress, circular require considered harmful - #{path}", uplevel: 0 if $VERBOSE
+          return false
+        end
         # What the other thread defines is there once it finishes.
-        Thread.pass while held_by?(path, owner)
+        wait_for path, owner
         return false if loaded?(path)
         owner = claim(path)
       end
@@ -102,6 +151,9 @@ module RubyVM
         abandon(path)
         return false
       end
+      # This may be another try, after waiting for a thread whose load failed.
+      autoload = Primitive.rb_getiv(Thread.current, :__autoload__)
+      AUTOLOADING[path] = [autoload[1]] if autoload && path == autoload[0]
       true
     end
 
@@ -110,8 +162,17 @@ module RubyVM
     # @frozen
     #: (String) -> bool
     def self.run_autoload feature
-      Primitive.send(TOPLEVEL_BINDING.receiver, :require, feature)
-      path = find_feature_or_file(feature) || LAZY_BUILTINS[feature]
+      path = find_feature_or_file(feature)
+      return false if path && held_by?(path, Thread.current)
+      # Tells `acquire` to keep the file's constants to this thread.
+      outer = Primitive.rb_getiv(Thread.current, :__autoload__)
+      Primitive.rb_setiv(Thread.current, :__autoload__, [path, feature])
+      begin
+        Primitive.send(TOPLEVEL_BINDING.receiver, :require, feature)
+      ensure
+        Primitive.rb_setiv(Thread.current, :__autoload__, outer)
+      end
+      path ||= LAZY_BUILTINS[feature]
       path.nil? || !held_by?(path, Thread.current)
     end
 
@@ -122,7 +183,7 @@ module RubyVM
       owner = claim(idx)
       while owner != true
         return false if owner.equal?(Thread.current)
-        Thread.pass while held_by?(idx, owner)
+        wait_for idx, owner
         return false if LOADED_BUILTINS[idx]
         owner = claim(idx)
       end
@@ -134,7 +195,6 @@ module RubyVM
 
       begin
         Primitive.rb_load_lazy_builtin(idx)
-        LOADING.delete(idx)
         LOADED_BUILTINS[idx] = true
       ensure
         abandon(idx)
@@ -212,16 +272,18 @@ end
 $LOAD_PATH.extend(RubyVM::FeatureLoader::LoadPath)
 
 module Kernel
-  #: (String) -> bool
+  #: (untyped) -> bool
   def require feature
-    return Primitive.send(Ractor, :__on_main, :require, File.path(feature).dup) unless Ractor.main?
+    feature = File.path(feature)
+    return Primitive.send(Ractor, :__on_main, :require, feature.dup) unless Ractor.main?
     # Core defines everything in the stdlib's monitor.rb, which Ruby preloads.
     return false if feature == "monitor" || feature == "monitor.rb"
+    return false if RubyVM::FeatureLoader.provided?(feature)
     path = RubyVM::FeatureLoader.find_feature_or_file(feature)
     if path.nil?
       idx = RubyVM::FeatureLoader::LAZY_BUILTINS[feature]
       return RubyVM::FeatureLoader.load_lazy_builtin(idx) unless idx.nil?
-      return false if RubyVM::FeatureLoader::PROVIDED.include?(feature)
+      return false if RubyVM::FeatureLoader::PROVIDED.include?(feature) || $LOADED_FEATURES.include?(feature)
       if RubyVM::FeatureLoader.load_rubygems
         return ::Kernel.instance_method(:require).bind_call(self, feature)
       end
@@ -273,6 +335,7 @@ module Kernel
 
   #: (String) -> bool
   def require_relative feature
+    feature = File.path(feature)
     # Never calls `require`: `self` can define its own, as Bundler does, and
     # RubyGems replaces Kernel's.
     expanded = Primitive.rb_expand_relative(feature)

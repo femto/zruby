@@ -2986,13 +2986,16 @@ pub const Compiler = struct {
 
     fn definedRunsReceiver(value_in: *const c.pm_node_t) bool {
         const value = definedOperand(value_in);
-        if (value.*.type != c.PM_CALL_NODE) return false;
-        const call: *const c.pm_call_node_t = @ptrCast(@alignCast(value));
-        const recv = call.*.receiver orelse return false;
+        const recv = switch (value.*.type) {
+            c.PM_CALL_NODE => @as(*const c.pm_call_node_t, @ptrCast(@alignCast(value))).*.receiver,
+            // Reading the parent may autoload it.
+            c.PM_CONSTANT_PATH_NODE => @as(*const c.pm_constant_path_node_t, @ptrCast(@alignCast(value))).*.parent,
+            else => return false,
+        } orelse return false;
         return staticDefined(recv) == null;
     }
 
-    /// `defined?(a(1).b)`: anything the receiver raises makes the answer nil.
+    /// `defined?(a(1).b)` and `defined?(A::B)`: anything the receiver raises makes the answer nil.
     fn compileGuardedDefined(cc: *Compiler, scope: *Scope, value: *const c.pm_node_t) !*Insn {
         try cc.spillLocals(scope);
         const saved = try scope.pushGetException();

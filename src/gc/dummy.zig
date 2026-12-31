@@ -51,12 +51,16 @@ const Bits = struct {
     }
 
     /// The first set bit in `from..limit`, or `limit`.
-    fn next(self: Bits, from: usize, limit: usize) usize {
-        var i = from;
-        while (i < limit) {
-            const word = self.masks[i / 64] >> @intCast(i % 64);
-            if (word != 0) return @min(limit, i + @ctz(word));
-            i = (i / 64 + 1) * 64;
+    inline fn next(self: Bits, from: usize, limit: usize) usize {
+        if (from >= limit) return limit;
+        var w = from / 64;
+        const rem = self.masks[w] >> @intCast(from % 64);
+        if (rem != 0) return @min(limit, from + @ctz(rem));
+        w += 1;
+        const end_w = (limit + 63) / 64;
+        while (w < end_w) : (w += 1) {
+            const m = self.masks[w];
+            if (m != 0) return @min(limit, w * 64 + @ctz(m));
         }
         return limit;
     }
@@ -105,14 +109,14 @@ const Space = struct {
     }
 
     /// Whether a cell starts at `addr`.
-    fn holdsCell(self: *const Space, addr: usize) bool {
-        if (addr < self.base() or addr % @sizeOf(u64) != 0) return false;
-        const i = self.indexOf(addr);
-        return i < self.hp and self.starts.isSet(i);
+    inline fn holdsCell(self: *const Space, addr: usize) bool {
+        const off = addr -% self.base();
+        if (off >= self.hp * @sizeOf(u64) or (off & (@sizeOf(u64) - 1)) != 0) return false;
+        return self.starts.isSet(off / @sizeOf(u64));
     }
 
     /// Words from the cell at `i` to the next one.
-    fn extent(self: *const Space, i: usize) usize {
+    inline fn extent(self: *const Space, i: usize) usize {
         return self.starts.next(i + 1, self.hp) - i;
     }
 
@@ -430,6 +434,13 @@ pub const Gc = struct {
         self.collectAtSafepoint(heap);
     }
 
+    pub fn setStress(self: *Gc, heap: *Heap, on: bool) void {
+        self.lockHeap(heap.rt);
+        defer self.unlockHeap(heap.rt);
+        const was_on = @atomicRmw(bool, &self.gc_stress, .Xchg, on, .monotonic);
+        if (was_on and !on) self.gc_requested = false;
+    }
+
     /// Start a fresh to-space with room for `n` words, condemning the full one with
     /// the next. For a to-space still full after a collection, or with no roots to
     /// collect against.
@@ -545,14 +556,11 @@ pub const Gc = struct {
     fn forward(self: *Gc, slot: *Value) void {
         std.debug.assert(slot.isHeapObject());
         const addr = slot.raw();
-        // A slot visited twice already names a copy.
-        if (self.to.holdsCell(addr)) return;
         // Every address reached from a root or a reference slot must be a cell this
-        // collector handed out. It is the cheapest possible statement of the rooting
-        // invariant, and it is where a violation is still attributable: one
-        // allocation later the address has been recycled or poisoned, and the failure
-        // surfaces as a corrupt `layout` byte with no way back to the slot that named it.
+        // collector handed out. Check condemned space first since almost all edges
+        // during tracing point into it; `to` is only hit when a slot is visited twice.
         const space = self.condemnedSpaceOf(addr) orelse {
+            if (self.to.holdsCell(addr)) return;
             if (self.scanning == Value.absent) {
                 std.debug.print("GC: root slot @0x{x}", .{@intFromPtr(slot)});
             } else {
@@ -592,7 +600,8 @@ pub const Gc = struct {
         if (owes_hash) object.installIdentityHash(new, old.raw());
         space.words[i] = new.raw();
         space.forwarded.set(i);
-        @import("../capi/bridge.zig").objectMoved(old.raw(), new.raw());
+        const capi_bridge = @import("../capi/bridge.zig");
+        if (capi_bridge.track_moves.load(.monotonic)) capi_bridge.objectMoved(old.raw(), new.raw());
         self.relocations += 1;
         self.live_cells += 1;
         return new;
@@ -714,9 +723,9 @@ pub const Gc = struct {
         // it is copied but not yet scanned.
         var next: usize = 0;
         while (next < self.to.hp) {
-            const n = self.to.extent(next);
+            const after = self.to.starts.next(next + 1, self.to.hp);
             self.scan(self.to.cell(next));
-            next += n;
+            next = after;
         }
         // Not generational: every collection is the whole heap.
         sampler.gcTraced(true);

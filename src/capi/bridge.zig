@@ -54,13 +54,16 @@ threadlocal var active_rt: ?*Runtime = null;
 /// root scanning and cleared before `Shared.deinit` frees its `HandlePool`.
 var mark_pool: std.atomic.Value(?*HandlePool) = .init(null);
 
+/// Enabled lazily during a collection only if a C `dmark` callback calls
+/// `toCValueWhileMarking`, so normal collections skip per-object hash lookups.
+pub var track_moves: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
 pub fn setMarkPool(pool: ?*HandlePool) void {
     mark_pool.store(pool, .release);
 }
 
-/// Called by the collectors for each object they move.
 pub fn objectMoved(from: usize, to: usize) void {
-    if (mark_pool.load(.monotonic)) |pool| pool.objectMoved(from, to);
+    if (mark_pool.load(.acquire)) |pool| pool.objectMoved(from, to);
 }
 
 pub fn detachShared(shared: *@import("../shared.zig").Shared) void {
@@ -3924,15 +3927,20 @@ pub export fn rb_path_to_class(c_path: usize) callconv(.c) usize {
 pub export fn rb_path2class(path_ptr: [*:0]const u8) callconv(.c) usize {
     const rt = getActiveRuntime();
     const path = std.mem.span(path_ptr);
-    var cur = rt.cObject;
+    const scope = rt.newScope();
+    defer scope.release();
+    const cur = scope.holdRef(rt.cObject);
     var it = std.mem.splitSequence(u8, path, "::");
     while (it.next()) |seg| {
         if (seg.len == 0) continue;
         const id = rt.intern(seg) catch |err| raiseErr(rt, err);
-        cur = cur.cast(RClass).constGet(id) orelse
-            raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path}));
+        cur.set(unwrapOpt(rt, rt.ownConst(cur.get(), id)) orelse
+            raiseErr(rt, rt.raisef(rt.eArgumentError, "undefined class/module {s}", .{path})));
+        if (!cur.get().isClass() and !cur.get().isModule()) {
+            raiseErr(rt, rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{path}));
+        }
     }
-    return toC(rt, cur);
+    return toC(rt, cur.get());
 }
 
 pub export fn rb_require(fname_ptr: [*:0]const u8) callconv(.c) usize {

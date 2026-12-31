@@ -556,6 +556,22 @@ pub const ShapeTree = struct {
         return out[0..n];
     }
 
+    /// The atoms of the `n` types objects of shape `id` were bound with. Null when there
+    /// aren't `n`, or one of them names a class the atoms can't stand for.
+    pub inline fn boundAtoms(self: *const Self, id: ShapeId, comptime n: usize) ?[n]TypeSet.Bits {
+        var out: [n]TypeSet.Bits = undefined;
+        var cur = self.at(id).boundTypesNode();
+        var i: usize = n;
+        while (i > 0) {
+            i -= 1;
+            if (cur == .none) return null;
+            const s = self.at(cur);
+            out[i] = s.edge.boundAtomsOf() orelse return null;
+            cur = s.parent;
+        }
+        return if (self.at(cur).boundTypesNode() == .none) out else null;
+    }
+
     pub fn indexOf(self: *const Self, id: ShapeId, name: SymbolId) ?u8 {
         var it = self.fields(id);
         while (it.next()) |f| if (f.name == name) return f.slot;

@@ -79,6 +79,12 @@ class Module
     Primitive.rb_module_exec(self, blk).call(self)
   end
 
+  # @overload
+  def module_eval &blk
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if blk.nil?
+    Primitive.rb_module_exec(self, blk).call(self)
+  end
+
   # Not an alias of `module_eval`: the string form reads the locals of the frame
   # that called it, so it can't go through another method.
   # @frozen
@@ -91,6 +97,12 @@ class Module
       return Primitive.rb_eval_under(self, args[0], args[1], args[2], true).call
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+    Primitive.rb_module_exec(self, blk).call(self)
+  end
+
+  # @overload
+  def class_eval &blk
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if blk.nil?
     Primitive.rb_module_exec(self, blk).call(self)
   end
 

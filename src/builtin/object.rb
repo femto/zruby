@@ -56,6 +56,12 @@ class BasicObject
     Primitive.rb_instance_exec(self, blk).call(self)
   end
 
+  # @overload
+  def instance_eval &blk
+    ::Kernel.raise ::ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if blk.nil?
+    Primitive.rb_instance_exec(self, blk).call(self)
+  end
+
   private
 
   # @frozen

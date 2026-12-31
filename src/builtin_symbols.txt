@@ -941,6 +941,7 @@ colliding_keys
 home_bin
 bin_counts
 hash_shortcut
+element_kind
 hash_entry_key
 eql
 fixnum_add

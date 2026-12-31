@@ -89,6 +89,9 @@ pub const HandlePool = struct {
     lock: std.atomic.Mutex = .unlocked,
     slabs: std.ArrayList([]HandleSlot) = .empty,
     by_value: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    /// True once `toCValueWhileMarking` has synced forwarded addresses into `by_value`
+    /// for the current collection (cleared in `afterCollect`).
+    marking_synced: bool = false,
     registered_addrs: std.AutoHashMapUnmanaged(*usize, void) = .empty,
     freelist_head: u32 = FREE_END,
     active_count: usize = 0,
@@ -519,20 +522,41 @@ pub const HandlePool = struct {
     }
 
     /// `toCValue` during a collection. `val` can be an object's old address or its new
-    /// one, and `by_value` has both (`objectMoved`).
+    /// one. On the first miss in a collection, syncs all already-moved handles into
+    /// `by_value` once and enables `objectMoved` for the rest of the collection so
+    /// subsequent lookups stay O(1).
     pub fn toCValueWhileMarking(self: *HandlePool, val: Value) usize {
         if (!val.isHeapObject()) return immediateToC(val);
         self.acquireLock();
         defer self.releaseLock();
-        const idx = self.by_value.get(val.raw()) orelse
-            (self.acquireIndexUnlocked(Gc.forwarded(val)) catch @panic("GC OOM"));
+        if (self.by_value.get(val.raw())) |idx| return encodeHandle(idx);
+        const cur = Gc.forwarded(val);
+        if (cur != val) {
+            if (self.by_value.get(cur.raw())) |idx| return encodeHandle(idx);
+        }
+        if (!self.marking_synced) {
+            self.marking_synced = true;
+            @import("bridge.zig").track_moves.store(true, .release);
+            for (self.slabs.items, 0..) |slab, slab_i| {
+                const base_idx: u32 = @intCast(slab_i << SLAB_SHIFT);
+                for (slab, 0..) |*slot, slot_i| {
+                    if (slot.slot_flags & FLAG_IN_USE == 0) continue;
+                    const moved = Gc.forwarded(slot.value);
+                    if (moved.isHeapObject()) {
+                        const idx = base_idx + @as(u32, @intCast(slot_i));
+                        self.by_value.put(self.allocator, moved.raw(), idx) catch @panic("GC OOM");
+                    }
+                }
+            }
+            if (self.by_value.get(cur.raw())) |idx| return encodeHandle(idx);
+        }
+        const idx = self.acquireIndexUnlocked(cur) catch @panic("GC OOM");
         return encodeHandle(idx);
     }
 
-    /// The collector moved an object. Keeps `by_value` finding its handle at either
-    /// address until `afterCollect` rebuilds it.
     pub fn objectMoved(self: *HandlePool, from: usize, to: usize) void {
-        if (self.active_count == 0) return;
+        self.acquireLock();
+        defer self.releaseLock();
         const idx = self.by_value.get(from) orelse return;
         self.by_value.put(self.allocator, to, idx) catch @panic("GC OOM");
     }
@@ -767,6 +791,10 @@ pub const HandlePool = struct {
     /// objects died, and rebuilds `by_value` in one allocation-free pass from the
     /// final post-relocation `slot.value` addresses.
     pub fn afterCollect(self: *HandlePool) void {
+        if (self.marking_synced) {
+            self.marking_synced = false;
+            @import("bridge.zig").track_moves.store(false, .release);
+        }
         if (self.active_count == 0) return;
         self.by_value.clearRetainingCapacity();
         for (self.slabs.items, 0..) |slab, slab_i| {
