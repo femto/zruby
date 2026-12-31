@@ -94,6 +94,20 @@ pub export fn zruby_current_jmp_slot() callconv(.c) ?*?*anyopaque {
     return &rt.ec().c_jmp_buf;
 }
 
+/// The handle stack's depth where a jump point is set. A raise that longjmps back
+/// to it skips the `defer scope.release()` of every Zig frame in between, so the
+/// landing cuts the stack back to here with `zruby_handle_reset`.
+pub export fn zruby_handle_mark() callconv(.c) u32 {
+    const rt = active_rt orelse return 0;
+    return rt.ec().handleStack().len;
+}
+
+pub export fn zruby_handle_reset(mark: u32) callconv(.c) void {
+    const rt = active_rt orelse return;
+    const stack = rt.ec().handleStack();
+    if (stack.len > mark) stack.len = mark;
+}
+
 extern fn zruby_call_c_func(
     func_ptr: *const anyopaque,
     arity: c_int,

@@ -24,6 +24,8 @@ extern VALUE rb_ary_new_from_values(long n, const VALUE *elts);
 extern VALUE rb_yield_values2(int n, const VALUE *argv);
 
 extern void **zruby_current_jmp_slot(void);
+extern uint32_t zruby_handle_mark(void);
+extern void zruby_handle_reset(uint32_t mark);
 
 __attribute__((noreturn)) void zruby_raise_jump(void) {
     void **slot = zruby_current_jmp_slot();
@@ -42,10 +44,12 @@ int zruby_call_block_func(void *func_ptr, VALUE yielded, VALUE data2, int argc, 
     jmp_buf jb;
     void **volatile slot = zruby_current_jmp_slot();
     void *volatile prev = slot ? *slot : NULL;
+    volatile uint32_t mark = zruby_handle_mark();
     if (slot) *slot = &jb;
 
     if (setjmp(jb) != 0) {
         if (slot) *slot = prev;
+        zruby_handle_reset(mark);
         return 1;
     }
 
@@ -59,10 +63,12 @@ int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VAL
     jmp_buf jb;
     void **volatile slot = zruby_current_jmp_slot();
     void *volatile prev = slot ? *slot : NULL;
+    volatile uint32_t mark = zruby_handle_mark();
     if (slot) *slot = &jb;
 
     if (setjmp(jb) != 0) {
         if (slot) *slot = prev;
+        zruby_handle_reset(mark);
         return 1;
     }
 
