@@ -2999,6 +2999,60 @@ pub const VM = struct {
         return .{ .done = sp };
     }
 
+    noinline fn isaSlow(self: *VM, x: Index, fp: usize, sp_in: usize) RtError!IndexSlowResult {
+        const regs = &self.ec.regs;
+        const recv = regs[x.recv];
+        const mod = regs[x.key];
+        const cls = self.rt.classOf(recv);
+        const iseq = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
+        const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
+        const has_refs = frame_cref != .qnil and frame_cref.cast(RCRef).has_refinements;
+
+        if (!has_refs) {
+            if (iseq.methodPolyAt(x.ci).lookupIsA(cls, mod)) |res| {
+                regs[x.value] = res;
+                return .{ .done = sp_in };
+            }
+        }
+
+        const pre_serial = cls.cast(RClass).methodSerial();
+        const info = CallInfo.fromValue(iseq.callInfoAt(x.ci));
+        const mv = self.rt.findInstanceMethodWithCref(cls, info.name, frame_cref, null);
+        if (mv != null and mv.?.cast(RMethod).visibility == .public and Runtime.isNativeEntry(mv.?, object.RObject.objIsA)) {
+            if (!mod.isModule() and !mod.isClass()) {
+                self.ec.sp = sp_in;
+                self.ec.fp = fp;
+                return self.rt.raiseWith(self.rt.eTypeError, "class or module required");
+            }
+            const res = Value.fromBool(self.rt.isKindOf(recv, mod));
+            if (!has_refs) {
+                self.ec.sp = sp_in;
+                self.ec.fp = fp;
+                RMethodCacheTable.installIsA(self.rt, iseq.method_caches, x.ci, cls, mod, res, pre_serial);
+            }
+            regs[x.value] = res;
+            return .{ .done = sp_in };
+        }
+
+        var sp = sp_in;
+        if (x.saved != 0) {
+            if (sp + @popCount(x.saved) > self.ec.stack.len) {
+                self.ec.sp = sp;
+                return self.overflow();
+            }
+            var m = x.saved;
+            while (m != 0) : (m &= m - 1) {
+                self.ec.stack[sp] = regs[@ctz(m)];
+                sp += 1;
+            }
+        }
+        self.ec.sp = sp;
+        self.ec.fp = fp;
+        regs[lir.arg(0)] = recv;
+        regs[lir.arg(1)] = mod;
+        return .{ .fallback_call = sp };
+    }
+
     noinline fn csetSlow(self: *VM, x: Index, fp: usize, sp_in: usize) RtError!IndexSlowResult {
         const regs = &self.ec.regs;
         var sp = sp_in;
@@ -3829,6 +3883,38 @@ pub const VM = struct {
                     },
                 }
             },
+            .isa => {
+                const x: Index = @bitCast(word);
+                const frame_cref = method_mod.codeCref(stack[fp + frame_method]);
+                const has_refs = frame_cref != .qnil and frame_cref.cast(RCRef).has_refinements;
+                if (!has_refs) {
+                    const cls = self.rt.classOf(regs[x.recv]);
+                    if (v.iseq.methodSlot0At(x.ci).lookupIsA(cls, regs[x.key])) |res| {
+                        regs[x.value] = res;
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    }
+                }
+                switch (self.isaSlow(x, fp, sp) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                }) {
+                    .done => |new_sp| {
+                        sp = new_sp;
+                        v.reload(stack[fp + frame_method]);
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    },
+                    .fallback_call => |new_sp| {
+                        sp = new_sp;
+                        v.reload(stack[fp + frame_method]);
+                        continue :vm .call;
+                    },
+                }
+            },
             .cgeti => {
                 const x: Index = @bitCast(word);
                 const r0 = regs[x.recv];
@@ -4432,8 +4518,8 @@ pub const VM = struct {
                         v.iseq.constSlice()[x.k + 1];
                     break :blk if (!cached.isSymbol()) cached else null;
                 } else null;
-                // `cget`, `cset`, and `binop_*` arrive here with their own layouts.
-                if (x.recv_self and x.op != .cget and x.op != .cgeti and x.op != .cset and !isBinOp(x.op)) regs[0] = stack[fp + frame_self];
+                // `cget`, `cset`, `isa`, and `binop_*` arrive here with their own layouts.
+                if (x.recv_self and x.op != .cget and x.op != .cgeti and x.op != .cset and x.op != .isa and !isBinOp(x.op)) regs[0] = stack[fp + frame_self];
 
                 if (x.simple) if (static_target) |target| {
                     const simple_def = target.cast(RMethod).body();
@@ -4458,7 +4544,7 @@ pub const VM = struct {
                     continue :vm opOf(word);
                 };
 
-                const use_mc = static_target == null and !has_refs and !info.flags.is_super;
+                const use_mc = static_target == null and !has_refs and !info.flags.is_super and x.op != .isa;
                 const mc_recv_class = if (use_mc) self.rt.classOf(regs[0]) else Value.absent;
                 const cached_target: ?Value = if (use_mc)
                     v.iseq.methodSlot0At(x.ci).lookup(mc_recv_class)
@@ -5396,7 +5482,7 @@ inline fn returnSavedWord(stack: anytype, sp: *usize, regs: *[lir.total_regs]Val
     if (isBinOp(op)) {
         const b: BinOp = @bitCast(word);
         regs[b.dst] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
-    } else if (op == .cget or op == .cgeti) {
+    } else if (op == .cget or op == .cgeti or op == .isa) {
         const idx: Index = @bitCast(word);
         regs[idx.value] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
     }
@@ -5408,7 +5494,7 @@ noinline fn returnSavedWordCold(stack: [*]const Value, sp_in: usize, regs: *[lir
     const saved: u16 = if (isBinOp(op))
         @truncate(call_word >> 48)
     else switch (op) {
-        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(call_word >> 48),
+        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset, .isa => @truncate(call_word >> 48),
         else => 0,
     };
     returnSavedWord(stack, &sp, regs, call_word, saved);
@@ -5424,7 +5510,7 @@ inline fn savedBefore(words: anytype, pc: usize) u16 {
     const op = opOf(words[pc - 1]);
     if (isBinOp(op)) return @truncate(words[pc - 1] >> 48);
     return switch (op) {
-        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(words[pc - 1] >> 48),
+        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset, .isa => @truncate(words[pc - 1] >> 48),
         else => 0,
     };
 }
@@ -6266,6 +6352,7 @@ pub const Encoded = union(Op) {
     cset: Index,
     cget: Index,
     cgeti: Index,
+    isa: Index,
     binop: BinOp,
     binopi: BinOp,
     alias: Alias,
@@ -6440,6 +6527,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .cset => .{ .cset = @bitCast(word) },
         .cget => .{ .cget = @bitCast(word) },
         .cgeti => .{ .cgeti = @bitCast(word) },
+        .isa => .{ .isa = @bitCast(word) },
         .binop => .{ .binop = @bitCast(word) },
         .binopi => .{ .binopi = @bitCast(word) },
         .binop_add => .{ .binop_add = @bitCast(word) },
@@ -7149,6 +7237,14 @@ const Pools = struct {
                 .ci = try p.callInfoIndex(.{ .name = "[]", .argc = 2, .self_call = false }),
                 .recv = try p.reg(x.recv),
                 .key = x.imm,
+                .value = try p.reg(x.dst),
+                .saved = x.saved,
+            }),
+            .isa => |x| @bitCast(Index{
+                .op = .isa,
+                .ci = try p.callInfoIndex(.{ .name = if (x.kind_of) "kind_of?" else "is_a?", .argc = 2, .self_call = false }),
+                .recv = try p.reg(x.recv),
+                .key = try p.reg(x.mod),
                 .value = try p.reg(x.dst),
                 .saved = x.saved,
             }),
@@ -8049,6 +8145,11 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
         .cget => |x| .{ .cget = .{ .dst = x.value, .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cgeti => |x| .{ .cgeti = .{ .dst = x.value, .recv = x.recv, .imm = x.key, .saved = x.saved } },
+        .isa => |x| blk: {
+            const info = CallInfo.fromValue(iseq.callInfoAt(x.ci));
+            const name = rt.id2name(info.name);
+            break :blk .{ .isa = .{ .dst = x.value, .recv = x.recv, .mod = x.key, .kind_of = std.mem.eql(u8, name, "kind_of?"), .saved = x.saved } };
+        },
         .binop, .binopi => unreachable,
         inline .binop_add,
         .binop_sub,
@@ -8677,6 +8778,8 @@ test "every instruction survives a trip through the ISeq" {
         .{ .hget = .{ .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cget = .{ .dst = 3, .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cgeti = .{ .dst = 3, .recv = 1, .imm = 7, .saved = 0x8001 } },
+        .{ .isa = .{ .dst = 3, .recv = 1, .mod = 2, .kind_of = false, .saved = 0x8001 } },
+        .{ .isa = .{ .dst = 3, .recv = 1, .mod = 2, .kind_of = true, .saved = 0x8001 } },
         .{ .cset = .{ .recv = 1, .key = 2, .value = 3, .saved = 0x8001 } },
         .{ .binop = .{ .dst = 3, .lhs = 1, .rhs = 2, .kind = .add, .saved = 0x8001 } },
         .{ .binopi = .{ .dst = 3, .lhs = 1, .imm = 42, .kind = .bitand, .saved = 0x8001 } },

@@ -910,7 +910,7 @@ fn kind(rt: *Runtime, v: Value) Kind {
         .io, .thread, .fiber, .weak_map => .never,
         .data => if (isFrozenShareableData(v)) .frozen else .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
-        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .dynamic_symbol_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .ivar_type, .method_type => .never,
+        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .dynamic_symbol_table, .weak_map_table, .method, .method_def, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .isa_cache_entry, .const_cache_entry, .cref, .ivar_type, .method_type => .never,
         .object => if (rt.realClassOf(v) == rt.cBinding) .never else .frozen,
         .bound_method => .method,
         .string, .array, .hash, .set, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,

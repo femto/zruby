@@ -990,6 +990,10 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .cget = .{ .recv = obj, .key = key } });
     }
 
+    pub fn pushIsA(self: *Scope, recv: *Insn, mod: *Insn, kind_of: bool) !*Insn {
+        return try self.pushInsn(.{ .isa = .{ .recv = recv, .mod = mod, .kind_of = kind_of } });
+    }
+
     pub fn pushGetConstant(self: *Scope, cref: *Insn, name: []const u8) !*Insn {
         return try self.pushInsn(.{ .get_constant = .{ .owner = cref, .name = name } });
     }
