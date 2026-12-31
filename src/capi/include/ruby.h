@@ -632,6 +632,9 @@ int rb_during_gc(void);
 int rb_long2int(long val);
 void rb_out_of_int(SIGNED_VALUE num);
 VALUE rb_syserr_new(int n, const char *mesg);
+VALUE rb_syserr_new_str(int n, VALUE mesg);
+VALUE rb_get_path(VALUE obj);
+#define FilePathValue(v) ((v) = rb_get_path(v))
 VALUE rb_ary_new_from_values(long n, const VALUE *elts);
 #define rb_ary_new4 rb_ary_new_from_values
 VALUE rb_ary_push(VALUE ary, VALUE item);
