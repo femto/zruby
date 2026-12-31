@@ -534,6 +534,15 @@ class String
     false
   end
 
+  # @overload
+  def start_with? prefix
+    if prefix.is_a?(Regexp)
+      Primitive.rb_reg_start_with_p(prefix, self)
+    else
+      Primitive.rb_str_affix_p(self, Primitive.coerce_to(prefix, :str), false)
+    end
+  end
+
   # @frozen
   #: (*untyped) -> bool
   def end_with? *suffixes
@@ -543,6 +552,11 @@ class String
       i = i.saturating_succ
     end
     false
+  end
+
+  # @overload
+  def end_with? suffix
+    Primitive.rb_str_affix_p(self, Primitive.coerce_to(suffix, :str), true)
   end
 
   # @frozen
