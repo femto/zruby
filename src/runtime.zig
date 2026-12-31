@@ -3904,8 +3904,17 @@ pub const Runtime = struct {
                 if (found != .qundef and found.cast(RMethod).def == e.def) return k.cast(RClass).getSuper();
             }
         }
-        // Only reachable if the definition left the chain since the lookup — a frame
-        // whose method was redefined out from under it. Degrade rather than crash.
+        // The definition left the chain since the lookup: the frame's method was
+        // removed or redefined while it ran (Active Model's lazily defined attribute
+        // methods remove themselves, then call super). A module's place is still its
+        // iclass in this chain.
+        if (e.owner.isModule()) {
+            k = chain;
+            while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+                if (k.isIClass() and k.resolveIClass() == e.owner) return k.cast(RClass).getSuper();
+            }
+        }
+        // Degrade rather than crash.
         return e.owner.cast(RClass).getSuper();
     }
 

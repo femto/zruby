@@ -292,7 +292,8 @@ module Kernel
   # @frozen
   #: () -> String
   def to_s
-    "#<" + self.class.name + ":0x" + sprintf("%016x", Primitive.address_of(self)) + ">"
+    cls = Primitive.rb_obj_class(self)
+    "#<" + (cls.name || cls.to_s) + ":0x" + sprintf("%016x", Primitive.address_of(self)) + ">"
   end
 
   # @frozen

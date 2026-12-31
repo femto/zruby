@@ -587,6 +587,8 @@ module Kernel
       Primitive.rb_raise_exc(TypeError.new("exception class/object expected"), false, nil, false, false)
     end
 
+    # A frozen exception can't take a cause or backtrace, so a copy is raised.
+    exc = exc.dup if exc.frozen?
     exc.set_backtrace(args[2]) if args.size == 3
     Primitive.rb_raise_exc(exc, has_cause, cause, false, true)
   end
