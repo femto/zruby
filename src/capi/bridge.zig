@@ -2618,10 +2618,12 @@ pub export fn rb_hash_update_by(c_hash1: usize, c_hash2: usize, func: ?RbHashUpd
             raiseErr(rt, RHash.raiseModified(rt));
         const pos = at orelse break;
         const pair = h2.get().cast(RHash).entryAt(pos) orelse break;
-        const k = scope.holdRef(pair.key);
+        const each = rt.newScope();
+        defer each.release();
+        const k = each.holdRef(pair.key);
         var val = pair.value;
         if (func) |cb| {
-            const v_new = scope.holdRef(val);
+            const v_new = each.holdRef(val);
             const old_opt = h1.get().cast(RHash).get(rt, k.get()) catch |err| raiseErr(rt, err);
             if (old_opt) |old_v| {
                 const c_k = toC(rt, k.get());

@@ -1033,7 +1033,9 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             // and `eql?`, so both objects move and the source may even be resized.
             var i: usize = 0;
             while (i < src.ptr().len()) : (i += 1) {
-                const elem = scope.holdRef(src.ptr().slice()[i]);
+                const each = rt.newScope();
+                defer each.release();
+                const elem = each.holdRef(src.ptr().slice()[i]);
                 try s.ptr().put(rt, elem.get(), {});
             }
             return Value.qnil;
@@ -1607,8 +1609,10 @@ pub fn primHashRehash(rt: *Runtime, recv: Value) Error!Value {
 
     var i: usize = 0;
     while (i < pairs.ptr().len()) : (i += 2) {
-        const k = scope.holdRef(pairs.ptr().slice()[i]);
-        const v = scope.holdRef(pairs.ptr().slice()[i + 1]);
+        const each = rt.newScope();
+        defer each.release();
+        const k = each.holdRef(pairs.ptr().slice()[i]);
+        const v = each.holdRef(pairs.ptr().slice()[i + 1]);
         try held.ptr().put(rt, k.get(), v.get());
     }
     return held.get();

@@ -1016,7 +1016,9 @@ pub const RClass = extern struct {
         const list = scope.hold(RArray, list_in);
         var i: usize = 1;
         while (i < list.ptr().slice().len) : (i += 4) {
-            const owner = scope.hold(RClass, list.ptr().slice()[i]);
+            const each = rt.newScope();
+            defer each.release();
+            const owner = each.hold(RClass, list.ptr().slice()[i]);
             const id = list.ptr().slice()[i + 1].toSymbolId();
             // Removed since.
             if (!owner.ptr().isAutoload(id)) continue;
@@ -1273,7 +1275,9 @@ pub const RClass = extern struct {
         var i = args.len;
         while (i > 0) {
             i -= 1;
-            const mod = scope.holdRef(args[i]);
+            const each = rt.newScope();
+            defer each.release();
+            const mod = each.holdRef(args[i]);
             if (!mod.get().isModule()) {
                 return rt.raisef(
                     rt.eTypeError,
