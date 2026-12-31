@@ -1589,8 +1589,10 @@ pub fn primHashDropTypeUnlessFits(rt: *Runtime, h: Value, other: Value) Error!Va
 }
 
 /// `Primitive.rb_set_drop_type(set)`: leaves a Set bound with nothing, so that it takes
-/// any member.
+/// any member. A leaf, so it asserts rather than raises: `set.rb` only hands it a set's
+/// builtin `dup`, which a subclass's own `dup` doesn't replace there.
 pub fn primSetDropType(rt: *Runtime, set: Value) Error!Value {
+    std.debug.assert(set.isHeapObject() and set.header().bits.layout == .set);
     const header = set.header();
     if (rt.shared.shapes.at(header.shape().id).boundTypesNode() != .none) {
         header.setShape(header.shape().withId(.root));

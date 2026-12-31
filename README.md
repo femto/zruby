@@ -28,7 +28,7 @@ ZRuby already runs a substantial subset of Ruby 4.2:
 
 * **Compiler & VM**: Prism AST to SSA HIR with type lattice, constant folding, linear-scan register allocation, LIR, a register bytecode interpreter, and an LIR-to-HIR lifter.
 * **Memory & Concurrency**: Two moving garbage collectors (a Zig semi-space collector for testing and [MMTk](https://www.mmtk.io)), green threads with non-blocking IO (kqueue/epoll), and Ractors for true CPU parallelism.
-* **Static Guarantees**: Enforced RBS type annotations (methods, instance variables, and generic `Array`/`Hash`), sealed builtins, and `# @frozen` / `# @final` directives on methods and classes.
+* **Static Guarantees**: Enforced RBS type annotations (methods, instance variables, and generic `Array`/`Hash`/`Set`), sealed builtins, and `# @frozen` / `# @final` directives on methods and classes.
 * **Extensions & Tooling**: Experimental C extension support (`ruby.h` + `mkmf`), built-in `zruby fmt` formatter, and a sampling profiler (`zruby profile`) with Firefox Profiler export.
 * **Test Coverage**: CRuby's bootstrap suite (`btest`) passes with 7 known failures, and ~2,970 of ~3,790 `ruby/spec` files run in CI.
 

@@ -11143,6 +11143,9 @@ test "a Set bound with a type argument checks what is added to it" {
         \\ints = Set.new([1]) #: Set[Integer]
         \\[(ints | ["x"]) << :y, ints + Set["x"], ints ^ ["x"]].map(&:to_a).inspect
     )).cast(RString).slice());
+
+    // The copy it starts from is the builtin's, whatever a subclass's `dup` answers.
+    try testing.expectEqualStrings("[1]", (try vm.evalString(mem, "(Class.new(Set) { def dup = [] }.new | [1]).to_a.inspect")).cast(RString).slice());
 }
 
 test "a Hash bound with type arguments checks the keys and values stored in it" {
