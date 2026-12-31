@@ -175,12 +175,14 @@ class Hash
     proc_or_nil
   end
 
+  MISSING_SENTINEL = Object.new.freeze
+  private_constant :MISSING_SENTINEL
+
   # @frozen
   #: (untyped) ?{ (untyped) -> untyped } -> untyped
   def delete key
-    sentinel = Object.new
-    val = Primitive.rb_hash_delete(self, key, sentinel)
-    if val.equal? sentinel
+    val = Primitive.rb_hash_delete(self, key, MISSING_SENTINEL)
+    if val.equal? MISSING_SENTINEL
       block_given? ? yield(key) : nil
     else
       val
@@ -315,10 +317,9 @@ class Hash
     return false unless compare_by_identity? == other.compare_by_identity?
     return true unless Primitive.rb_recursion_push(:==, self, other)
     begin
-      sentinel = Object.new
       each do |k, v|
-        ov = Primitive.rb_hash_aref_raw(other, k, sentinel)
-        return false if ov.equal? sentinel
+        ov = Primitive.rb_hash_aref_raw(other, k, MISSING_SENTINEL)
+        return false if ov.equal? MISSING_SENTINEL
         return false unless v.equal?(ov) || v == ov
       end
       true
@@ -340,10 +341,9 @@ class Hash
     return false unless compare_by_identity? == other.compare_by_identity?
     return true unless Primitive.rb_recursion_push(:eql?, self, other)
     begin
-      sentinel = Object.new
       each do |k, v|
-        ov = Primitive.rb_hash_aref_raw(other, k, sentinel)
-        return false if ov.equal? sentinel
+        ov = Primitive.rb_hash_aref_raw(other, k, MISSING_SENTINEL)
+        return false if ov.equal? MISSING_SENTINEL
         return false unless v.equal?(ov) || v.eql?(ov)
       end
       true
@@ -420,20 +420,14 @@ class Hash
 
   # @frozen
   #: (untyped key, ?untyped default) ?{ (untyped) -> untyped } -> untyped
-  def fetch key, *default
-    if default.length > 1
-      raise ArgumentError, "wrong number of arguments (given #{default.length + 1}, expected 1..2)"
-    end
-    warn "warning: block supersedes default value argument" if block_given? && default.length > 0
-    sentinel = Object.new
-    val = Primitive.rb_hash_aref_raw(self, key, sentinel)
-    unless val.equal? sentinel
-      return val
-    end
+  def fetch key, default = (no_default = true)
+    warn "warning: block supersedes default value argument" if block_given? && !no_default
+    val = Primitive.rb_hash_aref_raw(self, key, MISSING_SENTINEL)
+    return val unless val.equal? MISSING_SENTINEL
     if block_given?
       yield key
-    elsif default.length > 0
-      default[0]
+    elsif !no_default
+      default
     else
       raise KeyError.new("key not found: #{key.inspect}", receiver: self, key: key)
     end
@@ -593,12 +587,11 @@ class Hash
     out = {}
     out.compare_by_identity if compare_by_identity?
     return out if keys.empty?
-    sentinel = Object.new
     i = 0
     while i < keys.length
       k = keys[i]
-      v = Primitive.rb_hash_aref_raw(self, k, sentinel)
-      out[k] = v unless v.equal? sentinel
+      v = Primitive.rb_hash_aref_raw(self, k, MISSING_SENTINEL)
+      out[k] = v unless v.equal? MISSING_SENTINEL
       i = i.saturating_succ
     end
     out
@@ -632,11 +625,10 @@ class Hash
     trans = coerce_to_hash(args[0])
     out = {}
     return out if empty?
-    sentinel = Object.new
     with_block = block_given?
     each do |k, v|
-      nk = Primitive.rb_hash_aref_raw(trans, k, sentinel)
-      if nk.equal? sentinel
+      nk = Primitive.rb_hash_aref_raw(trans, k, MISSING_SENTINEL)
+      if nk.equal? MISSING_SENTINEL
         nk = with_block ? yield(k) : k
       end
       out[nk] = v
@@ -662,7 +654,6 @@ class Hash
     each { |k, v| pairs << k << v }
     new_keys = {}
     new_keys.compare_by_identity if compare_by_identity?
-    sentinel = Object.new
     with_block = block_given?
     i = 0
     while i < pairs.length
@@ -671,12 +662,12 @@ class Hash
       if trans.nil?
         nk = yield(k)
       else
-        nk = Primitive.rb_hash_aref_raw(trans, k, sentinel)
-        if nk.equal? sentinel
+        nk = Primitive.rb_hash_aref_raw(trans, k, MISSING_SENTINEL)
+        if nk.equal? MISSING_SENTINEL
           nk = with_block ? yield(k) : k
         end
       end
-      Primitive.rb_hash_delete(self, k, sentinel) unless new_keys.key?(k)
+      Primitive.rb_hash_delete(self, k, MISSING_SENTINEL) unless new_keys.key?(k)
       self[nk] = v
       new_keys[nk] = true
       i += 2
@@ -778,12 +769,48 @@ class Hash
     Primitive.rb_check_frozen(self)
 
     resolve = block_given?
-    others.each do |other|
-      other = coerce_to_hash(other)
-      other.each do |key, value|
-        # An existing key keeps its position, so this is an assignment either
-        # way — only the value the block picks differs.
-        self[key] = resolve && key?(key) ? yield(key, self[key], value) : value
+    oi = 0
+    while oi < others.length
+      other = coerce_to_hash(others[oi])
+      bound = Primitive.rb_hash_entry_bound(other)
+      rebuilds = Primitive.rb_hash_rebuilds(other)
+      i = 0
+      if resolve
+        while (at = Primitive.rb_hash_entry_next(other, i, bound, rebuilds))
+          i = at.saturating_succ
+          key = Primitive.rb_hash_entry_key(other, at)
+          value = Primitive.rb_hash_entry_value(other, at)
+          self[key] = key?(key) ? yield(key, self[key], value) : value
+        end
+      else
+        while (at = Primitive.rb_hash_entry_next(other, i, bound, rebuilds))
+          i = at.saturating_succ
+          self[Primitive.rb_hash_entry_key(other, at)] = Primitive.rb_hash_entry_value(other, at)
+        end
+      end
+      oi = oi.saturating_succ
+    end
+    self
+  end
+
+  # @overload
+  def merge! other
+    Primitive.rb_check_frozen(self)
+    other = coerce_to_hash(other)
+    bound = Primitive.rb_hash_entry_bound(other)
+    rebuilds = Primitive.rb_hash_rebuilds(other)
+    i = 0
+    if block_given?
+      while (at = Primitive.rb_hash_entry_next(other, i, bound, rebuilds))
+        i = at.saturating_succ
+        key = Primitive.rb_hash_entry_key(other, at)
+        value = Primitive.rb_hash_entry_value(other, at)
+        self[key] = key?(key) ? yield(key, self[key], value) : value
+      end
+    else
+      while (at = Primitive.rb_hash_entry_next(other, i, bound, rebuilds))
+        i = at.saturating_succ
+        self[Primitive.rb_hash_entry_key(other, at)] = Primitive.rb_hash_entry_value(other, at)
       end
     end
     self
@@ -798,6 +825,14 @@ class Hash
     out = dup
     others.each { |other| Primitive.rb_hash_drop_type_unless_fits(out, other) }
     out.merge!(*others, &block)
+  end
+
+  # @overload
+  def merge other, &block
+    other = coerce_to_hash(other)
+    out = dup
+    Primitive.rb_hash_drop_type_unless_fits(out, other)
+    block ? out.merge!(other, &block) : out.merge!(other)
   end
 
   # @frozen
@@ -835,10 +870,9 @@ class Hash
   # @frozen
   #: (Hash) -> bool
   def subset_of? other
-    sentinel = Object.new
     each do |k, v|
-      ov = Primitive.rb_hash_aref_raw(other, k, sentinel)
-      return false if ov.equal? sentinel
+      ov = Primitive.rb_hash_aref_raw(other, k, MISSING_SENTINEL)
+      return false if ov.equal? MISSING_SENTINEL
       return false unless v.equal?(ov) || v == ov
     end
     true
