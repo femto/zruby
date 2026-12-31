@@ -309,6 +309,25 @@ class TestTracePointEvents < ZRuby::TestCase
     assert_equal [5, 5], result
   end
 
+  def test_an_exception_rescued_in_the_block_is_not_an_event
+    seen = []
+    point = TracePoint.new(:call, :raise) do |t|
+      seen << (t.event == :raise ? t.raised_exception.class : t.event)
+      begin
+        raise "internal"
+      rescue
+      end
+    end
+    point.enable do
+      captured
+      begin
+        [].fetch(9)
+      rescue IndexError
+      end
+    end
+    assert_equal [:call, IndexError], seen
+  end
+
   def test_an_exception_in_the_block_for_raise_replaces_the_other
     point = TracePoint.new(:raise) { |t| raise TypeError, "replaced" if t.raised_exception.message == "first" }
     [-> { raise ArgumentError, "first" }, -> { [1].each { raise ArgumentError, "first" } }].each do |code|

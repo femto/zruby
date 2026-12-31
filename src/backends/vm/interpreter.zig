@@ -1289,6 +1289,7 @@ pub const VM = struct {
         const outer_fp = ec.trace.fp;
         const outer_line = ec.trace.line;
         const skip = ec.skip_backtrace_frame;
+        const raised = ec.trace.raised;
         ec.errinfo = .qnil;
         ec.skip_backtrace_frame = false;
         ec.trace.callee = if (event == .c_call or event == .c_return) method else .qnil;
@@ -1305,6 +1306,8 @@ pub const VM = struct {
             ec.trace.fp = outer_fp;
             ec.trace.line = outer_line;
             ec.trace.busy = false;
+            // What the trace block raised isn't the program's to report.
+            ec.trace.raised = raised;
             ec.skip_backtrace_frame = skip;
         }
 

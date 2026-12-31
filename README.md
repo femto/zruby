@@ -444,7 +444,7 @@ foo { } # CRuby with -w: warning: the block passed to 'Object#foo' defined at -e
 
 ### `TracePoint` sees the program after it was optimized
 
-`TracePoint` costs nothing until one is enabled, but it can only report what is still there to run.
+`TracePoint` costs almost nothing until one is enabled, but it can only report what is still there to run.
 A line that does no work of its own, such as one that only names a local variable, has no `:line` event.
 
 Most local variables are kept in registers, where nothing outside of their method can read them.

@@ -1,7 +1,7 @@
 //! What `TracePoint` listens to. Only the interpreter's slower loop, which `VM.run` picks
-//! while anything is being traced, looks for events, so a program that traces
-//! nothing pays nothing. A loop that is already running changes over at its next back edge.
-//! See `VM.traceStep`.
+//! while anything is being traced, looks for events, so calls and loops cost
+//! nothing extra when nothing is traced. A loop that is already running changes over at its
+//! next back edge. See `VM.traceStep`.
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
