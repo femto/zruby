@@ -52,9 +52,10 @@ class StringIO
     end
   end
 
-  #: (?untyped, ?untyped, **untyped) -> void
+  #: (?untyped, ?untyped, **untyped) -> self
   def initialize(string = UNSET, mode = nil, **opts)
     init_io(string, mode, opts)
+    self
   end
 
   #: (?untyped, ?untyped, **untyped) -> self
