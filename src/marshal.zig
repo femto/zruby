@@ -526,8 +526,10 @@ const Dumper = struct {
             var i: usize = 0;
             while (i < bound) : (i += 1) {
                 const pair = obj.get().cast(RHash).entryAt(i) orelse continue;
-                const k = scope.holdRef(pair.key);
-                const v = scope.holdRef(pair.value);
+                const each = self.rt.newScope();
+                defer each.release();
+                const k = each.holdRef(pair.key);
+                const v = each.holdRef(pair.value);
                 try self.writeObject(k.get(), limit);
                 try self.writeObject(v.get(), limit);
             }
@@ -955,7 +957,9 @@ const Loader = struct {
                 var i: usize = 0;
                 while (i < bound) : (i += 1) {
                     const pair = val.get().cast(RHash).entryAt(i) orelse continue;
-                    const k = scope.holdRef(pair.key);
+                    const member = self.rt.newScope();
+                    defer member.release();
+                    const k = member.holdRef(pair.key);
                     try obj.get().cast(RSet).put(self.rt, k.get(), {});
                 }
             } else if (obj.get().isLayout(.exception) and sym == id_mesg) {
@@ -1359,8 +1363,10 @@ const Loader = struct {
         _ = self.storeEntry(idx, v.get());
         if (!extmod.get().isNil()) try self.extendWithModules(v.get(), extmod);
         for (0..len) |_| {
-            const key = scope.holdRef(try self.readObject());
-            const val = scope.holdRef(try self.readObject());
+            const each = self.rt.newScope();
+            defer each.release();
+            const key = each.holdRef(try self.readObject());
+            const val = each.holdRef(try self.readObject());
             try v.ptr().put(self.rt, key.get(), val.get());
         }
         if (has_def) {
