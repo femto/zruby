@@ -75,6 +75,16 @@ pub const Location = union(enum) {
     pub fn eql(a: Location, b: Location) bool {
         return std.meta.eql(a, b);
     }
+
+    pub fn order(a: Location, b: Location) std.math.Order {
+        const tags = std.math.order(@backingInt(a), @backingInt(b));
+        if (tags != .eq) return tags;
+        return switch (a) {
+            .vreg => |x| std.math.order(x, b.vreg),
+            .preg => |x| std.math.order(x, b.preg),
+            .slot => |x| std.math.order(x, b.slot),
+        };
+    }
 };
 
 pub fn BlockOpOf(comptime R: type) type {
@@ -735,13 +745,16 @@ pub const LirBlock = struct {
     entry: bool = false,
     from: u64 = 0,
     to: u64 = 0,
-    preds: []const u32 = &.{},
-    succs: []const u32 = &.{},
+    preds: std.ArrayList(u32) = .empty,
+    succs: std.ArrayList(u32) = .empty,
     catch_handler: ?u32 = null,
+    is_ensure_pad: bool = false,
     insns: std.ArrayList(VLirInsn) = .empty,
     origins: std.ArrayList(OriginId) = .empty,
 
     pub fn deinit(self: *LirBlock, mem: std.mem.Allocator) void {
+        self.preds.deinit(mem);
+        self.succs.deinit(mem);
         self.insns.deinit(mem);
         self.origins.deinit(mem);
     }
@@ -751,6 +764,7 @@ pub const VLirFunction = struct {
     blocks: []LirBlock,
     vreg_count: u32 = 0,
     insn_count: u64 = 0,
+    env_base: Slot = 0,
 
     pub fn deinit(self: *VLirFunction, mem: std.mem.Allocator) void {
         for (self.blocks) |*b| b.deinit(mem);
@@ -776,6 +790,744 @@ pub const VLirFunction = struct {
         }
         self.insn_count = pos;
         return pos;
+    }
+};
+
+pub fn lowerToVLir(mem: std.mem.Allocator, func: *Function) !VLirFunction {
+    try verifyParamPrologue(func);
+
+    const arena = func.arena.allocator();
+    const sealed = func.trusted or func.sealed;
+    const fusion = try Fusion.plan(arena, func.blocks, func.insn_count, sealed);
+
+    const vregs = try mem.alloc(?Location, func.insn_count);
+    defer mem.free(vregs);
+    @memset(vregs, null);
+
+    var blocks: std.ArrayList(LirBlock) = .empty;
+    errdefer {
+        for (blocks.items) |*b| b.deinit(mem);
+        blocks.deinit(mem);
+    }
+    try blocks.ensureTotalCapacity(mem, func.blocks.len);
+
+    for (func.blocks) |b| {
+        if (b.name >= func.blocks.len) return error.BlockNamesNotNormalized;
+        blocks.appendAssumeCapacity(.{
+            .id = @intCast(b.name),
+            .entry = b.entry,
+            .catch_handler = if (b.handler) |h| @intCast(h.name) else null,
+            .is_ensure_pad = b.is_ensure_pad,
+        });
+    }
+
+    var lower: VLirLower = .{
+        .mem = mem,
+        .arena = arena,
+        .func = func,
+        .sealed = sealed,
+        .fusion = &fusion,
+        .vregs = vregs,
+        .blocks = &blocks,
+    };
+
+    const VMove = parcopy.RegisterCopy(Location);
+    const tail = try mem.alloc(?[]VMove, func.blocks.len);
+    defer mem.free(tail);
+    @memset(tail, null);
+
+    const head = try mem.alloc(?[]VMove, func.blocks.len);
+    defer mem.free(head);
+    @memset(head, null);
+
+    var stubs: std.ArrayList(VStub) = .empty;
+    defer stubs.deinit(mem);
+
+    for (func.blocks) |s| {
+        var phis = s.phiIter();
+        if (phis.next() == null) continue;
+
+        for (s.predecessors.items, 0..) |p, pi| {
+            const copies = try lower.edgeCopies(s, pi);
+            if (copies.len == 0) continue;
+
+            if (p.successorCount() == 1) {
+                tail[p.name] = copies;
+            } else if (s.predecessors.items.len == 1) {
+                head[s.name] = copies;
+            } else {
+                const id: u32 = @intCast(blocks.items.len);
+                try blocks.append(mem, .{ .id = id });
+                try stubs.append(mem, .{
+                    .from = @intCast(p.name),
+                    .to = @intCast(s.name),
+                    .id = id,
+                    .copies = copies,
+                });
+            }
+        }
+    }
+    lower.stubs = stubs.items;
+
+    for (func.blocks) |b| {
+        const lb_idx: usize = @intCast(b.name);
+        const first_origin = b.firstOrigin();
+
+        if (head[b.name]) |copies| {
+            try lower.emitParallel(lb_idx, first_origin, copies);
+        }
+
+        var it = b.instructionIter(.{});
+        while (it.next()) |insn| {
+            if (insn.alias != null) continue;
+            try lower.lowerInsn(lb_idx, insn, b, tail);
+        }
+    }
+
+    for (stubs.items) |stub| {
+        const origin = func.blocks[stub.from].terminatorOrigin();
+        try lower.emitParallel(stub.id, origin, stub.copies);
+        try lower.emit(stub.id, origin, .{ .jump = .{ .target = stub.to } });
+    }
+
+    // Wire `preds` and `succs` from the lowered terminators (including stubs).
+    for (blocks.items) |*b| {
+        if (b.insns.items.len == 0) continue;
+        switch (b.insns.items[b.insns.items.len - 1]) {
+            .jump => |x| {
+                const t: u32 = @intCast(x.target);
+                try b.succs.append(mem, t);
+                try blocks.items[t].preds.append(mem, b.id);
+            },
+            inline .brif, .brcmp, .brcmpi => |x| {
+                const t: u32 = @intCast(x.truthy);
+                const f: u32 = @intCast(x.falsy);
+                try b.succs.append(mem, t);
+                try blocks.items[t].preds.append(mem, b.id);
+                if (f != t) {
+                    try b.succs.append(mem, f);
+                    try blocks.items[f].preds.append(mem, b.id);
+                }
+            },
+            else => {},
+        }
+    }
+
+    var vlir: VLirFunction = .{
+        .blocks = try blocks.toOwnedSlice(mem),
+        .vreg_count = lower.vreg_count,
+        .env_base = func.envSize(),
+    };
+    _ = vlir.numberInsns();
+    return vlir;
+}
+
+const VStub = struct {
+    from: u32,
+    to: u32,
+    id: u32,
+    copies: []const parcopy.RegisterCopy(Location),
+};
+
+const VLirLower = struct {
+    mem: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    func: *Function,
+    sealed: bool,
+    fusion: *const Fusion,
+    vregs: []?Location,
+    blocks: *std.ArrayList(LirBlock),
+    stubs: []const VStub = &.{},
+    vreg_count: u32 = 0,
+
+    fn newVReg(self: *VLirLower) Location {
+        const id = self.vreg_count;
+        self.vreg_count += 1;
+        return .{ .vreg = id };
+    }
+
+    fn vregOf(self: *VLirLower, insn: *Insn) Location {
+        const target = insn.resolve();
+        if (self.vregs[target.id]) |loc| return loc;
+        const loc = self.newVReg();
+        self.vregs[target.id] = loc;
+        return loc;
+    }
+
+    fn isUsed(self: *const VLirLower, insn: *Insn) bool {
+        const id = insn.resolve().id;
+        return id < self.fusion.uses.len and self.fusion.uses[id] != 0;
+    }
+
+    fn emit(self: *VLirLower, block_idx: usize, origin: OriginId, insn: VLirInsn) !void {
+        const b = &self.blocks.items[block_idx];
+        try b.insns.append(self.mem, insn);
+        try b.origins.append(self.mem, origin);
+    }
+
+    fn childIndexOf(self: *const VLirLower, f: *Function) !u16 {
+        const i = std.mem.indexOfScalar(*Function, self.func.children, f) orelse
+            return error.ChildNotFound;
+        if (i > std.math.maxInt(u16)) return error.TooManyChildren;
+        return @intCast(i);
+    }
+
+    fn stubOrBlock(self: *const VLirLower, from: u64, to: u64) Target {
+        for (self.stubs) |stub| {
+            if (stub.from == from and stub.to == to) return stub.id;
+        }
+        return @intCast(to);
+    }
+
+    fn edgeCopies(self: *VLirLower, succ: *BasicBlock, pred_index: usize) ![]parcopy.RegisterCopy(Location) {
+        var list: std.ArrayList(parcopy.RegisterCopy(Location)) = .empty;
+        var phis = succ.phiIter();
+        while (phis.next()) |phi| {
+            if (phi.alias != null) continue;
+            if (!self.isUsed(phi)) continue;
+            const src = self.vregOf(phi.data.phi.params.items[pred_index]);
+            const dst = self.vregOf(phi);
+            if (!src.eql(dst)) try list.append(self.arena, .{ .source = src, .destination = dst });
+        }
+        return list.toOwnedSlice(self.arena);
+    }
+
+    fn emitParallel(self: *VLirLower, block_idx: usize, origin: OriginId, moves: []const parcopy.RegisterCopy(Location)) !void {
+        if (moves.len == 0) return;
+        const spare: Location = .{ .vreg = self.vreg_count };
+        var used_spare = false;
+        const seq = try parcopy.sequentializeRegister(Location, self.arena, moves, spare);
+        for (seq) |c| {
+            if (c.source.eql(spare) or c.destination.eql(spare)) used_spare = true;
+            try self.emit(block_idx, origin, .{ .mov = .{ .dst = c.destination, .src = c.source } });
+        }
+        if (used_spare) self.vreg_count += 1;
+    }
+
+    fn lowerInsn(
+        self: *VLirLower,
+        bi: usize,
+        insn: *Insn,
+        b: *BasicBlock,
+        tail: []const ?[]parcopy.RegisterCopy(Location),
+    ) !void {
+        const origin = insn.origin;
+        switch (insn.data) {
+            .phi => {},
+            .getparam => |x| {
+                if (!self.isUsed(insn)) return;
+                const dst = self.vregOf(insn);
+                if (x.index < max_args) {
+                    try self.emit(bi, origin, .{ .mov = .{
+                        .dst = dst,
+                        .src = Location.fromReg(arg(@intCast(x.index))),
+                    } });
+                } else {
+                    const back: u16 = @intCast(@as(usize, self.func.arity.argc()) - x.index + 1);
+                    try self.emit(bi, origin, .{ .ldrarg = .{ .dst = dst, .back = back } });
+                }
+            },
+
+            .alen => |x| try self.emit(bi, origin, .{ .alen = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.ary) } }),
+            .ldrealcls => |x| try self.emit(bi, origin, .{ .ldrealcls = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.in) } }),
+            .alias => |x| try self.emit(bi, origin, .{ .alias = .{
+                .cref = self.vregOf(x.cref),
+                .new_name = self.vregOf(x.new_name),
+                .old_name = self.vregOf(x.old_name),
+                .lock = x.lock,
+            } }),
+            .aset => |x| try self.emit(bi, origin, .{ .aset = .{
+                .recv = self.vregOf(x.recv),
+                .key = self.vregOf(x.key),
+                .value = self.vregOf(x.value),
+            } }),
+            .aget => |x| try self.emit(bi, origin, .{ .aget = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .key = self.vregOf(x.key),
+            } }),
+            .ashl => |x| try self.emit(bi, origin, .{ .ashl = .{
+                .recv = self.vregOf(x.recv),
+                .value = self.vregOf(x.value),
+            } }),
+            .hset => |x| try self.emit(bi, origin, .{ .hset = .{
+                .recv = self.vregOf(x.recv),
+                .key = self.vregOf(x.key),
+                .value = self.vregOf(x.value),
+            } }),
+            .hget => |x| {
+                try self.emit(bi, origin, .{ .hget = .{
+                    .recv = self.vregOf(x.recv),
+                    .key = self.vregOf(x.key),
+                } });
+                if (self.isUsed(insn)) {
+                    try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+                }
+            },
+            .cget => |x| {
+                const recv = self.vregOf(x.recv);
+                const dst = self.vregOf(insn);
+                if (immediate(u8, x.key)) |imm| {
+                    try self.emit(bi, origin, .{ .cgeti = .{ .dst = dst, .recv = recv, .imm = imm } });
+                } else {
+                    try self.emit(bi, origin, .{ .cget = .{ .dst = dst, .recv = recv, .key = self.vregOf(x.key) } });
+                }
+            },
+            .isa => |x| try self.emit(bi, origin, .{ .isa = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .mod = self.vregOf(x.mod),
+                .kind_of = x.kind_of,
+            } }),
+            .cset => |x| try self.emit(bi, origin, .{ .cset = .{
+                .recv = self.vregOf(x.recv),
+                .key = self.vregOf(x.key),
+                .value = self.vregOf(x.value),
+            } }),
+            .loadi => |x| if (!self.fusion.absorbed(insn)) try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .imm = try fixnum(x.val) },
+            } }),
+            .loadfloat => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = floatImmediate(x.val),
+            } }),
+            .loadnil => try self.emit(bi, origin, .{ .ldrimm = .{ .dst = self.vregOf(insn), .val = .{ .imm = .qnil } } }),
+            .loadcref => try self.emit(bi, origin, .{ .ldrcref = .{ .dst = self.vregOf(insn) } }),
+            .loadself => try self.emit(bi, origin, .{ .ldrself = .{ .dst = self.vregOf(insn) } }),
+            .loadfrozencore => try self.emit(bi, origin, .{ .ldrfrozencore = .{ .dst = self.vregOf(insn) } }),
+            .loadrootcbase => try self.emit(bi, origin, .{ .ldrrootcbase = .{ .dst = self.vregOf(insn) } }),
+            .loadblock => |x| try self.emit(bi, origin, .{ .ldrblock = .{
+                .dst = self.vregOf(insn),
+                .maybe_bmethod = x.maybe_bmethod,
+            } }),
+            .block_given => {
+                const tmp = self.newVReg();
+                try self.emit(bi, origin, .{ .ldrblock = .{ .dst = tmp, .maybe_bmethod = true } });
+                try self.emit(bi, origin, .{ .tst = .{ .dst = self.vregOf(insn), .src = tmp } });
+            },
+            .new_hash => |x| try self.emit(bi, origin, .{ .newhash = .{ .dst = self.vregOf(insn), .size = self.vregOf(x.size) } }),
+            .new_array => |x| try self.emit(bi, origin, .{ .newarray = .{ .dst = self.vregOf(insn), .size = self.vregOf(x.size) } }),
+            .newrange => |x| try self.emit(bi, origin, .{ .newrange = .{
+                .dst = self.vregOf(insn),
+                .begin = self.vregOf(x.begin),
+                .end = self.vregOf(x.end),
+                .exclude = x.exclude,
+            } }),
+            .getexception => try self.emit(bi, origin, .{ .ldrexc = .{ .dst = self.vregOf(insn) } }),
+            .setexception => |x| try self.emit(bi, origin, .{ .strexc = .{ .src = self.vregOf(x.in) } }),
+            .loadtrue => try self.emit(bi, origin, .{ .ldrimm = .{ .dst = self.vregOf(insn), .val = .{ .imm = .qtrue } } }),
+            .loadfalse => try self.emit(bi, origin, .{ .ldrimm = .{ .dst = self.vregOf(insn), .val = .{ .imm = .qfalse } } }),
+            .loadbig => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .big = .{ .digits = x.digits, .negative = x.negative } },
+            } }),
+            .loadstr => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .str = .{ .bytes = x.val, .enc = x.enc } },
+            } }),
+            .dup => |x| try self.emit(bi, origin, .{ .dup = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.in),
+                .layout = x.layout,
+            } }),
+            .loadencoding => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .encoding = x.enc },
+            } }),
+            .loadregexp => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .regexp = .{ .bytes = x.val, .enc = x.enc, .options = x.options } },
+            } }),
+            .loadarray => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .array = x.elems },
+            } }),
+            .loadrange => |x| try self.emit(bi, origin, .{ .ldrimm = .{
+                .dst = self.vregOf(insn),
+                .val = .{ .range = x },
+            } }),
+            .toregexp => |x| try self.emit(bi, origin, .{ .toregexp = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.val),
+                .options = x.options,
+                .enc = x.enc,
+            } }),
+            .anytostring => |x| try self.emit(bi, origin, .{ .anytostring = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .str = self.vregOf(x.str),
+            } }),
+            .concatstring => |x| try self.emit(bi, origin, .{ .concatstring = .{
+                .dst = self.vregOf(insn),
+                .lhs = self.vregOf(x.lhs),
+                .rhs = self.vregOf(x.rhs),
+                .ascii_enc = x.ascii_enc,
+            } }),
+            inline .gte, .gt, .lte, .lt => |x, tag| if (!self.fusion.fusesBranch(insn)) try self.emit(bi, origin, @unionInit(VLirInsn, @tagName(tag), .{
+                .dst = self.vregOf(insn),
+                .lhs = self.vregOf(x.lhs),
+                .rhs = self.vregOf(x.rhs),
+            })),
+            .not => |x| try self.emit(bi, origin, .{ .not = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.in) } }),
+            .intern => |x| try self.emit(bi, origin, .{ .intern = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.recv) } }),
+            .allocate => |x| try self.emit(bi, origin, .{ .allocate = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.class) } }),
+            .loadsym => |x| try self.emit(bi, origin, .{ .ldrsym = .{ .dst = self.vregOf(insn), .name = x.name } }),
+            .get_constant => |x| try self.emit(bi, origin, .{ .ldrconst = .{
+                .dst = self.vregOf(insn),
+                .owner = self.vregOf(x.owner),
+                .name = x.name,
+            } }),
+            .defined => |x| try self.emit(bi, origin, .{ .defined = .{
+                .dst = self.vregOf(insn),
+                .on = self.vregOf(x.on),
+                .caller = self.vregOf(x.caller),
+                .what = x.what,
+                .kind = x.kind,
+            } }),
+            .set_constant => |x| try self.emit(bi, origin, .{ .strconst = .{
+                .owner = self.vregOf(x.owner),
+                .name = x.name,
+                .src = self.vregOf(x.value),
+            } }),
+            .get_cbase => |x| try self.emit(bi, origin, .{ .ldrcbase = .{ .dst = self.vregOf(insn), .cref = self.vregOf(x.cref) } }),
+            .get_global => |x| if (@import("../../ractor.zig").isLocalGlobalNamed(x.name))
+                try self.emit(bi, origin, .{ .ldrrglobal = .{ .dst = self.vregOf(insn), .name = x.name } })
+            else
+                try self.emit(bi, origin, .{ .ldrglobal = .{ .dst = self.vregOf(insn), .name = x.name } }),
+            .set_global => |x| try self.emit(bi, origin, .{ .strglobal = .{ .src = self.vregOf(x.value), .name = x.name } }),
+            .setiv => |x| try self.emit(bi, origin, .{ .strivar = .{
+                .recv = self.vregOf(x.recv),
+                .name = x.name,
+                .src = self.vregOf(x.value),
+            } }),
+            .setselfiv => |x| try self.emit(bi, origin, .{ .strselfivar = .{ .name = x.name, .src = self.vregOf(x.value) } }),
+            .setclassiv => |x| try self.emit(bi, origin, .{ .strclsivar = .{
+                .recv = self.vregOf(x.recv),
+                .name = x.name,
+                .src = self.vregOf(x.value),
+            } }),
+            .getiv => |x| try self.emit(bi, origin, .{ .ldrivar = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .name = x.name,
+            } }),
+            .getselfiv => |x| try self.emit(bi, origin, .{ .ldrselfivar = .{ .dst = self.vregOf(insn), .name = x.name } }),
+            .getclassiv => |x| try self.emit(bi, origin, .{ .ldrclsivar = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .name = x.name,
+            } }),
+            .bindtype => |x| try self.emit(bi, origin, .{ .bindtype = .{
+                .obj = self.vregOf(x.obj),
+                .class = if (x.class) |k| self.vregOf(k) else null,
+                .atoms = x.atoms,
+                .index = x.index,
+                .count = x.count,
+            } }),
+            .isbuiltin => |x| try self.emit(bi, origin, .{ .isbuiltin = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .name = x.name,
+                .owner = x.owner,
+            } }),
+            .tst => |x| try self.emit(bi, origin, .{ .tst = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.in) } }),
+            .eql => |x| try self.emit(bi, origin, .{ .eql = .{
+                .dst = self.vregOf(insn),
+                .lhs = self.vregOf(x.lhs),
+                .rhs = self.vregOf(x.rhs),
+            } }),
+            .istype => |x| try self.emit(bi, origin, .{ .istype = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.in),
+                .class = if (x.class) |k| self.vregOf(k) else null,
+                .types = x.types,
+            } }),
+            .guardtype, .demote => unreachable,
+            .checktype => |x| try self.emit(bi, origin, .{ .checktype = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.in),
+                .types = x.types,
+            } }),
+            .checkcmp => |x| try self.emit(bi, origin, .{ .checkcmp = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.in),
+                .lhs = self.vregOf(x.lhs),
+                .rhs = self.vregOf(x.rhs),
+            } }),
+            .checkenc => |x| try self.emit(bi, origin, .{ .checkenc = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.in),
+                .other = self.vregOf(x.other),
+            } }),
+            .checkdecl => |x| try self.emit(bi, origin, .{ .checkdecl = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.in),
+                .class = if (x.class) |k| self.vregOf(k) else null,
+                .bound_type = if (x.bound_type) |t| self.vregOf(t) else null,
+                .types = x.types,
+            } }),
+            .getboundtype => |x| try self.emit(bi, origin, .{ .ldrboundtype = .{
+                .dst = self.vregOf(insn),
+                .recv = self.vregOf(x.recv),
+                .index = x.index,
+            } }),
+            .getselfboundtype => |x| try self.emit(bi, origin, .{ .ldrselfboundtype = .{
+                .dst = self.vregOf(insn),
+                .index = x.index,
+            } }),
+            .fixsign => |x| try self.emit(bi, origin, .{ .fixsign = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.in) } }),
+            inline .add, .sub => |x, tag| if (immediate(i16, x.rhs)) |imm| try self.emit(bi, origin, @unionInit(VLirInsn, @tagName(tag) ++ "i", .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.lhs),
+                .imm = imm,
+            })) else try self.emit(bi, origin, @unionInit(VLirInsn, @tagName(tag), .{
+                .dst = self.vregOf(insn),
+                .lhs = self.vregOf(x.lhs),
+                .rhs = self.vregOf(x.rhs),
+            })),
+            inline .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x, tag| try self.emit(bi, origin, @unionInit(VLirInsn, @tagName(tag), .{
+                .dst = self.vregOf(insn),
+                .lhs = self.vregOf(x.lhs),
+                .rhs = self.vregOf(x.rhs),
+            })),
+            .saturating_add => |x| try self.emit(bi, origin, .{ .satadd = .{
+                .dst = self.vregOf(insn),
+                .src = self.vregOf(x.src),
+                .imm = x.imm,
+            } }),
+            .define_method => |x| try self.emit(bi, origin, .{ .defmethod = .{
+                .name = x.name,
+                .child = try self.childIndexOf(x.func),
+            } }),
+            .definesmethod => |x| try self.emit(bi, origin, .{ .defsmethod = .{
+                .recv = self.vregOf(x.recv),
+                .cref = self.vregOf(x.cref),
+                .name = x.name,
+                .child = try self.childIndexOf(x.func),
+            } }),
+            .define_class => |x| {
+                try self.emit(bi, origin, .{ .defclass = .{
+                    .cbase = self.vregOf(x.cbase),
+                    .cref = self.vregOf(x.cref),
+                    .super = self.vregOf(x.superclass),
+                    .name = x.name,
+                    .child = try self.childIndexOf(x.func),
+                } });
+                if (self.isUsed(insn)) {
+                    try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+                }
+            },
+            .define_sclass => |x| {
+                try self.emit(bi, origin, .{ .defsclass = .{
+                    .recv = self.vregOf(x.recv),
+                    .cref = self.vregOf(x.cref),
+                    .child = try self.childIndexOf(x.func),
+                } });
+                if (self.isUsed(insn)) {
+                    try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+                }
+            },
+            .define_module => |x| {
+                try self.emit(bi, origin, .{ .defmodule = .{
+                    .cbase = self.vregOf(x.cbase),
+                    .cref = self.vregOf(x.cref),
+                    .name = x.name,
+                    .child = try self.childIndexOf(x.func),
+                } });
+                if (self.isUsed(insn)) {
+                    try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+                }
+            },
+            .makeblock => |x| try self.emit(bi, origin, .{ .makeblock = .{
+                .dst = self.vregOf(insn),
+                .self = self.vregOf(x.self),
+                .cref = self.vregOf(x.cref),
+                .ep = self.vregOf(x.ep),
+                .child = try self.childIndexOf(x.func),
+            } }),
+            .escape_env => |x| try self.emit(bi, origin, .{ .escape_env = .{ .dst = self.vregOf(insn), .cur = self.vregOf(x.cur) } }),
+            .escape_block => |x| try self.emit(bi, origin, .{ .escape_block = .{ .dst = self.vregOf(insn), .cur = self.vregOf(x.block) } }),
+            .checkblock => |x| try self.emit(bi, origin, .{ .checkblock = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.block) } }),
+            .blockself => |x| try self.emit(bi, origin, .{ .ldrblockself = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.block) } }),
+            .invokeblock => |x| try self.lowerInvokeBlock(bi, origin, insn, x),
+            .invokebuiltin => |x| try self.lowerInvokeBuiltin(bi, origin, insn, x),
+            .call => |x| {
+                if (if (self.sealed) callBinOpKind(x) else null) |kind| {
+                    const lhs = self.vregOf(x.recv);
+                    const dst = self.vregOf(insn);
+                    if (immediate(u8, x.params[0])) |imm| {
+                        try self.emit(bi, origin, .{ .binopi = .{ .dst = dst, .lhs = lhs, .imm = imm, .kind = kind } });
+                    } else {
+                        try self.emit(bi, origin, .{ .binop = .{ .dst = dst, .lhs = lhs, .rhs = self.vregOf(x.params[0]), .kind = kind } });
+                    }
+                } else {
+                    try self.lowerCall(bi, origin, insn, x);
+                }
+            },
+            .callself => |x| try self.lowerCall(bi, origin, insn, x),
+            .param_layout => try self.emit(bi, origin, .{ .ldrlayout = .{ .dst = self.vregOf(insn) } }),
+            .param_given => |x| try self.emit(bi, origin, .{ .paramgiven = .{ .dst = self.vregOf(insn), .src = self.vregOf(x.raw) } }),
+            .gather_rest => |x| {
+                for (x.slots, 0..) |slot, j| {
+                    try self.emit(bi, origin, .{ .mov = .{
+                        .dst = Location.fromReg(arg(@intCast(x.first + j))),
+                        .src = self.vregOf(slot),
+                    } });
+                }
+                try self.emit(bi, origin, .{ .gather_rest = .{
+                    .dst = self.vregOf(insn),
+                    .first = x.first,
+                    .layout = self.vregOf(x.layout),
+                } });
+            },
+
+            .get_ep => |x| try self.emit(bi, origin, .{ .ldrep = .{ .dst = self.vregOf(insn), .depth = x.depth } }),
+            .getlocal => |x| try self.emit(bi, origin, .{ .ldrlocal = .{
+                .dst = self.vregOf(insn),
+                .ep = self.vregOf(x.ep),
+                .offset = x.offset,
+            } }),
+            .setlocal => |x| try self.emit(bi, origin, .{ .strlocal = .{
+                .ep = self.vregOf(x.ep),
+                .offset = x.offset,
+                .src = self.vregOf(x.value),
+            } }),
+
+            .leave => |x| try self.emit(bi, origin, .{ .leave = .{ .src = self.vregOf(x.in) } }),
+            .throw => |x| try self.emit(bi, origin, .{ .throw = .{ .src = self.vregOf(x.in), .kind = x.kind } }),
+            .jump => |x| {
+                if (tail[b.name]) |copies| try self.emitParallel(bi, origin, copies);
+                try self.emit(bi, origin, .{ .jump = .{ .target = self.stubOrBlock(b.name, x.target.name) } });
+            },
+            .cond => |x| if (self.fusion.fusesBranch(x.condition.resolve())) {
+                const cmp = x.condition.resolve();
+                const kind: CmpKind, const lhs: *Insn, const rhs: *Insn = switch (cmp.data) {
+                    inline .lt, .lte, .gt, .gte => |c, tag| .{ @field(CmpKind, @tagName(tag)), c.lhs, c.rhs },
+                    else => unreachable,
+                };
+                const truthy = self.stubOrBlock(b.name, x.truthy.name);
+                const falsy = self.stubOrBlock(b.name, x.falsy.name);
+                const l = self.vregOf(lhs);
+                try self.emit(bi, cmp.origin, if (immediate(i8, rhs)) |imm|
+                    .{ .brcmpi = .{ .kind = kind, .lhs = l, .imm = imm, .truthy = truthy, .falsy = falsy } }
+                else
+                    .{ .brcmp = .{ .kind = kind, .lhs = l, .rhs = self.vregOf(rhs), .truthy = truthy, .falsy = falsy } });
+            } else try self.emit(bi, origin, .{ .brif = .{
+                .cond = self.vregOf(x.condition),
+                .truthy = self.stubOrBlock(b.name, x.truthy.name),
+                .falsy = self.stubOrBlock(b.name, x.falsy.name),
+            } }),
+        }
+    }
+
+    fn lowerInvokeBuiltin(
+        self: *VLirLower,
+        bi: usize,
+        origin: OriginId,
+        insn: *Insn,
+        ib: @FieldType(ir.Instruction, "invokebuiltin"),
+    ) !void {
+        const argc = ib.params.len;
+        if (argc > max_args) return error.TooManyArguments;
+        for (ib.params, 0..) |param, i| {
+            try self.emit(bi, origin, .{ .mov = .{
+                .dst = Location.fromReg(arg(@intCast(i))),
+                .src = self.vregOf(param),
+            } });
+        }
+        try self.emit(bi, origin, .{ .invokebuiltin = .{
+            .index = ib.index,
+            .argc = @intCast(argc),
+        } });
+        if (self.isUsed(insn)) {
+            try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+        }
+    }
+
+    fn lowerInvokeBlock(
+        self: *VLirLower,
+        bi: usize,
+        origin: OriginId,
+        insn: *Insn,
+        ib: @FieldType(ir.Instruction, "invokeblock"),
+    ) !void {
+        const argc = ib.params.len + 1;
+        if (argc > max_args) return error.TooManyArguments;
+        try self.emit(bi, origin, .{ .mov = .{ .dst = Location.fromReg(arg(0)), .src = self.vregOf(ib.self) } });
+        for (ib.params, 0..) |param, i| {
+            try self.emit(bi, origin, .{ .mov = .{
+                .dst = Location.fromReg(arg(@intCast(i + 1))),
+                .src = self.vregOf(param),
+            } });
+        }
+        try self.emit(bi, origin, .{ .mov = .{ .dst = Location.fromReg(blk_transfer), .src = self.vregOf(ib.block) } });
+        try self.emit(bi, origin, .{ .invokeblock = .{
+            .argc = @intCast(argc),
+            .pair = ib.pair,
+            .splat = ib.splat,
+            .kwsplat = ib.kwsplat,
+        } });
+        if (self.isUsed(insn)) {
+            try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+        }
+    }
+
+    fn lowerCall(
+        self: *VLirLower,
+        bi: usize,
+        origin: OriginId,
+        insn: *Insn,
+        call: anytype,
+    ) !void {
+        const recv_self = !@hasField(@TypeOf(call), "recv");
+        const argc = call.params.len + 1;
+        const reg_params = @min(call.params.len, max_args - 1);
+        const overflow = call.params.len - reg_params;
+        if (call.flags.has_splat and overflow > 0) return error.TooManyArguments;
+
+        for (call.params[reg_params..]) |param| {
+            try self.emit(bi, origin, .{ .pusharg = .{ .src = self.vregOf(param) } });
+        }
+        if (overflow > 0) try self.emit(bi, origin, .{ .pushcount = .{ .count = @intCast(overflow) } });
+
+        if (!recv_self) {
+            try self.emit(bi, origin, .{ .mov = .{ .dst = Location.fromReg(arg(0)), .src = self.vregOf(call.recv) } });
+        }
+        for (call.params[0..reg_params], 0..) |param, i| {
+            try self.emit(bi, origin, .{ .mov = .{
+                .dst = Location.fromReg(arg(@intCast(i + 1))),
+                .src = self.vregOf(param),
+            } });
+        }
+        if (call.block) |blk| {
+            try self.emit(bi, origin, .{ .mov = .{ .dst = Location.fromReg(blk_transfer), .src = self.vregOf(blk) } });
+        }
+
+        try self.emit(bi, origin, .{ .call = .{
+            .name = call.name,
+            .argc = @intCast(argc),
+            .has_block = call.block != null,
+            .self_call = call.flags.self_call,
+            .super = call.flags.super,
+            .has_splat = call.flags.has_splat,
+            .has_forward = call.flags.has_forward,
+            .has_kwsplat = call.flags.has_kwsplat,
+            .dispatch = call.flags.dispatch,
+            .vcall = call.flags.vcall,
+            .kw_names = call.flags.kw_names,
+            .static = call.flags.static,
+            .final = call.flags.final,
+            .simple = call.flags.simple,
+            .recv_self = recv_self,
+        } });
+
+        if (overflow > 0) try self.emit(bi, origin, .{ .dropargs = .{ .count = @intCast(overflow) } });
+        if (call.flags.has_splat) try self.emit(bi, origin, .{ .dropargs = .{ .count = 0, .dynamic = true } });
+
+        if (self.isUsed(insn)) {
+            try self.emit(bi, origin, .{ .mov = .{ .dst = self.vregOf(insn), .src = Location.fromReg(ret) } });
+        }
     }
 };
 
@@ -4989,11 +5741,13 @@ test "the checker rejects a survivor run that outlives its block" {
 test "VLirFunction numbers blocks by 2 and reports virtual and fixed operands" {
     const mem = std.testing.allocator;
     const blocks = try mem.alloc(LirBlock, 2);
-    blocks[0] = .{ .id = 0, .entry = true, .succs = &.{1} };
-    blocks[1] = .{ .id = 1, .preds = &.{0} };
+    blocks[0] = .{ .id = 0, .entry = true };
+    blocks[1] = .{ .id = 1 };
 
     var func: VLirFunction = .{ .blocks = blocks };
     defer func.deinit(mem);
+    try func.blocks[0].succs.append(mem, 1);
+    try func.blocks[1].preds.append(mem, 0);
 
     const v0 = func.newVReg();
     const v1 = func.newVReg();
@@ -5025,4 +5779,141 @@ test "VLirFunction numbers blocks by 2 and reports virtual and fixed operands" {
     const add_ops = func.blocks[0].insns.items[4].operands();
     try std.testing.expectEqualSlices(Location, &.{ v0, v1 }, add_ops.reads());
     try std.testing.expectEqual(v2, add_ops.write.?);
+}
+
+test "lowerToVLir lowers calls with explicit fixed-reg moves and skips dead results" {
+    const mem = std.testing.allocator;
+    const outer = try function_mod.compileScope(mem, "test",
+        \\ def foo a, b
+        \\   a.bar b
+        \\   a.baz b
+        \\ end
+    );
+    defer outer.deinit();
+    const cfg = outer.children[0];
+    try cfg.dropGuards();
+    try cfg.duplicateReturns();
+
+    var vlir = try lowerToVLir(mem, cfg);
+    defer vlir.deinit(mem);
+
+    try std.testing.expectEqual(@as(usize, 1), vlir.blocks.len);
+    const insns = vlir.blocks[0].insns.items;
+
+    // Count calls, arg moves, and return-value moves (only the second call is live).
+    var calls: usize = 0;
+    var ret_moves: usize = 0;
+    var arg_moves: usize = 0;
+    for (insns) |insn| {
+        switch (insn) {
+            .call => calls += 1,
+            .mov => |m| {
+                if (m.src.eql(Location.fromReg(ret))) ret_moves += 1;
+                if (m.dst == .preg) arg_moves += 1;
+            },
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), calls);
+    try std.testing.expectEqual(@as(usize, 1), ret_moves);
+    try std.testing.expectEqual(@as(usize, 4), arg_moves);
+    try std.testing.expectEqual(insns.len, vlir.blocks[0].origins.items.len);
+}
+
+test "lowerToVLir breaks phi swap cycles with a fresh vreg and wires CFG edges" {
+    const mem = std.testing.allocator;
+    const outer = try function_mod.compileScope(mem, "test",
+        \\ def swap_loop a, b, n
+        \\   while n > 0
+        \\     a, b = b, a
+        \\     n = n - 1
+        \\   end
+        \\   a
+        \\ end
+    );
+    defer outer.deinit();
+    const cfg = outer.children[0];
+    try cfg.dropGuards();
+    try cfg.duplicateReturns();
+
+    var vlir = try lowerToVLir(mem, cfg);
+    defer vlir.deinit(mem);
+
+    // Every successor edge has a matching predecessor edge, and all blocks have from < to.
+    for (vlir.blocks) |b| {
+        try std.testing.expect(b.from < b.to);
+        try std.testing.expectEqual(b.insns.items.len, b.origins.items.len);
+        for (b.succs.items) |s| {
+            try std.testing.expect(std.mem.indexOfScalar(u32, vlir.blocks[s].preds.items, b.id) != null);
+        }
+    }
+
+    // The swap `a, b = b, a` requires a 3-move cycle break using a temp vreg (no preg).
+    var vreg_moves: usize = 0;
+    for (vlir.blocks) |b| {
+        for (b.insns.items) |insn| {
+            if (insn == .mov and insn.mov.src == .vreg and insn.mov.dst == .vreg) {
+                vreg_moves += 1;
+            }
+        }
+    }
+    try std.testing.expect(vreg_moves >= 3);
+}
+
+test "lowerToVLir handles overflow params, gather_rest, critical edges, and rescue" {
+    const mem = std.testing.allocator;
+    const outer = try function_mod.compileScope(mem, "test",
+        \\ def many a, b, c, d, e, f, g, h, i
+        \\   begin
+        \\     x = a ? h : i
+        \\   rescue
+        \\     x = g
+        \\   end
+        \\   x
+        \\ end
+        \\ def resty a, *rest
+        \\   [a, rest]
+        \\ end
+    );
+    defer outer.deinit();
+
+    for (outer.children) |cfg| {
+        try cfg.dropGuards();
+        try cfg.duplicateReturns();
+
+        var vlir = try lowerToVLir(mem, cfg);
+        defer vlir.deinit(mem);
+
+        for (vlir.blocks) |b| {
+            try std.testing.expect(b.from < b.to);
+            try std.testing.expectEqual(b.insns.items.len, b.origins.items.len);
+        }
+    }
+
+    // `many` has overflow parameters (`h`, `i`) lowered to `ldrarg` and a catch handler.
+    const many = outer.children[0];
+    var many_vlir = try lowerToVLir(mem, many);
+    defer many_vlir.deinit(mem);
+    var ldrargs: usize = 0;
+    var has_catch = false;
+    for (many_vlir.blocks) |b| {
+        if (b.catch_handler != null) has_catch = true;
+        for (b.insns.items) |insn| {
+            if (insn == .ldrarg) ldrargs += 1;
+        }
+    }
+    try std.testing.expect(ldrargs >= 2);
+    try std.testing.expect(has_catch);
+
+    // `resty` emits `gather_rest` preceded by fixed-reg moves into `arg(first..)`.
+    const resty = outer.children[1];
+    var resty_vlir = try lowerToVLir(mem, resty);
+    defer resty_vlir.deinit(mem);
+    var has_gather = false;
+    for (resty_vlir.blocks) |b| {
+        for (b.insns.items) |insn| {
+            if (insn == .gather_rest) has_gather = true;
+        }
+    }
+    try std.testing.expect(has_gather);
 }
