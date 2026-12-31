@@ -552,6 +552,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
         .hget,
         .cset,
         .cget,
+        .isa,
         .call,
         .callself,
         .define_method,
@@ -1236,6 +1237,17 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                     if (indexFold(types[x.recv.resolve().id], types[x.key.resolve().id])) |op| {
                         insn.data = indexInsn(op, x.recv, x.key);
                         folded += 1;
+                    }
+                },
+                .isa => |x| {
+                    const recv_type = types[x.recv.resolve().id];
+                    const class = if (sealed) recv_type.exactClassName() else null;
+                    if (trusted or (class != null and rowFor(class.?, "is_a?") != null)) {
+                        const arg = x.mod.resolve();
+                        if (arg.data == .get_constant) if (arg.data.get_constant.builtinTypes(trusted)) |set| {
+                            insn.data = .{ .istype = .{ .in = x.recv, .types = set } };
+                            folded += 1;
+                        };
                     }
                 },
                 inline .call, .callself => |call, tag| {

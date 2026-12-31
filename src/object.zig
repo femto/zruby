@@ -40,6 +40,7 @@ const RCallInfo = @import("iseq.zig").RCallInfo;
 const RIvarCacheTable = @import("iseq.zig").RIvarCacheTable;
 const RMethodCacheTable = @import("iseq.zig").RMethodCacheTable;
 const RMethodCacheEntry = @import("iseq.zig").RMethodCacheEntry;
+const RIsACacheEntry = @import("iseq.zig").RIsACacheEntry;
 const RConstCacheEntry = @import("iseq.zig").RConstCacheEntry;
 const RException = @import("exception.zig").RException;
 const RData = @import("data.zig").RData;
@@ -78,6 +79,7 @@ pub const Layout = enum(u8) {
     ivar_cache_table,
     method_cache_table,
     method_cache_entry,
+    isa_cache_entry,
     const_cache_entry,
     cref,
     block,
@@ -994,7 +996,7 @@ pub const RObject = struct {
     }
 
     /// `Object#is_a?`, and `#kind_of?`
-    fn objIsA(rt: *Runtime, recv: Value, other: Value) Error!Value {
+    pub fn objIsA(rt: *Runtime, recv: Value, other: Value) Error!Value {
         return kindOf(rt, recv, other);
     }
 
@@ -1956,6 +1958,7 @@ fn baseSizeOf(v: Value) usize {
         .ivar_cache_table => RIvarCacheTable.cellSize(v.cast(RIvarCacheTable).len),
         .method_cache_table => RMethodCacheTable.cellSize(v.cast(RMethodCacheTable).len),
         .method_cache_entry => @sizeOf(RMethodCacheEntry),
+        .isa_cache_entry => @sizeOf(RIsACacheEntry),
         .const_cache_entry => @sizeOf(RConstCacheEntry),
         // The hash handle is fixed-size; its entries/bins live in the store below.
         .hash => comptime blk: {
@@ -2262,6 +2265,11 @@ fn forEachReferenceEx(
             if (e.recv_class.isHeapObject()) visit(ctx, &e.recv_class);
             if (e.target.isHeapObject()) visit(ctx, &e.target);
         },
+        .isa_cache_entry => {
+            const e = v.cast(RIsACacheEntry);
+            if (e.recv_class.isHeapObject()) visit(ctx, &e.recv_class);
+            if (e.mod.isHeapObject()) visit(ctx, &e.mod);
+        },
     }
 }
 
@@ -2320,7 +2328,7 @@ pub fn forEachWeakReference(
 
 pub fn finalize(v: Value) void {
     switch (v.header().bits.layout) {
-        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .dynamic_symbol_table, .symbol, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
+        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .isa_cache_entry, .const_cache_entry, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .dynamic_symbol_table, .symbol, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
         .fiber => RFiber.finalize(v),
         .io => io.finalizeIO(v),
         .regexp => RRegexp.finalize(v),

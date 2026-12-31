@@ -1706,7 +1706,7 @@ pub const Function = struct {
                     },
                     inline .call, .callself => |c| if (c.flags.super or c.flags.has_forward) return false,
                     // Frame reads the splice replaces, and ordinary instructions.
-                    .alen, .ldrealcls, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
+                    .alen, .ldrealcls, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .isa, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
                 }
             }
         }
@@ -4166,8 +4166,8 @@ test "is_a? on an immediate class folds to an atom test in trusted code" {
 test "is_a? is left alone in untrusted code" {
     const allocator = std.testing.allocator;
 
-    // Outside the builtins `is_a?` may be redefined, so the type test would be
-    // unsound — the dispatch has to stay.
+    // Outside the builtins `is_a?` may be redefined, so folding to `istype` would be
+    // unsound — it stays an `isa` instruction whose IC verifies `Kernel#is_a?`.
     const cfg = try compileScope(allocator, "<test>",
         \\ def check(x)
         \\   x.is_a?(Array)
@@ -4176,7 +4176,8 @@ test "is_a? is left alone in untrusted code" {
     defer cfg.deinit();
     const body = cfg.children[0];
     try std.testing.expectEqual(0, countInsnsOf(body, .istype));
-    try std.testing.expectEqual(1, countInsnsOf(body, .call));
+    try std.testing.expectEqual(0, countInsnsOf(body, .call));
+    try std.testing.expectEqual(1, countInsnsOf(body, .isa));
 }
 
 test "is_a?(::C) stays a call in sealed code, where a subclass may override it" {

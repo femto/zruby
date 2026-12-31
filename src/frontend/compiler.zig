@@ -2427,6 +2427,10 @@ pub const Compiler = struct {
             try scope.pushCset(recv, params[0], params[1]);
             return params[1];
         }
+        if (params.len == 1) {
+            if (std.mem.eql(u8, name, "is_a?")) return try scope.pushIsA(recv, params[0], false);
+            if (std.mem.eql(u8, name, "kind_of?")) return try scope.pushIsA(recv, params[0], true);
+        }
         return null;
     }
 
