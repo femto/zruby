@@ -819,21 +819,18 @@ pub const VM = struct {
     /// this `eval` claims, is passed on to the caller.
     inline fn intoHandler(self: *VM, err: Error, at: anytype, entry_sp: usize) Error!void {
         @branchHint(.cold);
-        const st = try self.intoHandlerState(err, at.fp.*, at.sp.*, at.pc.*, entry_sp);
+        const st = try self.intoHandlerState(err, at.fp.*, at.pc.*, entry_sp);
         at.fp.* = st.fp;
         at.sp.* = st.sp;
         at.pc.* = st.pc;
         at.v.reload(at.stack[st.fp + frame_method]);
     }
 
-    noinline fn intoHandlerState(self: *VM, err: Error, cur_fp: usize, cur_sp: usize, cur_pc: usize, entry_sp: usize) Error!FrameState {
+    noinline fn intoHandlerState(self: *VM, err: Error, cur_fp: usize, cur_pc: usize, entry_sp: usize) Error!FrameState {
         if (err != error.RubyException) return err;
         if (self.throwTarget() == null) self.captureBacktrace(cur_fp, cur_pc, .qnil) catch {};
         const unwound = self.unwind(cur_fp, cur_pc, entry_sp);
-        if (self.rt.trace_events != 0) {
-            self.ec.sp = cur_sp;
-            self.traceUnwind(cur_fp, cur_pc, unwound, entry_sp);
-        }
+        if (self.rt.trace_events != 0) self.traceUnwind(cur_fp, cur_pc, unwound, entry_sp);
         const landing = switch (unwound orelse return error.RubyException) {
             .pad => |pad| pad,
             .leave => |done| {
@@ -2771,7 +2768,7 @@ pub const VM = struct {
         const caller_pc = self.ec.pc;
         defer self.ec.pc = caller_pc;
         while (true) {
-            const result = if (self.watched()) self.runLoop(true, entry_sp, pc) else self.runLoop(false, entry_sp, pc);
+            const result = if (self.rt.watched) self.runLoop(true, entry_sp, pc) else self.runLoop(false, entry_sp, pc);
             return result catch |err| switch (err) {
                 error.Respecialize => {
                     pc = self.ec.pc;
@@ -2781,10 +2778,6 @@ pub const VM = struct {
                 else => |e| e,
             };
         }
-    }
-
-    inline fn watched(self: *const VM) bool {
-        return self.rt.profiler != null or self.rt.trace_events != 0;
     }
 
     const ResolvedCall = struct {
@@ -4996,13 +4989,6 @@ pub const VM = struct {
                     fp = st.fp;
                     sp = st.sp;
                     pc = st.pc;
-                    // Tracing began inside the call.
-                    if (!publish and self.rt.trace_events != 0) {
-                        ec.fp = fp;
-                        ec.sp = sp;
-                        ec.pc = pc;
-                        return error.Respecialize;
-                    }
                     v.reload(stack[fp + frame_method]);
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
@@ -5074,13 +5060,6 @@ pub const VM = struct {
                             v.reload(stack[fp + frame_method]);
                             returnSavedWord(stack, &sp, regs, word, x.saved);
                             pc += 1;
-                            // Tracing began inside the call.
-                            if (!publish and self.rt.trace_events != 0) {
-                                ec.fp = fp;
-                                ec.sp = sp;
-                                ec.pc = pc;
-                                return error.Respecialize;
-                            }
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         }
@@ -5155,13 +5134,6 @@ pub const VM = struct {
                 fp = st.fp;
                 sp = st.sp;
                 pc = st.pc;
-                // Tracing began inside the call.
-                if (!publish and self.rt.trace_events != 0) {
-                    ec.fp = fp;
-                    ec.sp = sp;
-                    ec.pc = pc;
-                    return error.Respecialize;
-                }
                 v.reload(stack[fp + frame_method]);
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -5280,7 +5252,7 @@ pub const VM = struct {
                         v.reload(stack[fp + frame_method]);
                     }
                     // Profiling or tracing began or ended: carry on in the loop that matches.
-                    if (self.watched() != publish) {
+                    if (self.rt.watched != publish) {
                         ec.sp = sp;
                         ec.fp = fp;
                         ec.pc = x.target;

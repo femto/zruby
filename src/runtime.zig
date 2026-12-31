@@ -517,6 +517,9 @@ pub const Runtime = struct {
     trace_points: Value = .qnil,
     trace_epoch: u32 = 0,
     trace_lines: @import("trace.zig").Lines = .{},
+    /// Whether there is a `profiler` or any `trace_events`, for the interpreter to check at
+    /// back edges. `updateWatched` sets it.
+    watched: bool = false,
     vm: *VM,
 
     /// The main Ractor's runtime, with its VM and main thread. Nothing is defined yet;
@@ -600,6 +603,7 @@ pub const Runtime = struct {
         self.trace_events = 0;
         self.trace_points = .qnil;
         self.trace_lines = .{};
+        self.updateWatched();
     }
 
     /// Its own standard IO on the same fds, and the parent's settings. `parent` is
@@ -5354,6 +5358,10 @@ pub const Runtime = struct {
         // Frees the registry array only; the ECs it points at are owned by the VM
         // (main_ec) and by their fibers.
         self.scheduler.deinit(self.mem);
+    }
+
+    pub fn updateWatched(self: *Runtime) void {
+        self.watched = self.profiler != null or self.trace_events != 0;
     }
 
     pub fn destroy(self: *Runtime) void {

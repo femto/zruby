@@ -444,7 +444,7 @@ foo { } # CRuby with -w: warning: the block passed to 'Object#foo' defined at -e
 
 ### `TracePoint` sees the program after it was optimized
 
-`TracePoint` costs almost nothing until one is enabled, but it can only report what is still there to run.
+`TracePoint` costs nothing until one is enabled, but it can only report what is still there to run.
 A line that does no work of its own, such as one that only names a local variable, has no `:line` event.
 
 Most local variables are kept in registers, where nothing outside of their method can read them.
@@ -452,6 +452,8 @@ Most local variables are kept in registers, where nothing outside of their metho
 
 ZRuby's builtins are reported with `:c_call` and `:c_return`, whether they're written in Zig or in Ruby.
 The `:rescue` and `:fiber_switch` events aren't supported.
+
+If `enable` is called from inside a `load`, a `Fiber`, a `Thread`, or a block that a builtin like `sort` or `Hash.new` runs, a method that was already running outside of it isn't traced until its next loop iteration.
 
 ### No `$_` outside of `-n` and `-p`
 

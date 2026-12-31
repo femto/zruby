@@ -167,6 +167,7 @@ pub const Profiler = struct {
         errdefer sampler.logGc(null);
         self.thread = try std.Thread.spawn(.{}, run, .{self});
         self.rt.profiler = self;
+        self.rt.updateWatched();
     }
 
     /// A new thread, runnable but not yet run.
@@ -227,6 +228,7 @@ pub const Profiler = struct {
     pub fn stop(self: *Profiler) void {
         const thread = self.thread orelse return;
         if (self.rt.profiler == self) self.rt.profiler = null;
+        self.rt.updateWatched();
         self.stop_requested.store(true, .release);
         const park = self.rt.parked == .running;
         if (park) self.rt.shared.barrier.park(self.rt, .{ .fiber = @frameAddress() });

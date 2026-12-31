@@ -1,6 +1,7 @@
 //! What `TracePoint` listens to. Only the interpreter's slower loop, which `VM.run` picks
-//! while anything is being traced, looks for events. A program that traces nothing only
-//! pays for a check after each native call, which may have turned tracing on. See `VM.traceStep`.
+//! while anything is being traced, looks for events, so a program that traces
+//! nothing pays nothing. A loop that is already running changes over at its next back edge.
+//! See `VM.traceStep`.
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
@@ -121,6 +122,7 @@ pub fn builtinSet(rt: *Runtime, points: Value, events: Value) Error!Value {
     // What the last TracePoint for lines saw is out of date.
     if (wanted & ~rt.trace_events & Event.line.bit() != 0) rt.trace_epoch +%= 1;
     rt.trace_events = wanted;
+    rt.updateWatched();
     return Value.qnil;
 }
 
