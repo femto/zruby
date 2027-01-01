@@ -36,4 +36,14 @@ class TestArgumentErrorBacktrace < ZRuby::TestCase
     top, line = top_two { defined(1) }.values_at(0, 2)
     assert_equal [14, __LINE__ - 1], [top, line]
   end
+
+  def test_a_builtin_has_the_callers_line
+    top = begin
+      [1].first(*[1, 2])
+    rescue ArgumentError => e
+      loc = e.backtrace_locations.first
+      [loc.path, loc.lineno, loc.label]
+    end
+    assert_equal [__FILE__, __LINE__ - 5, "Array#first"], top
+  end
 end

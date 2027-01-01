@@ -61,4 +61,9 @@ class TestRaiseFrozen < ZRuby::TestCase
     assert_nil raised.cause
     assert_nil raised.backtrace
   end
+
+  def test_a_frozen_exception_still_checks_its_cause
+    fresh = RuntimeError.new("fresh").freeze
+    assert_raise(TypeError) { raise fresh, cause: 1 }
+  end
 end

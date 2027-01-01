@@ -3155,7 +3155,9 @@ pub const VM = struct {
                 const callee = held_target.get();
                 const kind = callee.cast(RMethod).body().kind;
                 if (err == error.RubyException and (kind == .iseq or kind == .bmethod)) {
-                    self.captureBacktraceWithCallee(fp, pc, .qnil, callee) catch {};
+                    // A builtin has no line of its own to show, so its frame gets the caller's.
+                    const trusted = method_mod.codeIseq(callee).cast(RISeq).trusted;
+                    self.captureBacktraceWithCallee(fp, pc, if (trusted) callee else .qnil, if (trusted) .qnil else callee) catch {};
                 }
                 return err;
             };
