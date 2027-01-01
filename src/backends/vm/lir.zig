@@ -1092,11 +1092,7 @@ pub const VLirFunction = struct {
                 if (ops.write) |loc| {
                     if (loc == .vreg) {
                         const iv = &intervals[loc.vreg];
-                        if (iv.ranges.items.len > 0 and iv.ranges.items[iv.ranges.items.len - 1].from <= op_id) {
-                            iv.ranges.items[iv.ranges.items.len - 1].from = op_id;
-                        } else {
-                            try iv.ranges.append(mem, .{ .from = op_id, .to = op_id + 1 });
-                        }
+                        try iv.setFrom(mem, op_id);
                         live.unset(loc.vreg);
                         try iv.addUse(mem, .{ .pos = op_id });
                     }
@@ -5602,4 +5598,57 @@ test "lowerToVLir handles overflow params, gather_rest, critical edges, and resc
         }
     }
     try std.testing.expect(has_gather);
+}
+
+test "VLirFunction.buildIntervals records lifetime holes and ascending use positions" {
+    const mem = std.testing.allocator;
+    const outer = try function_mod.compileScope(mem, "test",
+        \\ def loop_hole a, n
+        \\   acc = 1
+        \\   while n > 0
+        \\     acc = acc * n
+        \\     n = n - 1
+        \\   end
+        \\   a + acc
+        \\ end
+    );
+    defer outer.deinit();
+    const cfg = outer.children[0];
+    try cfg.dropGuards();
+    try cfg.duplicateReturns();
+
+    var vlir = try VLirFunction.fromHir(mem, cfg);
+    defer vlir.deinit(mem);
+
+    var liveness = try vlir.analyze(mem);
+    defer liveness.deinit(mem);
+
+    var built = try vlir.buildIntervals(mem, &liveness);
+    defer built.deinit(mem);
+
+    // Every interval's ranges and uses must be ascending and disjoint, and at least
+    // one loop-carried value (`acc`) must exhibit a lifetime hole across the body tail.
+    var saw_hole = false;
+    for (built.intervals) |*iv| {
+        if (iv.ranges.items.len > 1) saw_hole = true;
+        var prev_to: u64 = 0;
+        for (iv.ranges.items) |r| {
+            try std.testing.expect(r.from < r.to);
+            try std.testing.expect(r.from >= prev_to);
+            prev_to = r.to;
+        }
+        var prev_use: u64 = 0;
+        for (iv.uses.items) |u| {
+            try std.testing.expect(u.pos >= prev_use);
+            prev_use = u.pos;
+        }
+        if (iv.uses.items.len > 0) {
+            try std.testing.expectEqual(iv.uses.items[0].pos, iv.firstUse().?);
+            try std.testing.expectEqual(
+                @as(u64, std.math.maxInt(u64)),
+                iv.nextUseAfter(prev_use + 1),
+            );
+        }
+    }
+    try std.testing.expect(saw_hole);
 }

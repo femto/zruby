@@ -1124,23 +1124,6 @@ pub const Instruction = union(InstructionName) {
         };
     }
 
-    /// Registers an instruction overwrites besides its own result. `args` is a leaf
-    /// call: the first `n` argument registers, which it stages, and the return one.
-    pub const Clobbers = union(enum) { none, all, args: u8 };
-
-    pub fn clobbers(self: *const Instruction) Clobbers {
-        if (self.effectsOf().write.overlaps(.Reenter)) return .all;
-        return switch (self.*) {
-            .invokebuiltin => |x| .{ .args = @intCast(x.params.len) },
-            else => .none,
-        };
-    }
-
-    /// Do we need to save live regs across this instruction?
-    pub fn clobbersRegisters(self: *const Instruction) bool {
-        return self.clobbers() != .none;
-    }
-
     /// `lt`, `lte`, `gt` or `gte`.
     pub fn isComparison(self: *const Instruction) bool {
         return switch (self.*) {
