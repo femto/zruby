@@ -1,6 +1,6 @@
 incompatible(utf8-only):Regexps with encoding modifiers uses EUC-JP as /e encoding
 incompatible(utf8-only):Regexps with encoding modifiers preserves EUC-JP as /e encoding through interpolation
-incompatible(no-regexp-allocate):Regexps with encoding modifiers uses BINARY when is not initialized
+incompatible(uninitialized-regexp):Regexps with encoding modifiers uses BINARY when is not initialized
 incompatible(utf8-only):Regexps with encoding modifiers uses Windows-31J as /s encoding
 incompatible(utf8-only):Regexps with encoding modifiers preserves Windows-31J as /s encoding through interpolation
 incompatible(utf8-only):Regexps with encoding modifiers supports /e (EUC encoding)

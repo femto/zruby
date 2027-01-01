@@ -1,9 +1,4 @@
-fails:Regexp.compile works by default for subclasses with overridden #initialize
-fails:Regexp.compile given a String with escaped characters raises a Regexp error if there is a trailing backslash
-fails:Regexp.compile given a String with escaped characters raises a RegexpError if \x is not followed by any hexadecimal digits
-fails:Regexp.compile given a String with escaped characters returns a Regexp with source String having US-ASCII encoding if only 7-bit ASCII characters are present regardless of the input String's encoding
-fails:Regexp.compile given a String with escaped characters returns a Regexp with source String having US-ASCII encoding if UTF-8 escape sequences using only 7-bit ASCII are present
-fails:Regexp.compile given a String with escaped characters returns a Regexp with the input String's encoding
-fails:Regexp.compile given a Regexp sets the encoding to EUC-JP if the Regexp literal has the 'e' option
-fails:Regexp.compile given a Regexp sets the encoding to Windows-31J if the Regexp literal has the 's' option
+incompatible(utf8-only):Regexp.compile given a String with escaped characters returns a Regexp with the input String's encoding
+incompatible(utf8-only):Regexp.compile given a Regexp sets the encoding to EUC-JP if the Regexp literal has the 'e' option
+incompatible(utf8-only):Regexp.compile given a Regexp sets the encoding to Windows-31J if the Regexp literal has the 's' option
 incompatible(utf8-only):Regexp.compile given a String with escaped characters returns a Regexp with source String having the input String's encoding

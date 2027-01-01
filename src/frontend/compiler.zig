@@ -6674,16 +6674,17 @@ pub const Compiler = struct {
     /// A regexp literal's encoding, and whether it is pinned to it
     /// (`Regexp#fixed_encoding?`). An unpinned regexp re-reads itself in the
     /// subject's encoding at match time; a pinned one refuses.
-    fn regexpEncoding(cc: *Compiler, flags: c.pm_node_flags_t, src: []const u8) struct { encoding.Enc, bool } {
+    fn regexpEncoding(cc: *Compiler, flags: c.pm_node_flags_t, src: []const u8) !struct { encoding.Enc, bool } {
+        const extended = flags & c.PM_REGULAR_EXPRESSION_FLAGS_EXTENDED != 0;
         // `/u` names an encoding outright and pins the regexp to it.
         if (flags & c.PM_REGULAR_EXPRESSION_FLAGS_UTF_8 != 0) return .{ .utf_8, true };
         // `/n` reads as ASCII-8BIT but is only pinned if the pattern itself pins it.
-        if (flags & c.PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0) return .{ .ascii_8bit, regexp.pinsEncoding(src) };
+        if (flags & c.PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT != 0) return .{ .ascii_8bit, try regexp.pinsEncoding(src, extended) };
         if (flags & c.PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING != 0) return .{ .ascii_8bit, true };
         if (flags & c.PM_REGULAR_EXPRESSION_FLAGS_FORCED_UTF8_ENCODING != 0) return .{ .utf_8, true };
         // Whatever the flags say, a pattern that names a character above ASCII
         // has settled its own encoding.
-        if (regexp.pinsEncoding(src)) return .{ prism.encOf(cc.parser), true };
+        if (try regexp.pinsEncoding(src, extended)) return .{ prism.encOf(cc.parser), true };
         if (flags & c.PM_REGULAR_EXPRESSION_FLAGS_FORCED_US_ASCII_ENCODING != 0) return .{ .utf_8, false };
         return .{ prism.encOf(cc.parser), false };
     }
@@ -6695,7 +6696,7 @@ pub const Compiler = struct {
         const flags = node.*.base.flags;
         if (flags & legacy_regexp_flags != 0) return raiseSyntaxError(scope, legacy_regexp_message);
         const src = prism.Prism.unwrapString(@ptrCast(node));
-        const enc, const fixed = cc.regexpEncoding(flags, src);
+        const enc, const fixed = try cc.regexpEncoding(flags, src);
         return scope.pushLoadRegexp(src, enc, .{
             .ignorecase = flags & c.PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE != 0,
             .extended = flags & c.PM_REGULAR_EXPRESSION_FLAGS_EXTENDED != 0,
@@ -6723,7 +6724,7 @@ pub const Compiler = struct {
             }
         }
 
-        const enc, const fixed = cc.regexpEncoding(flags, literal.items);
+        const enc, const fixed = try cc.regexpEncoding(flags, literal.items);
         var options: regexp.Options = .{
             .ignorecase = flags & c.PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE != 0,
             .extended = flags & c.PM_REGULAR_EXPRESSION_FLAGS_EXTENDED != 0,

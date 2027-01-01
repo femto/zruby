@@ -13,18 +13,19 @@ class Regexp
   #   def =~: (untyped) -> Integer?
 
   # @frozen
-  #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
-  def self.new pattern, options = nil, kcode = nil, timeout: nil
+  #: (Regexp | String, ?untyped, ?timeout: Numeric?) -> void
+  private def initialize pattern, options = nil, timeout: nil
+    Primitive.rb_check_frozen(self)
     if ::Regexp === pattern
       warn "flags ignored", uplevel: 0 unless nil.equal?(options)
       options = nil
     else
-      pattern = to_str(pattern)
-      options = __options(options)
+      pattern = Primitive.send(Regexp, :to_str, pattern)
+      options = Primitive.send(Regexp, :__options, options)
     end
-    re = Primitive.rb_reg_new(pattern, options, kcode, self)
-    Primitive.rb_reg_set_timeout(re, __timeout(timeout)) unless timeout.nil?
-    re
+    timeout = Primitive.send(Regexp, :__timeout, timeout)
+    Primitive.rb_reg_initialize(self, pattern, options)
+    Primitive.rb_reg_set_timeout(self, timeout) unless nil.equal?(timeout)
   end
 
   # A plain Regexp is always frozen, so like an Integer it is its own copy.
@@ -58,14 +59,14 @@ class Regexp
   # The same pattern, options and timeout in a new Regexp of this one's class.
   #: () -> Regexp
   private def __copy
-    d = Primitive.rb_reg_new(self, nil, nil, self.class)
+    d = Primitive.rb_reg_initialize(Primitive.rb_class_alloc(self.class), self, nil)
     t = Primitive.rb_reg_timeout(self)
     Primitive.rb_reg_set_timeout(d, t) unless t.nil?
     d
   end
 
   # @frozen
-  #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
+  #: (*untyped, **untyped) -> untyped
   def self.compile(...)
     new(...)
   end
@@ -76,7 +77,7 @@ class Regexp
     if re.is_a?(Regexp)
       warn "flags ignored", uplevel: 0 unless options.nil?
     else
-      re = Primitive.rb_reg_new(to_str(re), __options(options), nil, Regexp)
+      re = Primitive.rb_reg_initialize(Primitive.rb_class_alloc(Regexp), to_str(re), __options(options))
     end
     Primitive.rb_reg_linear_time_p(re)
   end
@@ -233,11 +234,20 @@ class Regexp
     when 1
       Regexp.try_convert(args[0]) || Regexp.new(Regexp.quote(args[0]))
     else
+      fixed = nil
       patterns = args.map do |arg|
         re = Regexp.try_convert(arg)
-        re ? re.to_s : Regexp.quote(to_str(arg))
+        part = re ? re.to_s : Regexp.quote(to_str(arg))
+        if re ? re.fixed_encoding? : !part.ascii_only?
+          enc = (re || part).encoding
+          raise ArgumentError, "incompatible encodings: #{fixed} and #{enc}" if fixed && !fixed.equal?(enc)
+          fixed = enc
+        end
+        part
       end
-      Regexp.new(patterns.join("|"))
+      source = patterns.join("|")
+      source.force_encoding(fixed) if fixed
+      Regexp.new(source)
     end
   end
 

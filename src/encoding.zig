@@ -261,11 +261,12 @@ pub const REncoding = struct {
         }
         if (v.isHeapObject() and v.header().bits.layout == .regexp) {
             const re = v.cast(RRegexp);
-            const src = re.src;
+            // An uninitialized Regexp has no source.
+            const src: ?Value = if (re.ptr == null) null else re.src;
             return .{
                 .idx = re.encIndex().index(),
-                .empty = src.cast(RString).byteLen() == 0,
-                .seven_bit = src.coderange() == .seven_bit,
+                .empty = if (src) |s| s.cast(RString).byteLen() == 0 else true,
+                .seven_bit = if (src) |s| s.coderange() == .seven_bit else false,
                 .is_regexp = true,
             };
         }

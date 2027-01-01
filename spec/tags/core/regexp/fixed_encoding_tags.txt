@@ -1,2 +1,2 @@
-fails:Regexp#fixed_encoding? returns true if the 's' modifier was supplied to the Regexp
-fails:Regexp#fixed_encoding? returns true if the 'e' modifier was supplied to the Regexp
+incompatible(utf8-only):Regexp#fixed_encoding? returns true if the 's' modifier was supplied to the Regexp
+incompatible(utf8-only):Regexp#fixed_encoding? returns true if the 'e' modifier was supplied to the Regexp

@@ -6502,7 +6502,7 @@ fn buildRegexp(rt: *Runtime, joined: Value, options: regexp.Options, enc: ?encod
             return rt.raiseWith(rt.eRegexpError, "ASCII-8BIT regexp with non-ASCII pattern");
         }
         // Pinned only by what the joined pattern names, as for a `/n` literal.
-        opts.fixed_encoding = regexp.pinsEncoding(src.cast(RString).slice());
+        opts.fixed_encoding = try regexp.pinsEncoding(src.cast(RString).slice(), opts.extended);
     }
     return RRegexp.init(rt, try rt.dupFrozenString(src), opts);
 }

@@ -263,11 +263,10 @@ const Dumper = struct {
     }
 
     fn encodingValue(self: *Dumper, obj: Value) Error!Value {
-        _ = self;
         const enc: encoding.Enc = if (obj.isString())
             obj.encodingIndex()
         else if (obj.isLayout(.regexp))
-            obj.cast(RRegexp).src.encodingIndex()
+            (try regexp_mod.castRegexp(self.rt, obj)).src.encodingIndex()
         else
             return Value.qnil;
 
@@ -498,7 +497,7 @@ const Dumper = struct {
         } else if (obj.get().isLayout(.regexp)) {
             try self.writeUclass(obj.get(), self.rt.cRegexp);
             try self.writeByte(TYPE_REGEXP);
-            const re = obj.get().cast(RRegexp);
+            const re = try regexp_mod.castRegexp(self.rt, obj.get());
             try self.writeBytes(re.src.cast(RString).slice());
             const opts_byte: u8 = @as(u8, @bitCast(re.options())) & 0x07;
             try self.writeByte(opts_byte);
