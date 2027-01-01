@@ -57,6 +57,12 @@ class Module
     Primitive.rb_mod_singleton_class_p(self)
   end
 
+  # @frozen
+  #: () -> Array[Module]
+  def descendants
+    Primitive.rb_mod_descendants(self)
+  end
+
   # A singleton class of a class or module also sees the class variables of what it is attached to.
   # @frozen
   #: (?boolish) -> Array[Symbol]
