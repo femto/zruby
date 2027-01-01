@@ -28,6 +28,7 @@ const coderange = @import("encoding/coderange.zig");
 const TypeSet = @import("object.zig").TypeSet;
 const signal = @import("signal.zig");
 const coverage = @import("coverage.zig");
+const trace = @import("trace.zig");
 const weak_map = @import("weak_map.zig");
 
 pub const PrimitiveFn = *const fn (*Runtime, []const Value) Error!Value;
@@ -401,6 +402,17 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_caller_method", getCallerMethod, .initMany(&.{ .symbol, .nil })),
     Builtin.of("rb_eval_compile", @import("eval.zig").primitiveEvalCompile, .top),
     Builtin.of("rb_eval_under", @import("eval.zig").primitiveEvalUnder, .top),
+    Builtin.of("rb_trace_set", trace.builtinSet, .initOne(.nil)).leaf(),
+    Builtin.of("rb_trace_points", trace.builtinPoints, .top).leaf(),
+    Builtin.of("rb_trace_event", trace.builtinEvent, .top).leaf(),
+    Builtin.of("rb_trace_set_event", trace.builtinSetEvent, .initOne(.nil)).leaf(),
+    Builtin.of("rb_trace_set_busy", trace.builtinSetBusy, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_trace_code", trace.builtinCode, .top).leaf(),
+    Builtin.of("rb_trace_binding", trace.builtinBinding, .top),
+    Builtin.of("rb_trace_parameters", trace.builtinParameters, .initOne(.array)),
+    Builtin.of("rb_trace_target", trace.builtinTarget, .top),
+    Builtin.of("rb_trace_events", trace.builtinEvents, .initOne(.fixnum)).leaf(),
+    Builtin.of("rb_trace_line_p", trace.builtinLineP, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_binding_alloc", @import("eval.zig").primitiveBindingAlloc, .top),
     Builtin.of("rb_binding_extend", @import("eval.zig").primitiveBindingExtend, .top),
     Builtin.of("rb_proc_binding", @import("eval.zig").primitiveProcBinding, .initOne(.object)),
@@ -455,6 +467,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_ractor_monitor", @import("ractor.zig").primitiveMonitor, .top).leaf(),
     Builtin.of("rb_ractor_unmonitor", @import("ractor.zig").primitiveUnmonitor, .top).leaf(),
     Builtin.of("rb_exc_rescuable_p", excRescuable, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_exc_reraise", excReraise, .bottom),
     Builtin.of("rb_exc_restore_and_reraise", excRestoreAndReraise, .bottom),
     Builtin.of("rb_gvar_alias", @import("runtime.zig").Runtime.primitiveGvarAlias, .initOne(.nil)).leaf(),
     Builtin.of("rb_gvar_check", @import("runtime.zig").Runtime.primitiveGvarCheck, .top),
@@ -1127,6 +1140,13 @@ fn excRescuable(rt: *Runtime, exc: Value) Error!Value {
     if (!exc.isHeapObject()) return Value.qtrue;
     const class = exc.classOf();
     return Value.fromBool(class != rt.cThrowData and class != rt.cFatal and class != rt.cThreadKill and class != rt.cClassBreak and class != rt.cClassNext and class != rt.cClassReturn);
+}
+
+/// Carry on unwinding with an exception that no `rescue` clause matched, or that an
+/// `ensure` ran for.
+fn excReraise(rt: *Runtime, exc: Value) Error!Value {
+    rt.ec().errinfo = exc;
+    return error.RubyException;
 }
 
 /// Unwinding out of a `rescue` arm via a `ThrowData` (`throw`, non-local `return`

@@ -72,6 +72,7 @@ pub const eager_features = [_]Feature{
     .{ .name = "ractor", .file = "<internal:ractor>", .source = @embedFile("builtin/ractor.rb") },
     .{ .name = "math", .file = "<internal:math>", .source = @embedFile("builtin/math.rb") },
     .{ .name = "random", .file = "<internal:random>", .source = @embedFile("builtin/random.rb") },
+    .{ .name = "trace_point", .file = "<internal:trace_point>", .source = @embedFile("builtin/trace_point.rb") },
 };
 
 /// Builtins precompiled into the embedded archive and loaded on demand via

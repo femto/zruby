@@ -652,6 +652,21 @@ pub const Scheduler = struct {
     /// A thread killed or sent an exception before it first ran never starts its body.
     fn runBody(rt: *Runtime, ts: *ThreadState) Error!Value {
         try rt.checkThreadInterrupt(false);
+        if (rt.trace_events == 0) return callBody(rt, ts);
+
+        const scope = rt.newScope();
+        defer scope.release();
+        try rt.vm.traceThread(.thread_begin);
+        const result = callBody(rt, ts) catch |err| {
+            try rt.vm.traceThread(.thread_end);
+            return err;
+        };
+        const held = scope.holdRef(result);
+        try rt.vm.traceThread(.thread_end);
+        return held.get();
+    }
+
+    fn callBody(rt: *Runtime, ts: *ThreadState) Error!Value {
         const call = try rt.intern("call");
         if (ts.kwargs.cast(RHash).size() == 0) return rt.dispatchArray(call, ts.body, ts.args, .qnil);
         const send_kw = try rt.intern("__send_kw");

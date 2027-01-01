@@ -393,6 +393,8 @@ pub const Runtime = struct {
     autoloading: Value = .qnil,
     load_path: Value = .qnil,
     loaded_features: Value = .qnil,
+
+    cTracePoint: Value = Value.absent,
     cRange: Value = Value.absent,
     cRefinement: Value = Value.absent,
     cRegexp: Value = Value.absent,
@@ -509,6 +511,15 @@ pub const Runtime = struct {
     /// Active profiler targeting this Ractor's OS thread, if any. Only this Ractor
     /// reads or mutates it (until `Shared.deinit` after `joinRactors`).
     profiler: ?*Profiler = null,
+    /// Every event an enabled `TracePoint` is for, as `trace.Event` bits, and those
+    /// TracePoints. Zero when nothing is traced.
+    trace_events: u32 = 0,
+    trace_points: Value = .qnil,
+    trace_epoch: u32 = 0,
+    trace_lines: @import("trace.zig").Lines = .{},
+    /// Whether there is a `profiler` or any `trace_events`, for the interpreter to check at
+    /// back edges. `updateWatched` sets it.
+    watched: bool = false,
     vm: *VM,
 
     /// The main Ractor's runtime, with its VM and main thread. Nothing is defined yet;
@@ -588,6 +599,11 @@ pub const Runtime = struct {
         // Files are loaded on the main Ractor.
         self.loading = .qnil;
         self.autoloading = .qnil;
+
+        self.trace_events = 0;
+        self.trace_points = .qnil;
+        self.trace_lines = .{};
+        self.updateWatched();
     }
 
     /// Its own standard IO on the same fds, and the parent's settings. `parent` is
@@ -4364,6 +4380,7 @@ pub const Runtime = struct {
                 return self.raiseKill();
             }
             self.ec().errinfo = try queue.deleteAt(self, i);
+            if (self.trace_events != 0) self.ec().trace.raised = true;
             return error.RubyException;
         }
     }
@@ -4855,6 +4872,7 @@ pub const Runtime = struct {
     pub fn raiseException(self: *Runtime, exc: Value) Error {
         RException.setupCause(self, exc, Value.qundef, false) catch {};
         self.ec().errinfo = exc;
+        if (self.trace_events != 0) self.ec().trace.raised = true;
         return error.RubyException;
     }
 
@@ -5342,8 +5360,14 @@ pub const Runtime = struct {
         self.scheduler.deinit(self.mem);
     }
 
+    pub fn updateWatched(self: *Runtime) void {
+        self.watched = self.profiler != null or self.trace_events != 0;
+    }
+
     pub fn destroy(self: *Runtime) void {
         self.method_lookup_cache.deinit(self.mem);
+
+        self.trace_lines.deinit(self.mem);
         self.mem.destroy(self.vm);
         self.heap.deinit(self.mem);
         self.mem.destroy(self);

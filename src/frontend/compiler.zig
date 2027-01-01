@@ -1036,7 +1036,7 @@ pub const Compiler = struct {
             try scope.sealBlock(clauses);
             try scope.sealBlock(past);
             scope.setCurrentBlock(past);
-            _ = try scope.pushLeave(try scope.pushSelfCall("raise", &.{exc}, null, .{}));
+            try pushReraise(scope, exc);
             scope.setCurrentBlock(clauses);
         }
 
@@ -1078,8 +1078,8 @@ pub const Compiler = struct {
 
         // Every test fell through, so this `begin` is not the owner. Back in flight
         // it goes, from a block the pad does not protect, and `leave` only marks the
-        // block terminated — `raise` has already left by then.
-        _ = try scope.pushLeave(try scope.pushSelfCall("raise", &.{exc}, null, .{}));
+        // block terminated, as the reraise has already left by then.
+        try pushReraise(scope, exc);
 
         try scope.retry_stack.append(cc.allocator, .{ .body = region.body_entry, .saved = saved });
 
@@ -1177,7 +1177,7 @@ pub const Compiler = struct {
             try scope.sealBlock(clauses);
             try scope.sealBlock(past);
             scope.setCurrentBlock(past);
-            _ = try scope.pushLeave(try scope.pushSelfCall("raise", &.{exc}, null, .{}));
+            try pushReraise(scope, exc);
             scope.setCurrentBlock(clauses);
         }
 
@@ -1186,7 +1186,7 @@ pub const Compiler = struct {
         const klass = try scope.pushGetConstant(cref, "StandardError");
         try cc.emitEqqTest(scope, klass, exc, arm);
 
-        _ = try scope.pushLeave(try scope.pushSelfCall("raise", &.{exc}, null, .{}));
+        try pushReraise(scope, exc);
 
         try scope.retry_stack.append(cc.allocator, .{ .body = region.body_entry, .saved = saved });
 
@@ -1284,7 +1284,7 @@ pub const Compiler = struct {
         // A body that leaves by itself (`ensure; return 2; end`) wins over the
         // exception: Ruby drops what was in flight rather than re-raising after it.
         if (!scope.currentBlock().isTerminated()) {
-            _ = try scope.pushLeave(try scope.pushSelfCall("raise", &.{exc}, null, .{}));
+            try pushReraise(scope, exc);
         }
 
         // Normal path. Nothing reaches `exit` when the body left by itself, and then
@@ -3025,7 +3025,7 @@ pub const Compiler = struct {
         try scope.sealBlock(swallow);
         try scope.sealBlock(past);
         scope.setCurrentBlock(past);
-        _ = try scope.pushLeave(try scope.pushSelfCall("raise", &.{exc}, null, .{}));
+        try pushReraise(scope, exc);
 
         scope.setCurrentBlock(swallow);
         try scope.pushSetException(saved);
@@ -3037,6 +3037,13 @@ pub const Compiler = struct {
         var phi_params: std.ArrayList(*Insn) = .empty;
         try phi_params.appendSlice(cc.allocator, &.{ answer, nil });
         return try scope.pushPhi(phi_params);
+    }
+
+    /// Put `exc` back in flight as it was. Not a call to `raise`, which a class can
+    /// have its own of, and which would be another raise to a `TracePoint`.
+    fn pushReraise(scope: *Scope, exc: *Insn) !void {
+        const index = comptime primitive.indexOf(&primitive.table, "rb_exc_reraise").?;
+        _ = try scope.pushLeave(try scope.pushInvokeBuiltin(index, "rb_exc_reraise", &.{exc}));
     }
 
     fn compileDefinedValue(cc: *Compiler, scope: *Scope, value: *const c.pm_node_t) !*Insn {
