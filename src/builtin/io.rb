@@ -172,9 +172,10 @@ class IO
   end
 
   # Turns the options of `spawn` into what `rb_builtin_io_popen` takes, and yields that. `piped`
-  # has the child's descriptors that are to be a pipe. The files it opens are closed afterwards.
-  #: (Hash, ?Array[Integer]) { (Array) -> untyped } -> untyped
-  def self.__exec_options opts, piped = []
+  # has the child's descriptors that are to be a pipe. `tty` is a descriptor of ours to make the
+  # child's controlling terminal and stdio. The files it opens are closed afterwards.
+  #: (Hash, ?Array[Integer], ?Integer?) { (Array) -> untyped } -> untyped
+  def self.__exec_options opts, piped = [], tty = nil
     chdir = unsetenv = close_others = pgroup = umask = nil
     limits = []
     # From the child's descriptors to ours, `:close`, `[:child, fd]` or `[:open, path, mode, perm]`.
@@ -239,7 +240,7 @@ class IO
           redirects << fd << source
         end
       end
-      yield [chdir, unsetenv, close_others, pgroup, umask, limits, redirects, closes]
+      yield [chdir, unsetenv, close_others, pgroup, umask, limits, redirects, closes, tty]
     ensure
       opened.each_value(&:close)
     end
@@ -1706,8 +1707,8 @@ module Kernel
     __run_command(args, true, opts, :spawn)
   end
 
-  #: (Array, bool, Hash, Symbol) -> (Integer | bool | nil)
-  def __run_command args, exception, opts, mode
+  #: (Array, bool, Hash, Symbol, ?Integer?) -> (Integer | bool | nil)
+  def __run_command args, exception, opts, mode, tty = nil
     if args.size >= 2 && (args[0].is_a?(Hash) || Primitive.rb_respond_to(args[0], :to_hash))
       env = args.shift
       env = env.to_hash unless env.is_a?(Hash)
@@ -1721,7 +1722,7 @@ module Kernel
     env_pairs = IO.__send__(:__exec_env, env) if env
     path = env_pairs.each_slice(2).to_h["PATH"] if env_pairs
     name, program, argv = IO.__send__(:__exec_command, args.shift, args, path)
-    pid = IO.__send__(:__exec_options, opts) do |options|
+    pid = IO.__send__(:__exec_options, opts, [], tty) do |options|
       # `system` always blames the program.
       names = Hash.new(name) if mode == :system
       names ||= { exec: name, chdir: options[0] }

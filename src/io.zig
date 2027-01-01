@@ -3285,12 +3285,13 @@ pub fn builtinIoPopen(rt: *Runtime, klass: Value, path_arg: Value, argv_arg: Val
     for (args, argv[1..]) |arg, *slot| slot.* = try arena.dupeSentinel(u8, arg.cast(RString).slice(), 0);
     const path: ?[*:0]const u8 = if (path_arg.isNil()) null else try arena.dupeSentinel(u8, path_arg.cast(RString).slice(), 0);
 
-    const chdir, const unsetenv, const close_others, const pgroup, const umask, const limits, const fds, const closes = options_arg.cast(RArray).slice()[0..8].*;
+    const chdir, const unsetenv, const close_others, const pgroup, const umask, const limits, const fds, const closes, const tty = options_arg.cast(RArray).slice()[0..9].*;
     var options: child_mod.Options = .{
         .chdir = if (chdir.isNil()) null else try arena.dupeSentinel(u8, chdir.cast(RString).slice(), 0),
         .pgroup = if (pgroup.isNil()) null else @intCast(pgroup.toInt()),
         .umask = if (umask.isNil()) null else @intCast(umask.toInt()),
         .limits = try @import("thread.zig").RProcess.childLimits(rt, arena, limits.cast(RArray).slice()),
+        .tty = if (tty.isNil()) null else @intCast(tty.toInt()),
     };
     var redirects: std.ArrayList(child_mod.Redirect) = .empty;
     var pairs = std.mem.window(Value, fds.cast(RArray).slice(), 2, 2);
@@ -3305,11 +3306,9 @@ pub fn builtinIoPopen(rt: *Runtime, klass: Value, path_arg: Value, argv_arg: Val
     // Our pipes are nonblocking, which most children don't expect of their stdio. This is seen
     // through every copy of the descriptor, so like CRuby, leave the others as they are.
     for (redirects.items) |redirect| {
-        if (redirect.to > 2 or redirect.from <= 2) continue;
-        const fl = std.c.fcntl(redirect.from, std.c.F.GETFL);
-        const nonblock: c_int = @bitCast(std.c.O{ .NONBLOCK = true });
-        if (fl >= 0 and fl & nonblock != 0) _ = std.c.fcntl(redirect.from, std.c.F.SETFL, fl & ~nonblock);
+        if (redirect.to <= 2 and redirect.from > 2) clearNonblock(redirect.from);
     }
+    if (options.tty) |fd| clearNonblock(fd);
 
     const env = env: {
         rt.lockEnv();
@@ -3399,6 +3398,12 @@ pub fn builtinIoPopen(rt: *Runtime, klass: Value, path_arg: Value, argv_arg: Val
     rio.writable = writable;
     rio.duplex = readable and writable;
     return io_v;
+}
+
+fn clearNonblock(fd: std.c.fd_t) void {
+    const fl = std.c.fcntl(fd, std.c.F.GETFL);
+    const nonblock: c_int = @bitCast(std.c.O{ .NONBLOCK = true });
+    if (fl >= 0 and fl & nonblock != 0) _ = std.c.fcntl(fd, std.c.F.SETFL, fl & ~nonblock);
 }
 
 fn startFailure(rt: *Runtime, pid: Value, failure: child_mod.Failure) Error!Value {

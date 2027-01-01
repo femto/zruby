@@ -16,6 +16,7 @@ const method = @import("method.zig");
 const io = @import("io.zig");
 const io_console = @import("io_console.zig");
 const etc = @import("etc.zig");
+const pty = @import("pty.zig");
 const syslog = @import("syslog.zig");
 const socket = @import("socket.zig");
 const errno = @import("errno.zig");
@@ -116,6 +117,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_etc_uname", etc.builtinUname, .initOne(.array)).leaf(),
     Builtin.of("rb_etc_getlogin", etc.builtinGetlogin, .initMany(&.{ .string, .nil })).leaf(),
     Builtin.of("rb_etc_nprocessors", etc.builtinNprocessors, .initOne(.fixnum)),
+    Builtin.of("rb_pty_open", pty.primOpen, .initOne(.array)),
     Builtin.of("rb_syslog_open", syslog.primOpen, .initOne(.nil)).leaf(),
     Builtin.of("rb_syslog_close", syslog.primClose, .initOne(.nil)).leaf(),
     Builtin.of("rb_syslog_setlogmask", syslog.primSetlogmask, .initOne(.fixnum)).leaf(),
