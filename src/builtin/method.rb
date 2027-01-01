@@ -16,6 +16,7 @@ class Method
   #   def eql?: (untyped) -> bool
   #   def hash: () -> Integer
   #   def unbind: () -> UnboundMethod
+  #   def super_method: () -> Method?
 
   # @frozen
   #: () -> Proc
@@ -217,6 +218,7 @@ class UnboundMethod
   #   def source_location: () -> Array?
   #   def source_range: () -> Ruby::SourceRange?
   #   def bind: (untyped) -> Method
+  #   def super_method: () -> UnboundMethod?
   #   def bind_call: (untyped, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
   #   def ==: (untyped) -> bool
   #   def eql?: (untyped) -> bool
