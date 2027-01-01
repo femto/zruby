@@ -1,1 +1,1 @@
-fails:Regexp.try_convert returns the argument if given a Regexp
+incompatible(utf8-only):Regexp.try_convert returns the argument if given a Regexp

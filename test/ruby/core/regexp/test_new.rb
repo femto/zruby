@@ -64,6 +64,81 @@ class TestRegexpNew < ZRuby::TestCase
     assert_equal "no implicit conversion of nil into String", assert_raise(TypeError) { Regexp.new(nil) }.message
   end
 
+  class Joined < Regexp
+    attr_reader :parts
+
+    def initialize(a, b, flags = nil)
+      super(a.is_a?(Regexp) ? a : a + b, flags, timeout: 2.0)
+      @parts = [a, b]
+    end
+  end
+
+  def test_subclass_initialize
+    [Joined.new("a", "b", "i"), Joined.compile("a", "b", "i")].each do |re|
+      assert_instance_of Joined, re
+      assert_equal(/ab/i, re)
+      assert_equal 2.0, re.timeout
+      assert_equal %w[a b], re.parts
+      refute re.frozen?
+    end
+    line = Joined.instance_method(:initialize).source_location[1] + 1
+    assert_warning(/test_new\.rb:#{line}: warning: flags ignored/) { Joined.new(/a/, "b", "i") }
+  end
+
+  class NoSuper < Regexp
+    def initialize pattern = nil
+      super if pattern
+    end
+  end
+
+  def test_uninitialized
+    re = NoSuper.new
+    [
+      -> { re.source }, -> { re.options }, -> { re.to_s }, -> { re.names }, -> { re.timeout }, -> { re.hash },
+      -> { re =~ "a" }, -> { re.match?("a") }, -> { "a".sub(re, "") }, -> { "a".scan(re) }, -> { "a".split(re) },
+      -> { re.dup }, -> { Regexp.new(re) }, -> { Regexp.union(re, "a") }, -> { Regexp.linear_time?(re) },
+      -> { Marshal.dump(re) }
+    ].each do |use|
+      assert_equal "uninitialized Regexp", assert_raise(TypeError, &use).message
+    end
+    assert_match(/\A#<TestRegexpNew::NoSuper:0x\h+>\z/, re.inspect)
+
+    assert_equal Encoding::UTF_8, Encoding.compatible?(re, "a")
+    assert_nil Encoding.compatible?("é", re)
+    assert_raise(RegexpError) { re.send(:initialize, "[") }
+    re.send(:initialize, "a")
+    assert_equal 1, re =~ "ba"
+  end
+
+  def test_unicode_escape_in_a_binary_pattern
+    re = Regexp.new('\u00e9'.b)
+    assert_equal Encoding::UTF_8, re.encoding
+    assert_equal 1, re =~ "aé"
+  end
+
+  def test_noencoding
+    re = Regexp.new('[\x80-\xff]', Regexp::NOENCODING)
+    assert re.fixed_encoding?
+    assert_equal 1, re =~ "a\xe9".b
+    assert_raise(RegexpError) { Regexp.new("é", Regexp::NOENCODING) }
+    assert_raise(RegexpError) { Regexp.new('\u00e9', Regexp::NOENCODING) }
+  end
+
+  def test_escapes_in_comments_are_not_checked
+    assert_equal 0, Regexp.new('a(?#\x)') =~ "a"
+    assert_equal 0, Regexp.new("a # \\x\n", X) =~ "a"
+    assert_raise(RegexpError) { Regexp.new('[\x]') }
+  end
+
+  def test_escapes_in_comments_do_not_fix_the_encoding
+    refute Regexp.new('a(?#\u00e9\xff)').fixed_encoding?
+    refute Regexp.new("a # \\u00e9\n", X).fixed_encoding?
+    refute Regexp.new("(?x)a # \\u00e9\n").fixed_encoding?
+    assert_equal 0, Regexp.new('a(?#\u00e9)', Regexp::NOENCODING) =~ "a"
+    assert Regexp.new('[#\u00e9]', X).fixed_encoding?
+    assert Regexp.new('a(?#é)').fixed_encoding?
+  end
+
   def test_casefold
     assert(/a/i.casefold?)
     refute(/a/mx.casefold?)

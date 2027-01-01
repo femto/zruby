@@ -25,6 +25,15 @@ class TestRegexpUnion < ZRuby::TestCase
     assert_raise(TypeError) { Regexp.union("a", :b) }
   end
 
+  def test_union_encodings
+    binary = "\xff".b
+    assert_equal Encoding::BINARY, Regexp.union("a", binary).encoding
+    [["é", binary], [/a/u, binary], [/[\x80-\xff]/n, "é"]].each do |a, b|
+      e = assert_raise(ArgumentError) { Regexp.union(a, b) }
+      assert_match(/\Aincompatible encodings: (UTF-8 and ASCII-8BIT|ASCII-8BIT and UTF-8)\z/, e.message)
+    end
+  end
+
   def test_escape
     assert_equal '\n\t\r\f\v\ \#\-\[\]\{\}\(\)\|\*\.\?\+\^\$\\\\', Regexp.escape("\n\t\r\f\v #-[]{}()|*.?+^$\\")
     assert_equal "a\\.b", Regexp.escape(:"a.b")

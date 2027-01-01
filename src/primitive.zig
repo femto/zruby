@@ -329,7 +329,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_reg_rindex", @import("regexp.zig").RRegexp.builtinRegRindex, .initMany(&.{ .fixnum, .nil })),
     Builtin.of("rb_reg_rindex_match", @import("regexp.zig").RRegexp.builtinRegRindexMatch, .top),
     Builtin.of("rb_reg_byterindex", @import("regexp.zig").RRegexp.builtinRegByterindex, .initMany(&.{ .fixnum, .nil })),
-    Builtin.of("rb_reg_new", regexp.builtinRegNew, .top),
+    Builtin.of("rb_reg_initialize", regexp.builtinRegInitialize, .top),
     Builtin.of("rb_reg_linear_time_p", regexp.builtinRegLinearTimeP, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_reg_timeout", regexp.builtinRegTimeout, .top).leaf(),
     Builtin.of("rb_reg_set_timeout", regexp.builtinRegSetTimeout, .initOne(.nil)).leaf(),

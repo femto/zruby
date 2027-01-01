@@ -52,6 +52,19 @@ pub const Options = bitpack struct(u8) {
         if (self.multiline) o |= c.ONIG_OPTION_MULTILINE;
         return o;
     }
+
+    /// From `Regexp.new`'s Integer, or nil. Bits that aren't a flag are ignored.
+    fn fromRuby(v: Value) Options {
+        if (!v.isFixnum()) return .{};
+        const bits = v.toInt();
+        return .{
+            .ignorecase = bits & 1 != 0,
+            .extended = bits & 2 != 0,
+            .multiline = bits & 4 != 0,
+            .fixed_encoding = bits & 16 != 0,
+            .encoding_none = bits & 32 != 0,
+        };
+    }
 };
 
 /// `onig_new`, with the error code turned into a message. On success the
@@ -111,18 +124,33 @@ pub fn compile(
     return err[0..@intCast(n)];
 }
 
-/// Whether the pattern names anything outside ASCII: a raw byte, an escape
-/// that decodes above 0x7f, or `\p{...}`, which reads the source encoding's
-/// property tables. Escapes are walked so that `\\p` — a literal backslash
-/// then a `p` — does not count.
-pub fn pinsEncoding(src: []const u8) bool {
+/// Whether the pattern names anything outside ASCII, which settles its encoding.
+pub fn pinsEncoding(src: []const u8, extended: bool) error{OutOfMemory}!bool {
+    return try encodingPin(src, extended) != .none;
+}
+
+/// What settles the pattern's encoding: a `\u` above ASCII makes it UTF-8, while a
+/// raw byte, an escape that decodes above 0x7f, or `\p{...}`, which reads the
+/// source encoding's property tables, keep it in the source's. Escapes are walked
+/// so that `\\p` — a literal backslash then a `p` — does not count, and neither
+/// does an escape in a comment.
+fn encodingPin(src: []const u8, extended: bool) error{OutOfMemory}!enum { none, source, utf_8 } {
+    const mem = std.heap.c_allocator;
+    var groups: Groups = .{ .extended = extended };
+    defer groups.outer.deinit(mem);
+    const may_have_comment = std.mem.indexOfScalar(u8, src, '#') != null;
     var i: usize = 0;
     while (i < src.len) : (i += 1) {
-        if (src[i] >= 0x80) return true;
-        if (src[i] != '\\' or i + 1 == src.len) continue;
+        if (src[i] != '\\') {
+            const end = if (may_have_comment) try groups.next(mem, src, i) else i + 1;
+            for (src[i..end]) |byte| if (byte >= 0x80) return .source;
+            i = end - 1;
+            continue;
+        }
+        if (i + 1 == src.len) continue;
         i += 1;
         switch (src[i]) {
-            'p', 'P' => return true,
+            'p', 'P' => return .source,
             'u' => {
                 // `\uHHHH` or `\u{H ...}`: only a code point past ASCII pins.
                 var j = i + 1;
@@ -133,8 +161,8 @@ pub fn pinsEncoding(src: []const u8) bool {
                     const start = j;
                     while (j < src.len and std.ascii.isHex(src[j]) and (list or j - start < 4)) j += 1;
                     if (j == start) break;
-                    const cp = std.fmt.parseInt(u32, src[start..j], 16) catch return true;
-                    if (cp >= 0x80) return true;
+                    const cp = std.fmt.parseInt(u32, src[start..j], 16) catch return .utf_8;
+                    if (cp >= 0x80) return .utf_8;
                     if (!list) break;
                 }
             },
@@ -142,29 +170,37 @@ pub fn pinsEncoding(src: []const u8) bool {
                 // `\xHH`: only the high half of the range pins.
                 if (i + 1 == src.len) continue;
                 const hi = std.fmt.charToDigit(src[i + 1], 16) catch continue;
-                if (hi >= 8) return true;
+                if (hi >= 8) return .source;
             },
-            'M' => if (i + 1 < src.len and src[i + 1] == '-') return true,
+            'M' => if (i + 1 < src.len and src[i + 1] == '-') return .source,
             '2'...'7' => {
                 // Octal `\200` and up. `\0`/`\1` are NUL and a backreference.
-                if (i + 2 < src.len and std.ascii.isDigit(src[i + 1]) and std.ascii.isDigit(src[i + 2])) return true;
+                if (i + 2 < src.len and std.ascii.isDigit(src[i + 1]) and std.ascii.isDigit(src[i + 2])) return .source;
             },
             else => {},
         }
     }
-    return false;
+    return .none;
 }
 
 fn needsPreprocess(pattern: []const u8) bool {
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, pattern, i, '\\')) |at| {
-        if (at + 1 == pattern.len) return false;
+        if (at + 1 == pattern.len) return true;
         switch (pattern[at + 1]) {
             'u', 'M', 'C', 'c' => return true,
+            'x' => if (!hexEscape(pattern, at)) return true else {
+                i = at + 2;
+            },
             else => i = at + 2,
         }
     }
     return false;
+}
+
+/// Whether the `\x` at `at` has a digit. Onigmo would read one without as an `x`.
+fn hexEscape(pattern: []const u8, at: usize) bool {
+    return at + 2 < pattern.len and std.ascii.isHex(pattern[at + 2]);
 }
 
 const PreprocessError = error{
@@ -182,50 +218,27 @@ const PreprocessError = error{
     UnexpectedEscape,
 };
 
-/// Rewrites the escapes Onigmo reads differently from Ruby. Onigmo is built with
-/// `RUBY` defined, which turns off its own `\u` parsing, so `\uHHHH` and
-/// `\u{H ...}` become `\xHH` for ASCII, so it stays a literal, and UTF-8 bytes
-/// otherwise. `\M-`, `\C-` and `\c` name a byte, where Onigmo would read a code
-/// point, so they become `\xHH`. Comments are copied untouched, so an escape
-/// in one is never checked.
-fn preprocess(mem: std.mem.Allocator, pattern: []const u8, extended_option: bool, out: *std.ArrayList(u8)) PreprocessError!void {
-    // Extended mode outside each open group, restored at its `)`.
-    var outer: std.ArrayList(bool) = .empty;
-    defer outer.deinit(mem);
-    var extended = extended_option;
-    var class_depth: usize = 0;
-    var i: usize = 0;
-    while (i < pattern.len) {
+/// Tracks the groups and character classes a pattern is in, to find its comments.
+const Groups = struct {
+    extended: bool,
+    /// Extended mode outside each open group, restored at its `)`.
+    outer: std.ArrayList(bool) = .empty,
+    class_depth: usize = 0,
+
+    /// The end of what starts at `i`, which isn't a backslash: a whole comment,
+    /// an option group's `(?x)` or `(?x:`, or else one byte.
+    fn next(self: *Groups, mem: std.mem.Allocator, pattern: []const u8, i: usize) error{OutOfMemory}!usize {
         var end = i + 1;
         switch (pattern[i]) {
-            '\\' => {
-                if (i + 1 == pattern.len) return error.TooShort;
-                switch (pattern[i + 1]) {
-                    'u' => {
-                        i = try unescapeUnicode(mem, pattern, i + 2, out);
-                        continue;
-                    },
-                    'M', 'C', 'c' => {
-                        var j = i;
-                        const byte = try readEscapedByte(pattern, &j);
-                        var buf: [4]u8 = undefined;
-                        try out.appendSlice(mem, std.fmt.bufPrint(&buf, "\\x{X:0>2}", .{byte}) catch unreachable);
-                        i = j;
-                        continue;
-                    },
-                    // Whole, so `\\u` stays a backslash and a `u`.
-                    else => end = i + 2,
-                }
-            },
-            '[' => class_depth += 1,
-            ']' => class_depth -|= 1,
-            '#' => if (extended and class_depth == 0) {
+            '[' => self.class_depth += 1,
+            ']' => self.class_depth -|= 1,
+            '#' => if (self.extended and self.class_depth == 0) {
                 end = if (std.mem.indexOfScalarPos(u8, pattern, i, '\n')) |nl| nl + 1 else pattern.len;
             },
-            ')' => if (class_depth == 0) {
-                if (outer.pop()) |e| extended = e;
+            ')' => if (self.class_depth == 0) {
+                if (self.outer.pop()) |e| self.extended = e;
             },
-            '(' => if (class_depth == 0) {
+            '(' => if (self.class_depth == 0) {
                 if (std.mem.startsWith(u8, pattern[i + 1 ..], "?#")) {
                     // `(?#...)`, where `\` escapes the next byte.
                     end = i + 3;
@@ -246,19 +259,61 @@ fn preprocess(mem: std.mem.Allocator, pattern: []const u8, extended_option: bool
                     } else .other;
                     switch (kind) {
                         .rest => {
-                            if (local) |l| extended = l;
+                            if (local) |l| self.extended = l;
                             end = j + 1;
                         },
                         .group => {
-                            try outer.append(mem, extended);
-                            if (local) |l| extended = l;
+                            try self.outer.append(mem, self.extended);
+                            if (local) |l| self.extended = l;
                             end = j + 1;
                         },
-                        .other => try outer.append(mem, extended),
+                        .other => try self.outer.append(mem, self.extended),
                     }
-                } else try outer.append(mem, extended);
+                } else try self.outer.append(mem, self.extended);
             },
             else => {},
+        }
+        return end;
+    }
+};
+
+/// Rewrites the escapes Onigmo reads differently from Ruby. Onigmo is built with
+/// `RUBY` defined, which turns off its own `\u` parsing, so `\uHHHH` and
+/// `\u{H ...}` become `\xHH` for ASCII, so it stays a literal, and UTF-8 bytes
+/// otherwise. `\M-`, `\C-` and `\c` name a byte, where Onigmo would read a code
+/// point, so they become `\xHH`. Comments are copied untouched, so an escape
+/// in one is never checked.
+fn preprocess(mem: std.mem.Allocator, pattern: []const u8, extended_option: bool, out: *std.ArrayList(u8)) PreprocessError!void {
+    var groups: Groups = .{ .extended = extended_option };
+    defer groups.outer.deinit(mem);
+    var i: usize = 0;
+    while (i < pattern.len) {
+        var end = i + 1;
+        switch (pattern[i]) {
+            '\\' => {
+                if (i + 1 == pattern.len) return error.TooShort;
+                switch (pattern[i + 1]) {
+                    'u' => {
+                        i = try unescapeUnicode(mem, pattern, i + 2, out);
+                        continue;
+                    },
+                    'M', 'C', 'c' => {
+                        var j = i;
+                        const byte = try readEscapedByte(pattern, &j);
+                        var buf: [4]u8 = undefined;
+                        try out.appendSlice(mem, std.fmt.bufPrint(&buf, "\\x{X:0>2}", .{byte}) catch unreachable);
+                        i = j;
+                        continue;
+                    },
+                    'x' => {
+                        if (!hexEscape(pattern, i)) return error.InvalidHex;
+                        end = i + 2;
+                    },
+                    // Whole, so `\\u` stays a backslash and a `u`.
+                    else => end = i + 2,
+                }
+            },
+            else => end = try groups.next(mem, pattern, i),
         }
         try out.appendSlice(mem, pattern[i..end]);
         i = end;
@@ -407,7 +462,8 @@ pub const RRegexp = struct {
     /// The pattern source: a frozen `String`, carrying the encoding.
     src: Value,
     /// `onig_new`'s result for `encIndex()`. libc memory, freed by `finalize`.
-    ptr: c.OnigRegex,
+    /// Null until `setup`.
+    ptr: c.OnigRegex = null,
     /// Lazily compiled pattern for the other encoding (UTF-8 vs binary), published
     /// atomically so `ptr` and `encIndex()` never mutate in place.
     alt_ptr: c.OnigRegex = null,
@@ -421,47 +477,83 @@ pub const RRegexp = struct {
     }
 
     /// Frozen, unless `cls` is a subclass of Regexp.
-    pub fn initIn(rt: *Runtime, src_in: Value, opts: Options, cls: Value) Error!Value {
+    pub fn initIn(rt: *Runtime, src: Value, opts: Options, cls: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
-        const held_cls = scope.holdRef(cls);
-        const src = if (src_in.isFrozen()) src_in else try rt.dupFrozenString(src_in);
-        const idx = src.encodingIndex();
-        const enc = encodingFor(idx);
-        var effective_opts = opts;
-        if (!effective_opts.encoding_none and (src.coderange() != .seven_bit or pinsEncoding(src.cast(RString).slice()))) {
-            effective_opts.fixed_encoding = true;
-        }
+        const held_src = scope.holdRef(src);
+        const re = scope.holdRef(try allocate(rt, cls));
+        try setup(rt, re, held_src, opts);
+        return re.get();
+    }
 
-        // Compiled before the cell is allocated: `compile` holds a pointer into
-        // `src`'s inline bytes, and `allocCell` can move it.
-        var buf: [c.ONIG_MAX_ERROR_MESSAGE_LEN]u8 = undefined;
-        var reg: c.OnigRegex = null;
-        const msg = compile(src.cast(RString).slice(), enc, effective_opts, &reg, &buf) catch |err| return err;
-        if (msg.len != 0) return raiseBadPattern(rt, msg, src, effective_opts);
-
-        const held = scope.holdRef(src);
-
-        const words = rt.heap.allocCell(@sizeOf(RRegexp)) catch |err| {
-            c.onig_free(reg);
-            return err;
-        };
+    /// An uninitialized Regexp: everything but `initialize` raises on it.
+    fn allocate(rt: *Runtime, class: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        const words = try rt.heap.allocCell(@sizeOf(RRegexp));
         const obj: *RRegexp = @ptrCast(words.ptr);
         obj.* = .{
             .header = .{
                 .bits = .{
                     .layout = .regexp,
-                    .payload = .{ .regexp = .{ .options = @bitCast(effective_opts), .enc = idx } },
+                    .payload = .{ .regexp = .{ .options = 0, .enc = .ascii_8bit } },
                 },
-                .class = held_cls.get(),
+                .class = cls.get(),
             },
-            .src = held.get(),
-            .ptr = reg,
+            .src = Value.qnil,
         };
         const re = scope.holdRef(Value.fromHeapPtr(obj));
         rt.heap.registerFinalizer(re.get());
-        if (held_cls.get() == rt.cRegexp) try object.freeze(rt, re.get());
         return re.get();
+    }
+
+    /// Compile `src_in` into the uninitialized `re`, and freeze it if it's a plain
+    /// Regexp. Raises `RegexpError` if the pattern is bad.
+    fn setup(rt: *Runtime, re: handle.Ref, src_in: handle.Ref, options_in: Options) Error!void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const src = scope.holdRef(src_in.get());
+        if (!src.get().isFrozen()) src.set(try rt.dupFrozenString(src.get()));
+
+        var opts = options_in;
+        const ascii = src.get().coderange() == .seven_bit;
+        const pin = try encodingPin(src.get().cast(RString).slice(), opts.extended);
+        if (opts.encoding_none) {
+            if (!ascii and src.get().encodingIndex() != .ascii_8bit) {
+                return raiseBadPattern(rt, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script", src.get(), opts);
+            }
+            if (pin == .utf_8) return raiseBadPattern(rt, "incompatible character encoding", src.get(), opts);
+        }
+        if (pin != .none) opts.fixed_encoding = true;
+        // An ASCII pattern takes the encoding it's pinned to, or UTF-8 if nothing pins it.
+        if (ascii) {
+            const enc: encoding.Enc = if (pin == .utf_8 or !opts.fixed_encoding)
+                .utf_8
+            else if (opts.encoding_none)
+                .ascii_8bit
+            else
+                src.get().encodingIndex();
+            if (src.get().encodingIndex() != enc) {
+                src.set(try rt.dupString(src.get()));
+                src.get().forceEncoding(enc);
+                try object.freeze(rt, src.get());
+            }
+        }
+
+        // `compile` holds a pointer into `src`'s inline bytes, so nothing may allocate
+        // until it returns.
+        const idx = src.get().encodingIndex();
+        var buf: [c.ONIG_MAX_ERROR_MESSAGE_LEN]u8 = undefined;
+        var reg: c.OnigRegex = null;
+        const msg = try compile(src.get().cast(RString).slice(), encodingFor(idx), opts, &reg, &buf);
+        if (msg.len != 0) return raiseBadPattern(rt, msg, src.get(), opts);
+
+        const self = re.get().cast(RRegexp);
+        self.header.bits.payload = .{ .regexp = .{ .options = @bitCast(opts), .enc = idx } };
+        rt.heap.writeRef(re.get(), &self.src, src.get());
+        self.ptr = reg;
+        if (self.header.class == rt.cRegexp) try object.freeze(rt, re.get());
     }
 
     /// A separately compiled Regexp with `orig`'s pattern, options and timeout.
@@ -469,7 +561,8 @@ pub const RRegexp = struct {
         const scope = rt.newScope();
         defer scope.release();
         const held = scope.holdRef(orig);
-        const copy = try initIn(rt, orig.cast(RRegexp).src, orig.cast(RRegexp).options(), cls);
+        const re = try castRegexp(rt, orig);
+        const copy = try initIn(rt, re.src, re.options(), cls);
         copy.cast(RRegexp).timeout_ns = held.get().cast(RRegexp).timeout_ns;
         return copy;
     }
@@ -490,6 +583,7 @@ pub const RRegexp = struct {
     /// Allocates nothing on the Zig heap, so a subject slice taken before the
     /// call is still good after it.
     pub fn prepare(self: *RRegexp, rt: *Runtime, subject: Value) Error!c.OnigRegex {
+        if (self.ptr == null) return raiseUninitialized(rt);
         const want = try self.matchEncoding(rt, subject);
         if (want == self.encIndex()) return self.ptr;
 
@@ -804,9 +898,7 @@ pub const RRegexp = struct {
 
     pub fn initialize(rt: *Runtime) !void {
         rt.cRegexp = try rt.defineClass("Regexp", rt.cObject);
-        // No `Regexp.allocate`: an uncompiled Regexp has no valid state, which
-        // is why CRuby undefines it too.
-        try rt.undefAllocFunc(rt.cRegexp);
+        try rt.defineAllocFunc(rt.cRegexp, allocate);
         try rt.defineFrozenMethod(rt.cRegexp, "source", reSource);
         try rt.defineFrozenMethod(rt.cRegexp, "to_s", reToS);
         try rt.defineFrozenMethod(rt.cRegexp, "inspect", reInspect);
@@ -1573,11 +1665,18 @@ export fn rb_reg_timeout_p(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) bool {
     return false;
 }
 
-fn castRegexp(rt: *Runtime, v: Value) Error!*RRegexp {
+/// Raises `TypeError` for an uninitialized Regexp, which has no `src` either.
+pub fn castRegexp(rt: *Runtime, v: Value) Error!*RRegexp {
     if (!v.isHeapObject() or v.header().bits.layout != .regexp) {
         return rt.raisef(rt.eTypeError, "not a Regexp: {s}", .{rt.nameOfClassOf(v)});
     }
-    return v.cast(RRegexp);
+    const re = v.cast(RRegexp);
+    if (re.ptr == null) return raiseUninitialized(rt);
+    return re;
+}
+
+fn raiseUninitialized(rt: *Runtime) Error {
+    return rt.raiseWith(rt.eTypeError, "uninitialized Regexp");
 }
 
 fn reSource(rt: *Runtime, recv: Value) Error!Value {
@@ -1707,6 +1806,7 @@ fn reToS(rt: *Runtime, recv: Value) Error!Value {
 }
 
 fn reInspect(rt: *Runtime, recv: Value) Error!Value {
+    if (isRegexp(recv) and recv.cast(RRegexp).ptr == null) return RString.anyToS(rt, recv);
     const re = try castRegexp(rt, recv);
     const enc_idx = re.src.encodingIndex();
     const opts = re.options();
@@ -1762,36 +1862,19 @@ fn reQuote(rt: *Runtime, _: Value, str: Value) Error!Value {
     return builtinRegQuote(rt, s);
 }
 
-pub fn builtinRegNew(rt: *Runtime, pattern: Value, options: Value, kcode: Value, cls_in: Value) Error!Value {
-    _ = kcode;
+/// `Primitive.rb_reg_initialize(re, pattern, options)`: compile a String, or a
+/// Regexp's source with its own options, into the uninitialized `re`.
+pub fn builtinRegInitialize(rt: *Runtime, recv: Value, pattern: Value, options: Value) Error!Value {
+    if (recv.cast(RRegexp).ptr != null) return rt.raiseWith(rt.eTypeError, "already initialized regexp");
     const scope = rt.newScope();
     defer scope.release();
-    const pat = scope.holdRef(pattern);
-    const cls = scope.holdRef(cls_in);
-
-    var opts: Options = .{};
-    if (options.isFixnum()) {
-        const int_opts = options.toInt();
-        if ((int_opts & 1) != 0) opts.ignorecase = true;
-        if ((int_opts & 2) != 0) opts.extended = true;
-        if ((int_opts & 4) != 0) opts.multiline = true;
-        if ((int_opts & 16) != 0) opts.fixed_encoding = true;
-        if ((int_opts & 32) != 0) opts.encoding_none = true;
-    } else if (options.isTruthy()) {
-        opts.ignorecase = true;
-    }
-
-    if (isRegexp(pat.get())) {
-        const re = pat.get().cast(RRegexp);
-        const o = if (options.isNil()) re.options() else opts;
-        return try RRegexp.initIn(rt, re.src, o, cls.get());
-    }
-
-    if (!pat.get().isString()) {
-        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(pat.get())});
-    }
-
-    return try RRegexp.initIn(rt, pat.get(), opts, cls.get());
+    const re = scope.holdRef(recv);
+    const src, const opts = if (isRegexp(pattern)) blk: {
+        const orig = try castRegexp(rt, pattern);
+        break :blk .{ orig.src, orig.options() };
+    } else .{ pattern, Options.fromRuby(options) };
+    try RRegexp.setup(rt, re, scope.holdRef(src), opts);
+    return re.get();
 }
 
 /// A new String that matches `str` literally.
@@ -1812,7 +1895,7 @@ pub fn builtinRegQuote(rt: *Runtime, str: Value) Error!Value {
         '\x0c' => try out.appendSlice(rt.mem, "\\f"),
         else => try out.append(rt.mem, ch),
     };
-    return try rt.newStringIn(out.items, str.encodingIndex());
+    return try rt.newStringIn(out.items, if (str.coderange() == .seven_bit) .utf_8 else str.encodingIndex());
 }
 
 fn castMatchData(rt: *Runtime, v: Value) Error!*RMatchData {

@@ -1,1 +1,1 @@
-fails:Regexp.quote sets the encoding of the result to US-ASCII if there are only US-ASCII characters present in the input String
+incompatible(utf8-only):Regexp.quote sets the encoding of the result to US-ASCII if there are only US-ASCII characters present in the input String
