@@ -3402,7 +3402,7 @@ pub fn dump(mem: std.mem.Allocator, func: *Function, w: *std.Io.Writer) !void {
     for (func.children) |child| try dump(mem, child, w);
 }
 
-pub fn dumpVLir(mem: std.mem.Allocator, func: *Function, w: *std.Io.Writer) !void {
+pub fn dumpVLir(mem: std.mem.Allocator, func: *Function, origins: bool, w: *std.Io.Writer) !void {
     try func.dropGuards();
     try func.duplicateReturns();
 
@@ -3417,13 +3417,35 @@ pub fn dumpVLir(mem: std.mem.Allocator, func: *Function, w: *std.Io.Writer) !voi
             const pos = b.from + 2 + @as(u64, idx) * 2;
             try w.splatByteAll(' ', pos_width - digits(pos) + 2);
             try w.print("{d}   ", .{pos});
-            try printInsn(insn, w);
-            try w.print("\n", .{});
+            if (!origins) {
+                try printInsn(insn, w);
+                try w.print("\n", .{});
+                continue;
+            }
+            var buf: [512]u8 = undefined;
+            var line = std.Io.Writer.fixed(&buf);
+            printInsn(insn, &line) catch {
+                try printInsn(insn, w);
+                try w.print("\n", .{});
+                continue;
+            };
+            const text = line.buffered();
+            try w.writeAll(text);
+            try w.splatByteAll(' ', (position_column -| text.len) + 1);
+            if (func.origins) |table| {
+                if (table.locate(b.origins.items[idx])) |loc| {
+                    try w.print("; {f}\n", .{loc});
+                } else {
+                    try w.print("; -\n", .{});
+                }
+            } else {
+                try w.print("; -\n", .{});
+            }
         }
     }
     try w.print("}}\n\n", .{});
 
-    for (func.children) |child| try dumpVLir(mem, child, w);
+    for (func.children) |child| try dumpVLir(mem, child, origins, w);
 }
 
 pub fn printFunction(

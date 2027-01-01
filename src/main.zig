@@ -381,7 +381,7 @@ fn runCompile(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, 
         const cfg = try compileCFGOrExit(io, proc, alloc, src, path, false);
 
         if (res.args.hir != 0) try emit(io, ascii_printer.printHir, .{ cfg, gpa, ascii_opts });
-        if (res.args.vlir != 0) try emit(io, lir.dumpVLir, .{ gpa, cfg });
+        if (res.args.vlir != 0) try emit(io, lir.dumpVLir, .{ gpa, cfg, origins });
         if (res.args.@"live-ranges" != 0) try emit(io, live_ranges_printer.print, .{ cfg, gpa });
         if (res.args.regalloc) |num_regs| try emit(io, allocation_printer.print, .{ cfg, gpa, num_regs });
     }
