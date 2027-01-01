@@ -451,6 +451,15 @@ Most local variables are kept in registers, where nothing outside of their metho
 `TracePoint#binding` works, but using the local variables in it raises `NotImplementedError` unless the method calls `binding` or `eval` itself, or a block uses the variable too.
 
 ZRuby's builtins are reported with `:c_call` and `:c_return`, whether they're written in Zig or in Ruby.
+A call the compiler or the interpreter optimized away has no events.
+Today that includes `Integer#+`, `Array#[]` and `is_a?`, and more methods, including your own, may join them as ZRuby learns to inline calls:
+
+```ruby
+calls = []
+TracePoint.new(:c_call) { |t| calls << t.method_id }.enable { 3.is_a?(Integer) }
+p calls # CRuby: [:is_a?], ZRuby: []
+```
+
 The `:rescue` and `:fiber_switch` events aren't supported.
 
 If `enable` is called from inside a `load`, a `Fiber`, a `Thread`, or a block that a builtin like `sort` or `Hash.new` runs, a method that was already running outside of it isn't traced until its next loop iteration.
