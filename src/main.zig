@@ -1221,6 +1221,7 @@ test {
     _ = @import("etc.zig");
     _ = @import("socket.zig");
     _ = @import("openssl.zig");
+    _ = @import("pty.zig");
     _ = @import("syslog.zig");
     _ = @import("time.zig");
     _ = @import("compar.zig");

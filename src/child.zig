@@ -8,6 +8,9 @@
 const std = @import("std");
 const c = std.c;
 
+/// Makes a terminal the controlling one. `std.c` doesn't have macOS's.
+const tiocsctty: c_int = if (@hasDecl(c.T, "IOCSCTTY")) c.T.IOCSCTTY else 0x20007461;
+
 /// Held for as long as this process has the writing end of the pipe that a child reports to, and
 /// by `Process.fork`, so that no other child gets a copy of it, which would keep it open.
 pub var fork_lock: std.Io.Mutex = .init;
@@ -28,6 +31,9 @@ pub const Options = struct {
     close_others: ?c.fd_t = null,
     limits: []const Limit = &.{},
     chdir: ?[*:0]const u8 = null,
+    /// A terminal to start a new session on, before anything else. It becomes the first three
+    /// descriptors, so `redirects` can copy from those.
+    tty: ?c.fd_t = null,
 
     fn redirectsTo(self: *const Options, fd: c.fd_t) bool {
         for (self.redirects) |redirect| if (redirect.to == fd) return true;
@@ -52,6 +58,7 @@ pub const Options = struct {
     }
 
     fn mentions(self: *const Options, fd: c.fd_t) bool {
+        if (self.tty != null and fd <= 2) return true;
         for (self.redirects) |redirect| if (redirect.to == fd or redirect.from == fd) return true;
         return std.mem.findScalar(c.fd_t, self.close, fd) != null;
     }
@@ -86,7 +93,7 @@ pub const Failure = struct {
     step: Step,
     err: c.E,
 
-    pub const Step = enum(u8) { fcntl, setpgid, dup2, close, setrlimit, chdir, exec };
+    pub const Step = enum(u8) { fcntl, setpgid, dup2, close, setrlimit, chdir, exec, seteuid };
 
     fn last(step: Step) Failure {
         return .{ .step = step, .err = c.errno(-1) };
@@ -182,6 +189,15 @@ fn run(command: Command) Failure {
 }
 
 fn apply(options: Options, copies: []c.fd_t) ?Failure {
+    if (options.tty) |tty| {
+        // Neither can fail in a way that CRuby reports.
+        _ = c.setsid();
+        _ = c.ioctl(tty, tiocsctty, @as(c_int, 0));
+        for (0..3) |fd| {
+            if (c.dup2(tty, @intCast(fd)) < 0) return .last(.dup2);
+        }
+        if (c.seteuid(c.getuid()) != 0) return .last(.seteuid);
+    }
     if (options.pgroup) |pgroup| {
         if (c.setpgid(0, pgroup) != 0) return .last(.setpgid);
     }
