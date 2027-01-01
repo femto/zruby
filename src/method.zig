@@ -469,6 +469,7 @@ pub const RMethod = struct {
         try rt.defineFrozenMethod(rt.cMethod, "eql?", methodEqual);
         try rt.defineFrozenMethod(rt.cMethod, "hash", methodHash);
         try rt.defineFrozenMethod(rt.cMethod, "unbind", methodUnbind);
+        try rt.defineFrozenMethod(rt.cMethod, "super_method", superMethod);
         try rt.defineFrozenMethod(rt.mKernel, "method", objMethod);
         try rt.defineFrozenMethod(rt.mKernel, "public_method", objPublicMethod);
         try rt.defineFrozenMethod(rt.mKernel, "singleton_method", objSingletonMethod);
@@ -487,6 +488,7 @@ pub const RMethod = struct {
         try rt.defineFrozenMethod(rt.cUnboundMethod, "==", methodEqual);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "eql?", methodEqual);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "hash", methodHash);
+        try rt.defineFrozenMethod(rt.cUnboundMethod, "super_method", superMethod);
         try rt.defineFrozenMethod(rt.cModule, "instance_method", modInstanceMethod);
         try rt.defineFrozenMethod(rt.cModule, "public_instance_method", modPublicInstanceMethod);
     }
@@ -684,7 +686,35 @@ pub const RMethod = struct {
         const scope = rt.newScope();
         defer scope.release();
         const m = scope.hold(RMethodObj, recv);
-        return RMethodObj.init(rt, rt.cUnboundMethod, Value.qnil, m.ptr().owner, m.ptr().owner, m.ptr().entry);
+        return RMethodObj.init(rt, rt.cUnboundMethod, Value.qnil, rt.classOf(m.ptr().recv), m.ptr().owner, m.ptr().entry);
+    }
+
+    /// The method that `super` would call from this one's body, or nil. Like `super`, it
+    /// uses the refinements that are active in the body, not in the caller.
+    fn superMethod(rt: *Runtime, recv: Value) runtime.Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const m = scope.hold(RMethodObj, recv);
+        const bound = rt.isKindOf(recv, rt.cMethod);
+        const chain = if (bound) rt.classOf(m.ptr().recv) else m.ptr().klass;
+        const entry = m.ptr().entry.cast(RMethod);
+        if (entry.body().kind == .missing) return Value.qnil;
+        const start = rt.superStartInChain(chain, m.ptr().entry) orelse return Value.qnil;
+        const cref = if (entry.iseq == Value.absent) Value.qnil else codeCref(m.ptr().entry);
+        const found = rt.findInstanceMethodWithCref(start, entry.body().original_id, cref, entry.def) orelse return Value.qnil;
+        const owner = scope.holdRef(found.cast(RMethod).owner);
+        const callee = if (found.cast(RMethod).body().kind == .zsuper)
+            rt.resolveZSuper(chain, found) orelse return Value.qnil
+        else
+            try rt.superCallee(chain, start, found);
+        return RMethodObj.init(
+            rt,
+            if (bound) rt.cMethod else rt.cUnboundMethod,
+            m.ptr().recv,
+            m.ptr().klass,
+            owner.get(),
+            callee,
+        );
     }
 
     fn methodEqual(_: *Runtime, recv: Value, other: Value) runtime.Error!Value {
@@ -901,7 +931,8 @@ pub const RMethod = struct {
 /// A method detached from the lookup that found it: `obj.method(:foo)`. `owner` is the
 /// entry's owner read at bind time, which is what `Method#owner` reports; `klass` is the
 /// receiver's real class, so a singleton bind inspects as `Class#new` where CRuby says
-/// `#<Class:A>(Class)#new`.
+/// `#<Class:A>(Class)#new`. For an `UnboundMethod`, `klass` is the class or module the
+/// method was looked up in, which is where `super_method` starts from.
 pub const RMethodObj = struct {
     header: ObjectHeader,
     recv: Value,
