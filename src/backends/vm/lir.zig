@@ -1820,20 +1820,16 @@ pub fn compileWithRegs(mem: std.mem.Allocator, func: *Function, regs: usize) !Co
     try func.dropGuards();
     try func.duplicateReturns();
 
-    var vlir = try VLirFunction.fromHir(mem, func);
-    defer vlir.deinit(mem);
+    var scratch = std.heap.ArenaAllocator.init(mem);
+    defer scratch.deinit();
+    const a = scratch.allocator();
 
-    var liveness = try vlir.analyze(mem);
-    defer liveness.deinit(mem);
-
-    var built = try vlir.buildIntervals(mem, &liveness);
-    defer built.deinit(mem);
-
-    const spills = try regalloc.linearScan(mem, built.intervals, regs);
+    const vlir = try VLirFunction.fromHir(a, func);
+    const liveness = try vlir.analyze(a);
+    const built = try vlir.buildIntervals(a, &liveness);
+    const spills = try regalloc.linearScan(a, built.intervals, regs);
     try liveness.verifyHandlerLiveIn(built.intervals);
-
-    const save_sets = try regalloc.computeSaves(mem, built.intervals, built.call_sites);
-    defer save_sets.deinit(mem);
+    const save_sets = try regalloc.computeSaves(a, built.intervals, built.call_sites);
 
     return vlir.rewrite(mem, func, built.intervals, spills, save_sets);
 }
