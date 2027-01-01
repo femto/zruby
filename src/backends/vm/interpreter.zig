@@ -11506,6 +11506,54 @@ test "an Array bound with a type argument checks what is stored in it" {
     try testing.expectEqualStrings("[\"a\", 1]", (try vm.evalString(mem, "[*$strs, 1].inspect")).cast(RString).slice());
 }
 
+test "a Set bound with a type argument checks what is added to it" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    try testing.expectEqualStrings("[[1, 2, 3], [\"a\"], [nil, 1], [1, \"s\"], [4], [1, \"s\", :t]]", (try vm.evalString(mem,
+        \\$ints = Set.new([1]) #: Set[Integer]
+        \\$ints << 2
+        \\$ints.merge [3]
+        \\$strs = Set.new #: Set[String]
+        \\$strs.add? "a"
+        \\$nilable = Set.new([nil, 1]) #: Set[Integer?]
+        \\$any = Set.new([1, "s"]) #: Set[untyped]
+        \\class Bag < Set; end
+        \\$bag = Bag.new([4]) #: Bag[Integer]
+        \\$plain = Set.new([1, "s"])
+        \\$plain << :t
+        \\[$ints, $strs, $nilable, $any, $bag, $plain].map(&:to_a).inspect
+    )).cast(RString).slice());
+
+    const bad = [_][]const u8{
+        "$ints << 'x'",
+        "$ints.add? 'x'",
+        "$ints.merge ['x']",
+        "$ints.merge Set['x']",
+        "$ints.dup.replace ['x']",
+        "$ints.dup.replace Set['x']",
+        "$ints.dup.map!(&:to_s)",
+        "$ints.dup << 'x'",
+        "$ints.clone << 'x'",
+        "($ints - [1]) << 'x'",
+        "$bag << 'x'",
+        "Set.new(['x']) #: Set[Integer]",
+        "Set.new(Set['x']) #: Set[Integer]",
+    };
+    for (bad) |src| try testing.expectEqualStrings("expected Integer, got String", try declFailure(vm, mem, src));
+    try testing.expectEqualStrings("expected Integer | nil, got String", try declFailure(vm, mem, "$nilable << 'x'"));
+
+    // A union can hold what neither set could, so nothing binds it.
+    try testing.expectEqualStrings("[[1, \"x\", :y], [1, \"x\"], [1, \"x\"]]", (try vm.evalString(mem,
+        \\ints = Set.new([1]) #: Set[Integer]
+        \\[(ints | ["x"]) << :y, ints + Set["x"], ints ^ ["x"]].map(&:to_a).inspect
+    )).cast(RString).slice());
+
+    // The copy it starts from is the builtin's, whatever a subclass's `dup` answers.
+    try testing.expectEqualStrings("[1]", (try vm.evalString(mem, "(Class.new(Set) { def dup = [] }.new | [1]).to_a.inspect")).cast(RString).slice());
+}
+
 test "a Hash bound with type arguments checks the keys and values stored in it" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
