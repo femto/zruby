@@ -81,7 +81,7 @@ class Set
   # @frozen
   #: () ?{ (untyped) -> void } -> self
   def each
-    return to_enum(:each) { size } unless block_given?
+    return size_enum(:each) unless block_given?
     Primitive.rb_set_iter_lev(self, 1)
     begin
       bound = Primitive.rb_hash_entry_bound(self)
@@ -108,7 +108,7 @@ class Set
   # @frozen
   #: () { (untyped) -> untyped } -> self
   def map!
-    return to_enum(:map!) { size } unless block_given?
+    return size_enum(:map!) unless block_given?
     set = self.class.new
     each { |o| set.add(yield(o)) }
     replace(set)
@@ -119,7 +119,7 @@ class Set
   # @frozen
   #: () { (untyped) -> boolish } -> self
   def delete_if
-    return to_enum(:delete_if) { size } unless block_given?
+    return size_enum(:delete_if) unless block_given?
     select { |o| yield(o) }.each { |o| delete(o) }
     self
   end
@@ -127,7 +127,7 @@ class Set
   # @frozen
   #: () { (untyped) -> boolish } -> self?
   def reject!
-    return to_enum(:reject!) { size } unless block_given?
+    return size_enum(:reject!) unless block_given?
     n = size
     delete_if { |o| yield(o) }
     size == n ? nil : self
@@ -136,7 +136,7 @@ class Set
   # @frozen
   #: () { (untyped) -> boolish } -> self
   def keep_if
-    return to_enum(:keep_if) { size } unless block_given?
+    return size_enum(:keep_if) unless block_given?
     reject { |o| yield(o) }.each { |o| delete(o) }
     self
   end
@@ -144,7 +144,7 @@ class Set
   # @frozen
   #: () { (untyped) -> boolish } -> self?
   def select!
-    return to_enum(:select!) { size } unless block_given?
+    return size_enum(:select!) unless block_given?
     n = size
     keep_if { |o| yield(o) }
     size == n ? nil : self
@@ -297,7 +297,7 @@ class Set
   # @frozen
   #: () { (untyped) -> untyped } -> Hash[untyped, Set]
   def classify
-    return to_enum(:classify) { size } unless block_given?
+    return size_enum(:classify) unless block_given?
     h = {}
     each do |i|
       k = yield(i)
@@ -309,7 +309,7 @@ class Set
   # @frozen
   #: () { (untyped) -> untyped } -> Set
   def divide &func
-    return to_enum(:divide) { size } unless func
+    return size_enum(:divide) unless func
     if func.arity == 2
       items = to_a
       n = items.size
@@ -412,6 +412,12 @@ class Set
     else
       raise ArgumentError, "value must be enumerable"
     end
+  end
+
+  # @frozen
+  #: (Symbol) -> Enumerator
+  def size_enum name
+    to_enum(name) { size }
   end
 
   protected

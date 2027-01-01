@@ -216,7 +216,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped) -> void } -> (Hash | Enumerator)
   def each_key
-    return to_enum(:each_key) { size } unless block_given?
+    return size_enum(:each_key) unless block_given?
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
     i = 0
@@ -433,18 +433,12 @@ class Hash
     end
   end
 
-  # Every live entry in insertion order. The cursor is `RHash.Iterator` with its
-  # state — index, entry bound, rebuild count — in the three locals below, so a
-  # collection during the block moves nothing this loop is holding.
-  #
-  # `yield_pair` leaves the packing to the yield: a block binding two halves gets
-  # two values, anything else gets one `[key, value]`, decided from an arity the
-  # VM is already reading. Asking here instead would put a second copy of that
-  # rule in Ruby, and a branch an inliner would have to fold back out.
+  # Keep the iterator state in locals so GC during the block cannot invalidate it.
+  # `yield_pair` handles yielding (k, v) vs [k, v] based on the block's arity.
   # @frozen
   #: () ?{ (untyped, untyped) -> void } -> (Hash | Enumerator)
   def each
-    return to_enum(:each) { size } unless block_given?
+    return size_enum(:each) unless block_given?
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
     i = 0
@@ -462,7 +456,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped) -> void } -> (Hash | Enumerator)
   def each_value
-    return to_enum(:each_value) { size } unless block_given?
+    return size_enum(:each_value) unless block_given?
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
     i = 0
@@ -484,7 +478,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator)
   def select
-    return to_enum(:select) { size } unless block_given?
+    return size_enum(:select) unless block_given?
     out = {}
     out.compare_by_identity if compare_by_identity?
     each { |k, v| out[k] = v if yield(k, v) }
@@ -495,7 +489,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator)
   def reject
-    return to_enum(:reject) { size } unless block_given?
+    return size_enum(:reject) unless block_given?
     out = {}
     out.compare_by_identity if compare_by_identity?
     each { |k, v| out[k] = v unless yield(k, v) }
@@ -505,7 +499,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator)
   def delete_if
-    return to_enum(:delete_if) { size } unless block_given?
+    return size_enum(:delete_if) unless block_given?
     Primitive.rb_check_frozen(self)
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
@@ -522,7 +516,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator | nil)
   def reject!
-    return to_enum(:reject!) { size } unless block_given?
+    return size_enum(:reject!) unless block_given?
     Primitive.rb_check_frozen(self)
     n = size
     delete_if { |k, v| yield(k, v) }
@@ -532,7 +526,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator)
   def keep_if
-    return to_enum(:keep_if) { size } unless block_given?
+    return size_enum(:keep_if) unless block_given?
     Primitive.rb_check_frozen(self)
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
@@ -549,7 +543,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> (Hash | Enumerator | nil)
   def select!
-    return to_enum(:select!) { size } unless block_given?
+    return size_enum(:select!) unless block_given?
     Primitive.rb_check_frozen(self)
     n = size
     keep_if { |k, v| yield(k, v) }
@@ -617,7 +611,7 @@ class Hash
       raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)"
     end
     if args.empty?
-      return to_enum(:transform_keys) { size } unless block_given?
+      return size_enum(:transform_keys) unless block_given?
       out = {}
       each { |k, v| out[yield(k)] = v }
       return out
@@ -643,7 +637,7 @@ class Hash
       raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)"
     end
     if args.empty?
-      return to_enum(:transform_keys!) { size } unless block_given?
+      return size_enum(:transform_keys!) unless block_given?
       trans = nil
     else
       trans = coerce_to_hash(args[0])
@@ -678,7 +672,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped) -> untyped } -> (Hash | Enumerator)
   def transform_values
-    return to_enum(:transform_values) { size } unless block_given?
+    return size_enum(:transform_values) unless block_given?
     out = {}
     out.compare_by_identity if compare_by_identity?
     each { |k, v| out[k] = yield(v) }
@@ -688,7 +682,7 @@ class Hash
   # @frozen
   #: () ?{ (untyped) -> untyped } -> (self | Enumerator)
   def transform_values!
-    return to_enum(:transform_values!) { size } unless block_given?
+    return size_enum(:transform_values!) unless block_given?
     Primitive.rb_check_frozen(self)
     bound = Primitive.rb_hash_entry_bound(self)
     rebuilds = Primitive.rb_hash_rebuilds(self)
@@ -780,12 +774,12 @@ class Hash
           i = at.saturating_succ
           key = Primitive.rb_hash_entry_key(other, at)
           value = Primitive.rb_hash_entry_value(other, at)
-          self[key] = key?(key) ? yield(key, self[key], value) : value
+          Primitive.rb_hash_aset_raw(self, key, key?(key) ? yield(key, self[key], value) : value)
         end
       else
         while (at = Primitive.rb_hash_entry_next(other, i, bound, rebuilds))
           i = at.saturating_succ
-          self[Primitive.rb_hash_entry_key(other, at)] = Primitive.rb_hash_entry_value(other, at)
+          Primitive.rb_hash_aset_raw(self, Primitive.rb_hash_entry_key(other, at), Primitive.rb_hash_entry_value(other, at))
         end
       end
       oi = oi.saturating_succ
@@ -805,12 +799,12 @@ class Hash
         i = at.saturating_succ
         key = Primitive.rb_hash_entry_key(other, at)
         value = Primitive.rb_hash_entry_value(other, at)
-        self[key] = key?(key) ? yield(key, self[key], value) : value
+        Primitive.rb_hash_aset_raw(self, key, key?(key) ? yield(key, self[key], value) : value)
       end
     else
       while (at = Primitive.rb_hash_entry_next(other, i, bound, rebuilds))
         i = at.saturating_succ
-        self[Primitive.rb_hash_entry_key(other, at)] = Primitive.rb_hash_entry_value(other, at)
+        Primitive.rb_hash_aset_raw(self, Primitive.rb_hash_entry_key(other, at), Primitive.rb_hash_entry_value(other, at))
       end
     end
     self
@@ -892,5 +886,11 @@ class Hash
       raise TypeError, "can't convert #{other.class} into Hash (#{other.class}#to_hash gives #{converted.class})"
     end
     converted
+  end
+
+  # @frozen
+  #: (Symbol) -> Enumerator
+  def size_enum name
+    to_enum(name) { size }
   end
 end

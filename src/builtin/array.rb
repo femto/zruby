@@ -104,7 +104,7 @@ class Array
   # @rbs self: Array
   #: () ?{ (untyped) -> void } -> (Array | Enumerator)
   def each
-    return to_enum(:each) { size } unless block_given?
+    return size_enum(:each) unless block_given?
     i = 0
     until i >= length
       yield self[i]
@@ -167,7 +167,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> void } -> (self | Enumerator)
   def reverse_each
-    return to_enum(:reverse_each) { size } unless block_given?
+    return size_enum(:reverse_each) unless block_given?
     i = length
     until i == 0
       i -= 1
@@ -310,7 +310,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def map
-    return to_enum(:map) { size } unless block_given?
+    return size_enum(:map) unless block_given?
     out = Primitive.rb_ary_new_capa(length)
     i = 0
     until i >= length
@@ -325,7 +325,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def map!
-    return to_enum(:map!) { size } unless block_given?
+    return size_enum(:map!) unless block_given?
     Primitive.rb_check_frozen(self)
     i = 0
     until i >= length
@@ -738,7 +738,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> boolish } -> (Array? | Enumerator)
   def reject!
-    return to_enum(:reject!) { size } unless block_given?
+    return size_enum(:reject!) unless block_given?
     Primitive.rb_check_frozen(self)
     i = 0
     w = 0
@@ -770,7 +770,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> boolish } -> (Array | Enumerator)
   def delete_if
-    return to_enum(:delete_if) { size } unless block_given?
+    return size_enum(:delete_if) unless block_given?
     reject! { |item| yield item }
     self
   end
@@ -1197,7 +1197,7 @@ class Array
   # @frozen
   #: () ?{ (Integer) -> void } -> (self | Enumerator)
   def each_index
-    return to_enum(:each_index) { size } unless block_given?
+    return size_enum(:each_index) unless block_given?
     i = 0
     while i < length
       yield i
@@ -1264,7 +1264,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> boolish } -> (self? | Enumerator)
   def select!
-    return to_enum(:select!) { size } unless block_given?
+    return size_enum(:select!) unless block_given?
     Primitive.rb_check_frozen(self)
     i = 0
     w = 0
@@ -1297,7 +1297,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> boolish } -> (self | Enumerator)
   def keep_if
-    return to_enum(:keep_if) { size } unless block_given?
+    return size_enum(:keep_if) unless block_given?
     select! { |item| yield item }
     self
   end
@@ -1305,7 +1305,7 @@ class Array
   # @frozen
   #: () ?{ (untyped) -> untyped } -> (self | Enumerator)
   def sort_by!
-    return to_enum(:sort_by!) { size } unless block_given?
+    return size_enum(:sort_by!) unless block_given?
     Primitive.rb_check_frozen(self)
     unless Primitive.rb_builtin_method_p(self, ::Array, :each)
       return replace(sort_by { |item| yield item })
@@ -2084,5 +2084,11 @@ class Array
       end
     end
     out
+  end
+
+  # @frozen
+  #: (Symbol) -> Enumerator
+  def size_enum name
+    to_enum(name) { size }
   end
 end
