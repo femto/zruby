@@ -196,6 +196,9 @@ fn apply(options: Options, copies: []c.fd_t) ?Failure {
         for (0..3) |fd| {
             if (c.dup2(tty, @intCast(fd)) < 0) return .last(.dup2);
         }
+        // `dup2` does nothing if the terminal is already there, which it can be if this
+        // process had closed its own stdio. Then it's still close-on-exec.
+        if (tty <= 2) _ = c.fcntl(tty, c.F.SETFD, @as(c_int, 0));
         if (c.seteuid(c.getuid()) != 0) return .last(.seteuid);
     }
     if (options.pgroup) |pgroup| {

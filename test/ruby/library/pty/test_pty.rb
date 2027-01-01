@@ -2,6 +2,7 @@
 
 require_relative "../../helper"
 require "pty"
+require "rbconfig"
 
 # The children turn echo off, since on macOS one can't exit while there is output that
 # nobody has read.
@@ -45,13 +46,29 @@ class TestPTY < ZRuby::TestCase
     write&.close
   end
 
+  def test_spawn_when_stdio_is_closed
+    script = <<~'RUBY'
+      [0, 1].each { |fd| IO.for_fd(fd).close }
+      reader, writer, pid = PTY.spawn("stty -echo; for fd in 0 1 2; do test -t $fd && echo $fd; done; echo end; read line")
+      lines = Array.new(4) { reader.gets.chomp }
+      writer.puts
+      Process.wait(pid)
+      $stderr.print lines.inspect
+    RUBY
+    res = IO.popen([RbConfig.ruby, "run", "-rpty", "-e", script], err: [:child, :out], &:read)
+    assert_equal '["0", "1", "2", "end"]', res
+  end
+
   def test_control_c_interrupts_the_child
+    # The child would ignore it too if these tests were started that way, as by `&` in a shell.
+    old = trap("INT", "DEFAULT")
     reader, writer, pid = PTY.spawn("stty -echo; echo ready; exec cat")
     assert_equal "ready\r\n", reader.gets
     writer.write "\x03"
     _, status = Process.wait2(pid)
     assert_equal Signal.list["INT"], status.termsig
   ensure
+    trap("INT", old || "DEFAULT")
     reader&.close
     writer&.close
   end
