@@ -1,0 +1,44 @@
+name: Retry Release
+
+# GitHub gives up on a job that waits 15 minutes for a macOS runner, which is most of why
+# nightly releases fail. Trying again right away tends to end the same way, so this comes
+# back every two hours.
+on:
+  schedule:
+    - cron: "30 */2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: retry
+    if: github.repository == 'tenderlove/zruby'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # rerun the failed jobs.
+    steps:
+      - name: Rerun the latest release if it failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAX_ATTEMPTS: 6
+        run: |
+          run=$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?branch=main&per_page=1" \
+            --jq '.workflow_runs[0] | "\(.id) \(.status) \(.conclusion) \(.run_attempt)"')
+          read -r id status conclusion attempt <<< "$run"
+          echo "Release run $id: $status, $conclusion, attempt $attempt"
+          if [ "$status" != "completed" ] || [ "$conclusion" != "failure" ]; then
+            echo "Nothing to retry."
+          elif [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "Giving up after $attempt attempts."
+          else
+            # Once the version job has passed it isn't run again, so every build keeps its
+            # commit and version. If it's what failed, nothing was built and it can pick anew.
+            gh run rerun "$id" --failed
+          fi
