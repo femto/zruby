@@ -1829,7 +1829,8 @@ pub const VM = struct {
                     try bound;
                 }
             } else if ((def_inout.*.kind == .iseq or def_inout.*.kind == .bmethod) and !kw_named and !kw_splat) {
-                if (ar.optional > 0 or ar.argc() > lir.max_args) {
+                // A rest that's already built holds the posts too, so there are no more to place.
+                if (!self.rest_prebuilt and (ar.optional > 0 or ar.argc() > lir.max_args)) {
                     try self.fillAbsentParams(ar, self.given);
                 }
             }
