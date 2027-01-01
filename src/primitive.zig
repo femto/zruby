@@ -564,6 +564,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_proc_source_range", method.primitiveProcSourceRange, .top),
     Builtin.of("rb_class_new", @import("class.zig").RClass.primitiveClassNew, .initOne(.class)),
     Builtin.of("rb_class_initialize", @import("class.zig").RClass.primitiveClassInitialize, .initOne(.class)),
+    Builtin.of("rb_mod_descendants", @import("class.zig").RClass.primitiveModDescendants, .initOne(.array)),
     Builtin.of("rb_class_subclasses", @import("class.zig").RClass.primitiveClassSubclasses, .initOne(.array)),
     Builtin.of("rb_class_attached_object", @import("class.zig").RClass.primitiveClassAttachedObject, .top),
     Builtin.of("rb_mod_singleton_class_p", @import("class.zig").RClass.primitiveModSingletonClassP, .initMany(&.{ .true_, .false_ })),

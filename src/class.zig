@@ -946,6 +946,48 @@ pub const RClass = extern struct {
         return sub.isHeapObject() and sub.cast(RClass).attached == Value.absent;
     }
 
+    const ValueSet = std.array_hash_map.Auto(Value, void);
+
+    /// `Primitive.rb_mod_descendants(mod)`: every class and module with `mod` among its
+    /// ancestors, other than itself, singleton classes and refinements.
+    pub fn primitiveModDescendants(rt: *Runtime, mod: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const m = scope.holdRef(mod);
+        var found: ValueSet = .empty;
+        defer found.deinit(rt.mem);
+        rt.lockHierarchy();
+        defer rt.unlockHierarchy();
+        try collectDescendants(rt, m.get(), &found);
+        const out = try RArray.init(rt, found.count(), rt.cArray);
+        // That may have moved some of them, or freed them and left room to spare.
+        found.clearRetainingCapacity();
+        try collectDescendants(rt, m.get(), &found);
+        for (found.keys()) |d| {
+            if (d != m.get()) out.cast(RArray).pushPresized(rt.heap, d);
+        }
+        return out;
+    }
+
+    /// Adds what's below `mod` to `found`, each before what's below it.
+    fn collectDescendants(rt: *Runtime, mod: Value, found: *ValueSet) Error!void {
+        const subs = mod.cast(RClass).weakList("subclasses");
+        if (subs.isHeapObject()) for (subs.cast(WeakList).slots()) |sub| {
+            if (sub.isHeapObject()) try collectDescendant(rt, sub, found);
+        };
+        const includers = mod.cast(RClass).weakList("includers");
+        if (includers.isHeapObject()) for (includers.cast(WeakList).slots()) |ic| {
+            if (ic.isHeapObject()) try collectDescendant(rt, ic.cast(RClass).attached, found);
+        };
+    }
+
+    fn collectDescendant(rt: *Runtime, mod: Value, found: *ValueSet) Error!void {
+        // Only singleton classes inherit from a singleton class, and nothing from a refinement.
+        if (mod.cast(RClass).is_refinement or (mod.isClass() and !isListedSubclass(mod))) return;
+        if ((try found.getOrPut(rt.mem, mod)).found_existing) return;
+        try collectDescendants(rt, mod, found);
+    }
+
     /// `Primitive.rb_mod_singleton_class_p(mod)`
     pub fn primitiveModSingletonClassP(_: *Runtime, mod: Value) Error!Value {
         return Value.fromBool(mod.isClass() and mod.cast(RClass).attached != Value.absent);
