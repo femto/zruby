@@ -112,7 +112,7 @@ pub const ConstElem = union(enum) {
                 }
             },
             .sym => |n| try w.print(":{s}", .{n}),
-            .str => |s| try w.print("\"{s}\"", .{s.bytes}),
+            .str => |s| try w.print("\"{f}\"", .{std.zig.fmtString(s.bytes)}),
         }
     }
 };

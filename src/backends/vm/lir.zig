@@ -3410,6 +3410,30 @@ pub fn dump(mem: std.mem.Allocator, func: *Function, w: *std.Io.Writer) !void {
     for (func.children) |child| try dump(mem, child, w);
 }
 
+pub fn dumpVLir(mem: std.mem.Allocator, func: *Function, w: *std.Io.Writer) !void {
+    try func.dropGuards();
+    try func.duplicateReturns();
+
+    var vlir = try VLirFunction.fromHir(mem, func);
+    defer vlir.deinit(mem);
+
+    const pos_width = digits(vlir.insn_count);
+    try w.print("function %{s}() {{\n", .{func.getName()});
+    for (vlir.blocks) |b| {
+        try w.print("block{d}:\n", .{b.id});
+        for (b.insns.items, 0..) |insn, idx| {
+            const pos = b.from + 2 + @as(u64, idx) * 2;
+            try w.splatByteAll(' ', pos_width - digits(pos) + 2);
+            try w.print("{d}   ", .{pos});
+            try printInsn(insn, w);
+            try w.print("\n", .{});
+        }
+    }
+    try w.print("}}\n\n", .{});
+
+    for (func.children) |child| try dumpVLir(mem, child, w);
+}
+
 pub fn printFunction(
     mem: std.mem.Allocator,
     name: []const u8,
@@ -3502,7 +3526,8 @@ const mnemonic_width = blk: {
     break :blk max + 1;
 };
 
-fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
+pub fn printInsn(insn: anytype, w: *std.Io.Writer) !void {
+    const T = @TypeOf(insn);
     try mnemonic(w, @tagName(insn));
 
     switch (insn) {
@@ -3537,7 +3562,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print(", ", .{});
             switch (x.val) {
                 .imm => |v| try writeValue(v, w),
-                .str => |b| try w.print("\"{s}\"", .{b.bytes}),
+                .str => |b| try w.print("\"{f}\"", .{std.zig.fmtString(b.bytes)}),
                 .big => |b| try w.print("{s}big{any}", .{ if (b.negative) "-" else "", b.digits }),
                 .float => |d| try w.print("{d}", .{d}),
                 .encoding => |e| try w.print("{s}", .{encoding.name(e)}),
@@ -3813,22 +3838,31 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
                 try writeRegList(f.preserved, w);
             }
         },
-        .jump => |x| try w.print("@{d}", .{x.target}),
+        .jump => |x| try writeTarget(T, x.target, w),
         .brif => |x| {
             try writeReg(x.cond, w);
-            try w.print(", @{d}, @{d}", .{ x.truthy, x.falsy });
+            try w.print(", ", .{});
+            try writeTarget(T, x.truthy, w);
+            try w.print(", ", .{});
+            try writeTarget(T, x.falsy, w);
         },
         .brcmp => |x| {
             try w.print("{s} ", .{@tagName(x.kind)});
             try writeReg(x.lhs, w);
             try w.print(", ", .{});
             try writeReg(x.rhs, w);
-            try w.print(", @{d}, @{d}", .{ x.truthy, x.falsy });
+            try w.print(", ", .{});
+            try writeTarget(T, x.truthy, w);
+            try w.print(", ", .{});
+            try writeTarget(T, x.falsy, w);
         },
         .brcmpi => |x| {
             try w.print("{s} ", .{@tagName(x.kind)});
             try writeReg(x.lhs, w);
-            try w.print(", {d}, @{d}, @{d}", .{ x.imm, x.truthy, x.falsy });
+            try w.print(", {d}, ", .{x.imm});
+            try writeTarget(T, x.truthy, w);
+            try w.print(", ", .{});
+            try writeTarget(T, x.falsy, w);
         },
         .leave => |x| try writeReg(x.src, w),
         .throw => |x| {
@@ -4033,7 +4067,19 @@ fn mnemonic(w: *std.Io.Writer, name: []const u8) !void {
     try w.splatByteAll(' ', if (name.len >= mnemonic_width) 1 else mnemonic_width - name.len);
 }
 
-fn writeReg(reg: Reg, w: *std.Io.Writer) !void {
+fn writeTarget(comptime T: type, target: Target, w: *std.Io.Writer) !void {
+    if (T == VLirInsn) return w.print("block{d}", .{target});
+    return w.print("@{d}", .{target});
+}
+
+fn writeReg(reg: anytype, w: *std.Io.Writer) !void {
+    if (@TypeOf(reg) == Location) {
+        return switch (reg) {
+            .vreg => |v| w.print("v{d}", .{v}),
+            .preg => |r| writeReg(r, w),
+            .slot => |s| w.print("[{d}]", .{s}),
+        };
+    }
     return switch (reg) {
         reload_a => w.print("reload_a", .{}),
         reload_b => w.print("reload_b", .{}),

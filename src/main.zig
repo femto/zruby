@@ -12,6 +12,7 @@ const Function = function_mod.Function;
 const Allocator = std.mem.Allocator;
 const clap = @import("clap");
 const vm_interp = @import("backends/vm/interpreter.zig");
+const lir = @import("backends/vm/lir.zig");
 const builtins = @import("builtins.zig");
 const object = @import("object.zig");
 const RISeq = @import("iseq.zig").RISeq;
@@ -306,11 +307,12 @@ fn runCompile(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, 
         \\--hir             Show the high-level IR (HIR).
         \\--memory-ssa      Annotate the HIR views (--hir / --cfg ascii) with their MemorySSA.
         \\--types           Annotate the HIR views (--hir / --cfg ascii) with each value's type.
-        \\--live-ranges     Show the HIR CFG with live-range columns.
+        \\--live-ranges     Show the VLIR CFG with live-range columns.
         \\--regalloc <NUM>  Allocate NUM registers and show the assignments.
         \\--cfg <FORMAT>    Show the HIR CFG in the given format (iongraph or ascii).
+        \\--vlir            Show the virtual-register LIR (before register allocation).
         \\--lir             Show the low-level IR (LIR), disassembled from the encoded ISeq.
-        \\--origins         Add a source position column to the views above that carry one.
+        \\--origins         Show source positions.
         \\<str>             Ruby file to compile.
         \\
     );
@@ -375,10 +377,11 @@ fn runCompile(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, 
     const proc = try Process.initWithEnviron(alloc, io, environ);
     const ascii_opts = ascii_printer.Options{ .origins = origins, .memory_ssa = memory_ssa, .types = types };
 
-    if (res.args.hir != 0 or res.args.@"live-ranges" != 0 or res.args.regalloc != 0) {
+    if (res.args.hir != 0 or res.args.vlir != 0 or res.args.@"live-ranges" != 0 or res.args.regalloc != 0) {
         const cfg = try compileCFGOrExit(io, proc, alloc, src, path, false);
 
         if (res.args.hir != 0) try emit(io, ascii_printer.printHir, .{ cfg, gpa, ascii_opts });
+        if (res.args.vlir != 0) try emit(io, lir.dumpVLir, .{ gpa, cfg });
         if (res.args.@"live-ranges" != 0) try emit(io, live_ranges_printer.print, .{ cfg, gpa });
         if (res.args.regalloc) |num_regs| try emit(io, allocation_printer.print, .{ cfg, gpa, num_regs });
     }
