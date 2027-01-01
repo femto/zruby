@@ -1409,13 +1409,9 @@ test "lifting follows a value through a spill and back" {
     const both = try expectRoundTripWithRegs(mem, vm,
         \\ def f(a, b, c, d)
         \\   r = if a
-        \\     if b
-        \\       c
-        \\     else
-        \\       d
-        \\     end
+        \\     c
         \\   else
-        \\     b
+        \\     d
         \\   end
         \\   r.foo(a, b, c, d)
         \\ end
@@ -1425,6 +1421,26 @@ test "lifting follows a value through a spill and back" {
     try testing.expect(both.sawInsn(.strslot));
     try testing.expect(both.sawInsn(.ldrslot));
     try testing.expect(both.sawInsn(.mov));
+
+    const nested = try expectRoundTripWithRegs(mem, vm,
+        \\ def g(a, b, c, d)
+        \\   r = if a
+        \\     x = if b
+        \\       c
+        \\     else
+        \\       d
+        \\     end
+        \\     x.bar
+        \\   else
+        \\     b
+        \\   end
+        \\   r.foo(a, b, c, d)
+        \\ end
+    , 0, 3);
+    defer nested.deinit(mem);
+
+    try testing.expect(nested.sawInsn(.strslot));
+    try testing.expect(nested.sawInsn(.ldrslot));
 }
 
 test "lifting a call rebuilds its receiver, arguments and flags" {

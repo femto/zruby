@@ -314,7 +314,7 @@ pub fn printInsn(insn: *ir.InstructionListNode, w: *std.Io.Writer) !void {
         },
         .loadstr => |i| {
             try printOpnd(insn, w);
-            try w.print(" = sconst \"{s}\"", .{i.val});
+            try w.print(" = sconst \"{f}\"", .{std.zig.fmtString(i.val)});
             if (i.enc != .utf_8) try w.print(" ({s})", .{i.enc.name()});
         },
         .loadbig => |i| {

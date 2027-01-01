@@ -1,9 +1,9 @@
 const std = @import("std");
 const function_mod = @import("../frontend/function.zig");
 const Function = function_mod.Function;
-const Interval = function_mod.Interval;
 const regalloc = @import("../backends/regalloc.zig");
-const ascii = @import("ascii.zig");
+const lir = @import("../backends/vm/lir.zig");
+const VLirFunction = lir.VLirFunction;
 const live_ranges = @import("live_ranges.zig");
 
 const Row = live_ranges.Row;
@@ -51,9 +51,16 @@ pub fn print(cfg: *Function, mem: std.mem.Allocator, num_regs: usize, w: *std.Io
 }
 
 fn printOne(cfg: *Function, mem: std.mem.Allocator, num_regs: usize, w: *std.Io.Writer) !void {
-    var info = try cfg.analyze(mem);
-    defer info.deinit();
-    var built = try cfg.buildIntervals(mem, &info);
+    try cfg.dropGuards();
+    try cfg.duplicateReturns();
+
+    var vlir = try VLirFunction.fromHir(mem, cfg);
+    defer vlir.deinit(mem);
+
+    var liveness = try vlir.analyze(mem);
+    defer liveness.deinit(mem);
+
+    var built = try vlir.buildIntervals(mem, &liveness);
     defer built.deinit(mem);
     const intervals = built.intervals;
 
@@ -94,11 +101,11 @@ fn printOne(cfg: *Function, mem: std.mem.Allocator, num_regs: usize, w: *std.Io.
     if (width == 0) return; // nothing got a register; the grid would be empty
     try w.print("\nregister file: value in each register, ! if two values collide\n\n", .{});
 
-    var rows = try buildRows(cfg, mem);
+    var rows = try buildRows(&vlir, mem);
     defer rows.deinit(mem);
 
     // Width of the `iN` instruction-number column in the disasm.
-    const num_w = 1 + idLen(cfg.insn_count);
+    const num_w = 1 + idLen(vlir.insn_count);
 
     // Columns must fit both the widest value id and the widest `rN` header.
     var col_w = 1 + idLen(width - 1);
@@ -152,17 +159,17 @@ fn printOne(cfg: *Function, mem: std.mem.Allocator, num_regs: usize, w: *std.Io.
         }
         try w.print("| ", .{});
         switch (row.ref) {
-            .header => |bb| {
+            .header => |block_id| {
                 try writeSpaces(w, label_indent);
-                try w.print("block{d}:", .{bb.name});
+                try w.print("block{d}:", .{block_id});
             },
             .insn => |insn| {
                 var buf: [24]u8 = undefined;
-                const s = std.fmt.bufPrint(&buf, "i{d}", .{insn.id}) catch unreachable;
+                const s = std.fmt.bufPrint(&buf, "i{d}", .{row.pos}) catch unreachable;
                 try w.print("{s}", .{s});
                 try writeSpaces(w, label_indent - s.len);
                 try w.print("    ", .{});
-                try ascii.printInsn(insn, w);
+                try lir.printInsn(insn, w);
             },
         }
         try w.print("\n", .{});

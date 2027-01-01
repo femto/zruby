@@ -216,8 +216,9 @@ pub const SaveSets = struct {
 };
 
 /// An instruction that overwrites `clobbers`, so whatever is live in those registers
-/// across it is saved.
-pub const CallSite = struct { pos: ir.InstructionId, clobbers: RegSet };
+/// across it is saved. `def`, when set, is the interval defined by the instruction
+/// itself (excluded from the save set).
+pub const CallSite = struct { pos: ir.InstructionId, clobbers: RegSet, def: ?ir.InstructionId = null };
 
 pub fn computeSaves(mem: std.mem.Allocator, intervals: []Interval, call_sites: []const CallSite) !SaveSets {
     var order: std.ArrayList(*Interval) = .empty;
@@ -274,10 +275,9 @@ pub fn computeSaves(mem: std.mem.Allocator, intervals: []Interval, call_sites: [
 
         // `current` is one of `markers`, which lines up with `call_sites`.
         const site = call_sites[(@intFromPtr(current) - @intFromPtr(markers.ptr)) / @sizeOf(Interval)];
-        const result = &intervals[@intCast(current.instruction_id)];
         var regs: RegSet = 0;
         for (active.items) |it| {
-            if (it == result) continue; // the call's own result
+            if (site.def != null and it.instruction_id == site.def.?) continue;
             if (!it.covers(pos)) continue; // in a lifetime hole across the call
             regs |= @as(RegSet, 1) << @intCast(it.assigned.?);
         }
@@ -735,7 +735,7 @@ test "computeSaves keeps the values live across a call, dropping the dying arg a
     defer freeFixture(mem, intervals);
 
     _ = try linearScan(mem, intervals, 8);
-    const saves = try computeSaves(mem, intervals, &.{.{ .pos = 4, .clobbers = all_regs }});
+    const saves = try computeSaves(mem, intervals, &.{.{ .pos = 4, .clobbers = all_regs, .def = 4 }});
     defer saves.deinit(mem);
 
     // Exactly {across, live_in}: both are live across the call, the arg and the

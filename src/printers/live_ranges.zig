@@ -2,9 +2,9 @@ const std = @import("std");
 const function_mod = @import("../frontend/function.zig");
 const Function = function_mod.Function;
 const Interval = function_mod.Interval;
-const BasicBlock = @import("../frontend/basic_block.zig").BasicBlock;
-const ir = @import("../frontend/ir.zig");
-const ascii = @import("ascii.zig");
+const lir = @import("../backends/vm/lir.zig");
+const VLirFunction = lir.VLirFunction;
+const VLirInsn = lir.VLirInsn;
 
 /// Dumps the ascii CFG (right) with a live-range grid down the left margin.
 /// One column per SSA value that is live somewhere; one row per printed line
@@ -30,13 +30,20 @@ pub fn print(cfg: *Function, mem: std.mem.Allocator, w: *std.Io.Writer) !void {
 }
 
 fn printOne(cfg: *Function, mem: std.mem.Allocator, w: *std.Io.Writer) !void {
-    var info = try cfg.analyze(mem);
-    defer info.deinit();
-    var built = try cfg.buildIntervals(mem, &info);
+    try cfg.dropGuards();
+    try cfg.duplicateReturns();
+
+    var vlir = try VLirFunction.fromHir(mem, cfg);
+    defer vlir.deinit(mem);
+
+    var liveness = try vlir.analyze(mem);
+    defer liveness.deinit(mem);
+
+    var built = try vlir.buildIntervals(mem, &liveness);
     defer built.deinit(mem);
     const intervals = built.intervals;
 
-    var rows = try buildRows(cfg, mem);
+    var rows = try buildRows(&vlir, mem);
     defer rows.deinit(mem);
 
     // Columns = intervals that are live somewhere, ordered by where they open.
@@ -64,7 +71,7 @@ fn printOne(cfg: *Function, mem: std.mem.Allocator, w: *std.Io.Writer) !void {
     try w.print("live ranges: ┌ start  │ live  └ end\n\n", .{});
 
     // Width of the `iN` instruction-number column in the disasm.
-    const num_w = 1 + idLen(cfg.insn_count);
+    const num_w = 1 + idLen(vlir.insn_count);
 
     // Column width fits the widest value id; each column carries the id on top.
     var col_w: usize = 1;
@@ -111,20 +118,20 @@ fn printOne(cfg: *Function, mem: std.mem.Allocator, w: *std.Io.Writer) !void {
         }
         try w.print("| ", .{});
         switch (row.ref) {
-            .header => |bb| {
+            .header => |block_id| {
                 // Blank the `iN` field; block labels sit at the label indent.
                 try writeSpaces(w, label_indent);
-                try w.print("block{d}:", .{bb.name});
+                try w.print("block{d}:", .{block_id});
             },
             .insn => |insn| {
                 // `iN` in the margin, then a 4-space indent so instruction
                 // bodies nest under their block label (matching --hir).
                 var buf: [24]u8 = undefined;
-                const s = std.fmt.bufPrint(&buf, "i{d}", .{insn.id}) catch unreachable;
+                const s = std.fmt.bufPrint(&buf, "i{d}", .{row.pos}) catch unreachable;
                 try w.print("{s}", .{s});
                 try writeSpaces(w, label_indent - s.len);
                 try w.print("    ", .{});
-                try ascii.printInsn(insn, w);
+                try lir.printInsn(insn, w);
             },
         }
         try w.print("\n", .{});
@@ -140,23 +147,21 @@ fn printOne(cfg: *Function, mem: std.mem.Allocator, w: *std.Io.Writer) !void {
 pub const Row = struct {
     pos: u64,
     ref: union(enum) {
-        header: *BasicBlock,
-        insn: *ir.InstructionListNode,
+        header: u32,
+        insn: VLirInsn,
     },
 };
 
-/// One row per printed line, in RPO print order (== strictly increasing position,
-/// since numberInsns numbers blocks in cfg.blocks order). Shared with
-/// `allocation.zig`, which lays out the same rows against a different grid.
-pub fn buildRows(cfg: *Function, mem: std.mem.Allocator) !std.ArrayList(Row) {
+/// One row per printed line, in block order (strictly increasing position).
+/// Shared with `allocation.zig`, which lays out the same rows against a different grid.
+pub fn buildRows(vlir: *const VLirFunction, mem: std.mem.Allocator) !std.ArrayList(Row) {
     var rows: std.ArrayList(Row) = .empty;
     errdefer rows.deinit(mem);
-    for (cfg.blocks) |bb| {
-        try rows.append(mem, .{ .pos = bb.from, .ref = .{ .header = bb } });
-        var it = bb.instructionIter(.{});
-        while (it.next()) |insn| {
-            if (insn.alias != null) continue; // dead trivial phi, forwarded elsewhere
-            try rows.append(mem, .{ .pos = insn.id, .ref = .{ .insn = insn } });
+    for (vlir.blocks) |b| {
+        try rows.append(mem, .{ .pos = b.from, .ref = .{ .header = b.id } });
+        for (b.insns.items, 0..) |insn, idx| {
+            const pos = b.from + 2 + @as(u64, idx) * 2;
+            try rows.append(mem, .{ .pos = pos, .ref = .{ .insn = insn } });
         }
     }
     return rows;

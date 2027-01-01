@@ -141,7 +141,7 @@ pub const Interval = struct {
     }
 
     pub fn setFrom(self: *Interval, mem: std.mem.Allocator, from: u64) !void {
-        if (self.ranges.items.len > 0) {
+        if (self.ranges.items.len > 0 and self.ranges.items[self.ranges.items.len - 1].from <= from) {
             self.ranges.items[self.ranges.items.len - 1].from = from;
         } else {
             try self.ranges.append(mem, .{ .from = from, .to = from + 1 });
@@ -1825,272 +1825,6 @@ pub const Function = struct {
         }
     }
 
-    pub const CallSite = struct { id: ir.InstructionId, clobbers: ir.Instruction.Clobbers };
-
-    pub const Intervals = struct {
-        intervals: []Interval, // Live intervals
-        call_sites: []const CallSite, // Instruction sites that clobber regs
-
-        pub fn deinit(self: *Intervals, mem: std.mem.Allocator) void {
-            for (self.intervals) |*iv| iv.deinit(mem);
-            mem.free(self.intervals);
-            mem.free(self.call_sites);
-        }
-    };
-
-    /// Build live intervals with Wimmer's backward pass (paper Figure 4), using a
-    /// precomputed global liveness fixpoint (`analyze`). The same walk collects
-    /// the call sites the backend needs (see `Intervals`).
-    pub fn buildIntervals(self: *Function, mem: std.mem.Allocator, info: *const FunctionInfo) !Intervals {
-        const intervals = try mem.alloc(Interval, self.insn_count);
-        errdefer mem.free(intervals);
-        for (intervals, 0..) |*iv, i| iv.* = Interval.empty(i);
-
-        var call_sites: std.ArrayList(CallSite) = .empty;
-        errdefer call_sites.deinit(mem);
-
-        var live = try BitMap.initEmpty(mem, self.insn_count);
-        defer live.deinit(mem);
-
-        const rpo = self.blocks;
-
-        // for each block b in reverse RPO order
-        var bi = rpo.len;
-        while (bi > 0) {
-            bi -= 1;
-            const b = rpo[bi];
-            live.unsetAll();
-            // Union all successors
-            for (b.allSuccessors()) |edge| {
-                const succ = edge.block orelse continue;
-
-                // live = union of successor.liveIn for each successor of b
-                live.setUnion(info.liveIn(succ));
-
-                // No value travels the exception edge, so a pad has no phi inputs
-                // from here — and `b` is not in its predecessor list to index by.
-                if (edge.kind == .exception_handler) continue;
-
-                // for each phi function phi of successors of b
-                var phis = succ.phiIter();
-                const idx = succ.predIndexOf(b);
-                while (phis.next()) |phi| {
-                    std.debug.assert(phi.alias == null);
-
-                    // live.add(phi.inputOf(b))
-                    live.set(phi.data.phi.params.items[idx].id);
-                }
-            }
-
-            // for each opnd in live do
-            //   intervals[opnd].addRange(b.from, b.to)
-            {
-                var iter = live.iterator(.{});
-                while (iter.next()) |set| {
-                    try intervals[set].addRange(mem, b.from, b.to);
-                }
-            }
-
-            {
-                // for each operation op of b in reverse order do
-                var iter = b.instructionIter(.{ .direction = .reverse });
-                while (iter.next()) |op| {
-                    if (op.data.isPhi()) break;
-
-                    const clobbers = op.data.clobbers();
-                    if (clobbers != .none) {
-                        std.debug.assert(op.alias == null);
-                        try call_sites.append(mem, .{ .id = op.id, .clobbers = clobbers });
-                    }
-
-                    // for each output operand opnd of op do
-                    if (op.outId()) |id| {
-                        // Once we hit the definition, we need to shorten the
-                        // live range as it could have been set to the
-                        // beginning of the block pessimistically.
-                        //
-                        //   invervals[opnd].setFrom(op.id)
-                        try intervals[id].setFrom(mem, id);
-                        //   live.remove(opnd)
-                        live.unset(id);
-
-                        // a write is a use position too.
-                        try intervals[id].addUse(mem, .{ .pos = id });
-                    }
-
-                    // for each input operand opd of op do
-                    //   invervals[opd].addRange(b.from, op.id)
-                    var it = op.data.inputIter();
-                    while (it.next()) |opd| {
-                        // Pessimistically add the range starting from
-                        // the beginning of the block to the current location
-                        try intervals[opd.id].addRange(mem, b.from, op.id);
-                        live.set(opd.id);
-
-                        // a read is a use position.
-                        try intervals[opd.id].addUse(mem, .{ .pos = op.id });
-                    }
-                }
-            }
-
-            // for each phi function phi of b
-            {
-                var iter = b.phiIter();
-                while (iter.next()) |phi| {
-                    live.unset(phi.id);
-                }
-            }
-
-            // No loop-header extension because we don't guarantee all loops
-            // are in contiguous blocks at the moment (no "special RPO")
-        }
-
-        // Ranges were discovered in descending order (reverse block walk); flip
-        // each interval so consumers see ascending. Use positions come off the
-        // same walk, so they need the same flip.
-        for (intervals) |*iv| {
-            std.mem.reverse(Interval.Range, iv.ranges.items);
-            std.mem.reverse(Interval.UsePos, iv.uses.items);
-        }
-
-        return .{
-            .intervals = intervals,
-            .call_sites = try call_sites.toOwnedSlice(mem),
-        };
-    }
-
-    pub const BlockInfo = struct {
-        kill_set: BitMap,
-        gen_set: BitMap,
-        live_in: BitMap,
-
-        fn initEmpty(mem: std.mem.Allocator, n: usize) !BlockInfo {
-            return .{
-                .kill_set = try BitMap.initEmpty(mem, n),
-                .gen_set = try BitMap.initEmpty(mem, n),
-                .live_in = try BitMap.initEmpty(mem, n),
-            };
-        }
-
-        fn deinit(self: *BlockInfo, mem: std.mem.Allocator) void {
-            self.kill_set.deinit(mem);
-            self.gen_set.deinit(mem);
-            self.live_in.deinit(mem);
-        }
-    };
-
-    pub const FunctionInfo = struct {
-        mem: std.mem.Allocator,
-        block_infos: []BlockInfo,
-
-        /// An all-empty FunctionInfo, one BlockInfo per block. `buildIntervals` fills
-        /// the `live_in` sets on its single backward pass; `analyze` fills all
-        /// three via the global fixpoint.
-        pub fn initEmpty(mem: std.mem.Allocator, num_blocks: usize, insn_count: u64) !FunctionInfo {
-            const block_infos = try mem.alloc(BlockInfo, num_blocks);
-            errdefer mem.free(block_infos);
-            for (block_infos, 0..) |*bi, i| {
-                errdefer for (block_infos[0..i]) |*p| p.deinit(mem);
-                bi.* = try BlockInfo.initEmpty(mem, insn_count);
-            }
-            return .{ .mem = mem, .block_infos = block_infos };
-        }
-
-        /// The block's info, keyed by its name.
-        pub fn get(self: *const FunctionInfo, block: *BasicBlock) *const BlockInfo {
-            return &self.block_infos[block.name];
-        }
-
-        /// Convenience: the block's live-in set.
-        pub fn liveIn(self: *const FunctionInfo, block: *BasicBlock) BitMap {
-            return self.get(block).live_in;
-        }
-
-        pub fn deinit(self: *FunctionInfo) void {
-            for (self.block_infos) |*bi| bi.deinit(self.mem);
-            self.mem.free(self.block_infos);
-        }
-    };
-
-    pub fn analyze(self: *Function, mem: std.mem.Allocator) !FunctionInfo {
-        const block_infos = try self.analyzeLiveness(mem, self.insn_count);
-        return .{ .mem = mem, .block_infos = block_infos };
-    }
-
-    fn analyzeLiveness(self: *Function, mem: std.mem.Allocator, insn_count: u64) ![]BlockInfo {
-        const block_infos = try mem.alloc(BlockInfo, self.blocks.len);
-        errdefer mem.free(block_infos);
-        for (block_infos, 0..) |*bi, i| {
-            errdefer for (block_infos[0..i]) |*p| p.deinit(mem);
-            bi.* = try BlockInfo.initEmpty(mem, insn_count);
-        }
-
-        const rpo = self.blocks;
-
-        // gen/kill: a def kills; a use gens. Phi params are uses on the
-        // predecessor edge, not here, so they're excluded from gen.
-        for (rpo) |block| {
-            const bi = &block_infos[block.name];
-            var iter = block.instructionIter(.{});
-            while (iter.next()) |insn| {
-                if (insn.outId()) |id| {
-                    bi.kill_set.set(id);
-                }
-                if (!insn.data.isPhi()) { // Don't add phi params to the gen set
-                    var opiter = insn.data.inputIter();
-                    while (opiter.next()) |op| {
-                        bi.gen_set.set(op.id);
-                    }
-                }
-            }
-        }
-
-        for (block_infos) |*bi| bi.kill_set.toggleAll();
-        defer for (block_infos) |*bi| bi.kill_set.toggleAll();
-
-        var changed: bool = true;
-
-        var block_live = try BitMap.initEmpty(mem, insn_count);
-        defer block_live.deinit(mem);
-
-        while (changed) {
-            changed = false;
-            var rpo_idx = rpo.len;
-            while (rpo_idx > 0) {
-                rpo_idx -= 1;
-                const block = rpo[rpo_idx];
-                const bi = &block_infos[block.name];
-                block_live.unsetAll();
-
-                for (block.allSuccessors()) |edge| {
-                    const succ = edge.block orelse continue;
-                    block_live.setUnion(block_infos[succ.name].live_in);
-
-                    // See the matching skip in `buildIntervals`.
-                    if (edge.kind == .exception_handler) continue;
-
-                    const idx = succ.predIndexOf(block);
-                    var it = succ.phiIter();
-                    while (it.next()) |insn| {
-                        std.debug.assert(insn.alias == null);
-                        block_live.set(insn.data.phi.params.items[idx].id);
-                    }
-                }
-                block_live.setUnion(bi.gen_set);
-                block_live.setIntersection(bi.kill_set);
-
-                if (!bi.live_in.eql(block_live)) {
-                    changed = true;
-                    // Replace block live_in with block_live
-                    bi.live_in.unsetAll();
-                    bi.live_in.setUnion(block_live);
-                }
-            }
-        }
-
-        return block_infos;
-    }
-
     pub fn linearize(self: *Function, mem: std.mem.Allocator) ![]const *Insn {
         var list: std.ArrayList(*Insn) = .empty;
         errdefer list.deinit(mem);
@@ -2210,8 +1944,6 @@ test "blocks get range set" {
     const mem = std.testing.allocator;
     const f = try buildFunc(mem);
     defer f.cfg.deinit();
-    var info = try f.cfg.analyze(mem);
-    defer info.deinit();
 
     for (0..4) |id| {
         try std.testing.expectEqual(f.cfg.blocks[id].startInsn().?.id - 2, f.cfg.blocks[id].from);
@@ -2219,119 +1951,10 @@ test "blocks get range set" {
     }
 }
 
-test "live in" {
-    const mem = std.testing.allocator;
-    const f = try buildFunc(mem);
-    defer f.cfg.deinit();
-    var info = try f.cfg.analyze(mem);
-    defer info.deinit();
-    // Mirrors regalloc/test.rb test_live_in, asserting values by name:
-    //   b1 [], b2 [r10], b3 [r10, r12, r13], b4 [r10, r12]
-    try expectLiveIn(&info, f.cfg.blocks[0], &.{}); // entry
-    try expectLiveIn(&info, f.cfg.blocks[1], &.{f.a}); // header
-    try expectLiveIn(&info, f.cfg.blocks[2], &.{ f.a, f.acc, f.n }); // body
-    try expectLiveIn(&info, f.cfg.blocks[3], &.{ f.a, f.acc }); // exit
-}
-
-test "build intervals" {
-    const mem = std.testing.allocator;
-    const f = try buildFunc(mem);
-    defer f.cfg.deinit();
-    var info = try f.cfg.analyze(mem);
-    defer info.deinit();
-    var built = try f.cfg.buildIntervals(mem, &info);
-    defer built.deinit(mem);
-    const intervals = built.intervals;
-
-    const expectRanges = struct {
-        fn r(ivs: []const Interval, insn: *Insn, expected: []const Interval.Range) !void {
-            const got = ivs[insn.resolve().id].ranges.items;
-            try std.testing.expectEqual(expected.len, got.len);
-            for (expected, got) |e, g| {
-                try std.testing.expectEqual(e.from, g.from);
-                try std.testing.expectEqual(e.to, g.to);
-            }
-        }
-    }.r;
-
-    // r10: def → live through the loop → last use in exit (a + acc). With
-    // fixpoint seeding, `a` is live-in to every loop block, so the per-block
-    // ranges abut and merge into one contiguous range (no seam).
-    try expectRanges(intervals, f.a, &.{.{ .from = 18, .to = 50 }});
-    // r11: def → dies on the entry→header edge (acc phi seed).
-    try expectRanges(intervals, f.b, &.{.{ .from = 20, .to = 26 }});
-    // r12: header phi, last body use at 40, dead through the body tail, revived at
-    // the exit use (50) — the one value with a real lifetime hole [40, 48).
-    try expectRanges(intervals, f.acc, &.{ .{ .from = 26, .to = 40 }, .{ .from = 48, .to = 50 } });
-    // r13: header phi → last body use (n - 1); no post-loop use, so no hole.
-    try expectRanges(intervals, f.n, &.{.{ .from = 26, .to = 44 }});
-    // r14: body def → back edge (body.to).
-    try expectRanges(intervals, f.acc_next, &.{.{ .from = 40, .to = 48 }});
-    // r15: body def → back edge (body.to).
-    try expectRanges(intervals, f.n_next, &.{.{ .from = 44, .to = 48 }});
-}
-
-test "build intervals records use positions" {
-    const mem = std.testing.allocator;
-    const f = try buildFunc(mem);
-    defer f.cfg.deinit();
-    var info = try f.cfg.analyze(mem);
-    defer info.deinit();
-    var built = try f.cfg.buildIntervals(mem, &info);
-    defer built.deinit(mem);
-    const intervals = built.intervals;
-
-    const expectUses = struct {
-        fn u(ivs: []const Interval, insn: *Insn, expected: []const u64) !void {
-            const got = ivs[insn.resolve().id].uses.items;
-            try std.testing.expectEqual(expected.len, got.len);
-            for (expected, got) |e, g| try std.testing.expectEqual(e, g.pos);
-        }
-    }.u;
-
-    // r10: written by getparam at 18, read by `a + acc` at 50.
-    try expectUses(intervals, f.a, &.{ 18, 50 });
-    // r11: written at 20, and thereafter only feeds the `n` phi. Phi inputs get
-    // no use position, so 20 is the whole list even though the interval runs to 26.
-    try expectUses(intervals, f.b, &.{20});
-    // r12: header phi, so no write position — read in the body (`acc * n`) and
-    // again in the exit (`a + acc`). The gap between them is the lifetime hole.
-    try expectUses(intervals, f.acc, &.{ 40, 50 });
-    // r13: header phi, read by the loop condition and twice in the body.
-    try expectUses(intervals, f.n, &.{ 34, 40, 44 });
-    // r14/r15: written in the body, then only feed back-edge phis.
-    try expectUses(intervals, f.acc_next, &.{40});
-    try expectUses(intervals, f.n_next, &.{44});
-
-    // Ascending after the flip, and Figure 5's two accessors agree with the list.
-    for (intervals) |*iv| {
-        var prev: u64 = 0;
-        for (iv.uses.items) |use| {
-            try std.testing.expect(use.pos >= prev);
-            prev = use.pos;
-        }
-        if (iv.uses.items.len == 0) continue;
-        try std.testing.expectEqual(iv.uses.items[0].pos, iv.firstUse().?);
-        // Nothing is used after the last position, so the spill heuristic sees
-        // "never used again".
-        try std.testing.expectEqual(
-            @as(u64, std.math.maxInt(u64)),
-            iv.nextUseAfter(prev + 1),
-        );
-    }
-
-    // r13's uses straddle r12's hole, so this walks past the first entry.
-    try std.testing.expectEqual(40, intervals[f.n.resolve().id].nextUseAfter(35));
-    // A use sitting exactly on the query position counts as "next".
-    try std.testing.expectEqual(40, intervals[f.n.resolve().id].nextUseAfter(40));
-}
-
 test "loop header detection and loopEnd (Wimmer CFG)" {
     const mem = std.testing.allocator;
     const f = try buildFunc(mem);
     defer f.cfg.deinit();
-    var info = try f.cfg.analyze(mem);
-    defer info.deinit();
 
     // Block 1 is the loop header (the body, block 2, has the back edge into
     // it); no other block is.
@@ -2356,9 +1979,6 @@ test "loop header detection with next" {
         \\ end
     );
     defer cfg.deinit();
-
-    var info = try cfg.analyze(allocator);
-    defer info.deinit();
 
     const blocks = cfg.blockList();
     // After simplify the `next`-if empty block is threaded away and straight-line
@@ -2404,9 +2024,6 @@ test "no loop headers in an acyclic CFG" {
 
     const insn = (try findInsn(cfg, ir.InstructionName.define_method)).?;
     const methodcfg = insn.data.define_method.func;
-
-    var info = try methodcfg.analyze(allocator);
-    defer info.deinit();
 
     for (methodcfg.blockList()) |bb| {
         try std.testing.expect(!bb.isLoopHeader());
@@ -3592,7 +3209,7 @@ test "saturating_succ lowers to a saturating_add with no dispatch left" {
     try std.testing.expect(!(ir.Instruction{ .saturating_add = .{
         .src = undefined,
         .imm = 1,
-    } }).clobbersRegisters());
+    } }).effectsOf().write.overlaps(.Reenter));
 }
 
 // Same property as the `saturating_add` test above, for the two-operand case: what
@@ -3626,7 +3243,7 @@ test "equal? in a builtin lowers to an eql with no dispatch left" {
     try std.testing.expect(!(ir.Instruction{ .eql = .{
         .lhs = undefined,
         .rhs = undefined,
-    } }).clobbersRegisters());
+    } }).effectsOf().write.overlaps(.Reenter));
 }
 
 // The point of `coerce_to`: its `checktype` narrows the result in the lattice (like
@@ -4798,16 +4415,6 @@ fn buildFunc(mem: std.mem.Allocator) !BuiltFunc {
         .acc_next = acc_next,
         .n_next = n_next,
     };
-}
-
-/// Assert that exactly `expected` values are live-in to `block`. Resolves phi
-/// aliases so callers can pass the pre-simplification handles from BuiltFunc.
-fn expectLiveIn(info: *const Function.FunctionInfo, block: *BasicBlock, expected: []const *Insn) !void {
-    const live_in = info.liveIn(block);
-    try std.testing.expectEqual(expected.len, live_in.count());
-    for (expected) |insn| {
-        try std.testing.expect(live_in.isSet(insn.resolve().id));
-    }
 }
 
 test "buildFunc: loop CFG shape matches build_func" {
