@@ -3998,6 +3998,20 @@ pub export fn rb_syserr_new(n: c_int, mesg: ?[*:0]const u8) callconv(.c) usize {
     return toC(rt, unwrap(rt, rt.callRuby(rt.eSystemCallError, "new", &.{ msg, Value.fromInt(n) })));
 }
 
+pub export fn rb_syserr_new_str(n: c_int, c_mesg: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    syncStringRead(rt, c_mesg);
+    return toC(rt, unwrap(rt, rt.callRuby(rt.eSystemCallError, "new", &.{ toVal(rt, c_mesg), Value.fromInt(n) })));
+}
+
+/// The path that `obj` names, as a frozen String. `File.path` calls `to_path` and
+/// refuses a null byte.
+pub export fn rb_get_path(c_obj: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    syncStringRead(rt, c_obj);
+    return rb_str_new_frozen(toC(rt, unwrap(rt, rt.callRuby(toVal(rt, rb_cFile), "path", &.{toVal(rt, c_obj)}))));
+}
+
 pub export fn rb_str_new_frozen(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     syncStringRead(rt, c_str);

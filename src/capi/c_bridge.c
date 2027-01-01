@@ -794,6 +794,8 @@ extern void rb_str_locktmp(void);
 extern void rb_str_new_frozen(void);
 extern void rb_str_unlocktmp(void);
 extern void rb_syserr_new(void);
+extern void rb_syserr_new_str(void);
+extern void rb_get_path(void);
 extern void rb_thread_call_with_gvl(void);
 extern void rb_thread_call_without_gvl(void);
 extern void rb_thread_lock_native_thread(void);
@@ -1495,6 +1497,8 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_str_new_frozen,
     (void *)rb_str_unlocktmp,
     (void *)rb_syserr_new,
+    (void *)rb_syserr_new_str,
+    (void *)rb_get_path,
     (void *)rb_thread_call_with_gvl,
     (void *)rb_thread_call_without_gvl,
     (void *)rb_thread_lock_native_thread,
