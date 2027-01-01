@@ -6681,7 +6681,15 @@ const Pools = struct {
     ivar_cache_len: u32 = 0,
     const_cache_len: u32 = 0,
 
-    const Pair = struct { class: []const u8, name: []const u8, simple: ?u8, final: bool, k: u16 };
+    const Pair = struct {
+        class: []const u8,
+        name: []const u8,
+        plain_argc: ?u8,
+        simple: bool,
+        self_call: bool,
+        final: bool,
+        k: u16,
+    };
     const SelfIvarCache = struct { sym: u16, is_write: bool, ic: u16 };
 
     fn nextIvarCache(self: *Pools) !u16 {
@@ -6734,16 +6742,31 @@ const Pools = struct {
 
     /// A bound site's class and method, as two adjacent entries so the method's slot can
     /// be filled in on its own once it is defined.
-    fn staticIndex(self: *Pools, class: []const u8, name: []const u8, simple: ?u8, final: bool) !u16 {
+    fn staticIndex(self: *Pools, class: []const u8, name: []const u8, plain_argc: ?u8, simple: bool, self_call: bool, final: bool) !u16 {
         for (self.pairs.items) |pair| {
-            if (pair.final == final and pair.simple == simple and std.mem.eql(u8, pair.class, class) and std.mem.eql(u8, pair.name, name)) return pair.k;
+            if (pair.final == final and pair.simple == simple and pair.self_call == self_call and
+                pair.plain_argc == plain_argc and std.mem.eql(u8, pair.class, class) and std.mem.eql(u8, pair.name, name))
+                return pair.k;
         }
         if (self.consts.items.len + 2 > std.math.maxInt(u16)) return error.TooManyConstants;
         const k: u16 = @intCast(self.consts.items.len);
         try self.consts.append(self.mem, .{ .class = class });
         try self.consts.append(self.mem, .{ .method = name });
-        try self.pairs.append(self.mem, .{ .class = class, .name = name, .simple = simple, .final = final, .k = k });
+        try self.pairs.append(self.mem, .{
+            .class = class,
+            .name = name,
+            .plain_argc = plain_argc,
+            .simple = simple,
+            .self_call = self_call,
+            .final = final,
+            .k = k,
+        });
         return k;
+    }
+
+    fn plainArgc(x: anytype) ?u8 {
+        if (x.has_splat or x.has_forward or x.has_kwsplat or x.kw_names.len != 0) return null;
+        return x.argc;
     }
 
     fn isSimpleCall(x: anytype) bool {
@@ -7114,7 +7137,7 @@ const Pools = struct {
                 .op = if (x.static != null) .callstatic else if (x.final != null) .callfinal else if (Pools.isFastCall(x)) .callfast else .call,
                 .ci = try p.callInfoIndex(x),
                 .k = if (x.static orelse x.final) |class|
-                    try p.staticIndex(class, x.name, if (Pools.isSimpleCall(x)) x.argc else null, x.static == null)
+                    try p.staticIndex(class, x.name, Pools.plainArgc(x), Pools.isSimpleCall(x), x.self_call, x.static == null)
                 else if (Pools.isFastCall(x))
                     x.argc
                 else
